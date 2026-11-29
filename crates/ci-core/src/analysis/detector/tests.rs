@@ -1686,3 +1686,34 @@ fn analyze_with_disk_cache_matches_uncached_and_stays_outside_repo() {
     assert!(!root.join(".context-init").exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn fallback_name_regular_checkout_uses_root_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("plain-repo");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    assert_eq!(fallback_project_name(&root), "plain-repo");
+}
+
+#[test]
+fn fallback_name_linked_worktree_uses_main_checkout_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt_git = tmp.path().join("main-repo/.git/worktrees/wt");
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+    let wt = tmp.path().join("3-feat-wt");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+    assert_eq!(fallback_project_name(&wt), "main-repo");
+}
+
+#[test]
+fn fallback_name_submodule_uses_own_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sub_git = tmp.path().join("super/.git/modules/sub");
+    fs::create_dir_all(&sub_git).unwrap();
+    let sub = tmp.path().join("super/sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    assert_eq!(fallback_project_name(&sub), "sub");
+}

@@ -39,9 +39,30 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_in(&self.project(), args)
+    }
+
+    /// Runs `git` in `cwd` with an isolated config and a fixed identity; panics on failure.
+    fn git_in(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", self.home())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
+        stdout(&out)
+    }
+
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_context-init"));
         cmd.args(args)
-            .current_dir(self.project())
+            .current_dir(cwd)
             .env("HOME", self.home())
             .env("XDG_CONFIG_HOME", self.home().join(".config"))
             .env("XDG_DATA_HOME", self.data_home())
@@ -810,21 +831,7 @@ fn cli_feedback_disabled_reports_not_recorded() {
 fn cli_update_twice_leaves_git_clean() {
     let sb = Sandbox::new("git_clean");
     sb.write_fixture();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(sb.project())
-            .env("HOME", sb.home())
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
-        stdout(&out)
-    };
+    let git = |args: &[&str]| sb.git_in(&sb.project(), args);
     git(&["init", "-q"]);
     assert!(sb.run(&["init", ".", "--compact"]).status.success());
     git(&["add", "-A"]);
@@ -837,6 +844,56 @@ fn cli_update_twice_leaves_git_clean() {
     let out = sb.run(&["update", ".", "--compact"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     assert_eq!(git(&["status", "--porcelain"]), "");
+}
+
+fn collect_text_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|n| n == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_text_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn cli_update_in_linked_worktree_uses_main_checkout_name() {
+    let sb = Sandbox::new("wt_name");
+    let main = sb.project();
+    // No manifest with a project name: the name falls back to the directory name.
+    fs::create_dir_all(main.join("app")).unwrap();
+    fs::write(main.join("app/main.py"), "def main():\n    pass\n").unwrap();
+    fs::create_dir_all(main.join("lib")).unwrap();
+    fs::write(main.join("lib/util.py"), "def helper():\n    return 1\n").unwrap();
+    let git = |args: &[&str]| sb.git_in(&main, args);
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let wt = sb.dir.join("5-feat-worktree-dir");
+    git(&["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+
+    let out = sb.run_in(&wt, &["init", ".", "--compact"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let out = sb.run_in(&wt, &["update", ".", "--compact"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+
+    let agents = fs::read_to_string(wt.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("`project`"), "{agents}");
+    let mut files = Vec::new();
+    collect_text_files(&wt, &mut files);
+    for f in files {
+        let Ok(text) = fs::read_to_string(&f) else {
+            continue;
+        };
+        assert!(
+            !text.contains("5-feat-worktree-dir"),
+            "worktree dir name leaked into {f:?}"
+        );
+    }
 }
 
 fn kb_index(sb: &Sandbox) -> PathBuf {

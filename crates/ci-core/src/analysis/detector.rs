@@ -175,14 +175,8 @@ pub fn analyze_project_with_cache(
         cache: &file_cache,
     };
 
-    let default_name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("my-project")
-        .to_string();
-
     let (project_type, detected_name, workspace_members) = detect_type_and_name(&canonical);
-    let name = detected_name.unwrap_or(default_name);
+    let name = detected_name.unwrap_or_else(|| fallback_project_name(&canonical));
     let description = extract_description(&canonical, &name);
     let commands = detect_commands(&canonical, &project_type, with_rtk);
     let root_entrypoints = detect_root_entrypoints(&canonical);
@@ -302,13 +296,7 @@ pub fn analyze_module_in_place(
         cache: &file_cache,
     };
     let (project_type, detected_name, workspace_members) = detect_type_and_name(&canonical);
-    let name = detected_name.unwrap_or_else(|| {
-        canonical
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("my-project")
-            .to_string()
-    });
+    let name = detected_name.unwrap_or_else(|| fallback_project_name(&canonical));
     let child_paths: Vec<PathBuf> = child_dirs
         .iter()
         .map(|c| canonical.join(c.trim_matches('/')))
@@ -337,6 +325,18 @@ pub fn analyze_module_in_place(
         detected_modules: vec![module],
         workspace_members,
     }))
+}
+
+/// Project name used when no manifest declares one: the main checkout's directory name for a
+/// linked git worktree (parent of `git rev-parse --git-common-dir`), otherwise `root`'s own name.
+fn fallback_project_name(root: &Path) -> String {
+    crate::git::main_checkout_dir_name(root)
+        .or_else(|| {
+            root.file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "my-project".to_string())
 }
 
 fn detect_type_and_name(root: &Path) -> (ProjectType, Option<String>, Vec<String>) {
