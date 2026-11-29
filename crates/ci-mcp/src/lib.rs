@@ -132,12 +132,22 @@ mod tests {
         }
     }
 
+    fn workspace_version() -> String {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+        let raw = fs::read_to_string(&manifest).expect("read workspace Cargo.toml");
+        let doc: toml::Table = raw.parse().expect("parse workspace Cargo.toml");
+        doc["workspace"]["package"]["version"]
+            .as_str()
+            .expect("[workspace.package] version")
+            .to_string()
+    }
+
     #[test]
     fn smoke_version_and_workspace_links() {
-        assert_eq!(VERSION, "0.5.1");
+        assert_eq!(VERSION, workspace_version());
         assert_eq!(VERSION, ci_core::VERSION);
         assert_eq!(VERSION, ci_llm::VERSION);
-        assert!(crate_info().contains("ci-mcp/0.5.1"));
+        assert!(crate_info().contains(&format!("ci-mcp/{VERSION}")));
     }
 
     #[test]
