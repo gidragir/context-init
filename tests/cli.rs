@@ -79,6 +79,11 @@ impl Sandbox {
     /// Writes a small Rust project with three modules.
     fn write_fixture(&self) {
         let root = self.project();
+        self.write_fixture_in(&root);
+    }
+
+    fn write_fixture_in(&self, root: &Path) {
+        fs::create_dir_all(root).unwrap();
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
@@ -1464,6 +1469,153 @@ fn cli_task_records_efficiency() {
     assert_eq!(effs.len(), 1, "{}{effs:?}", stdout(&out));
     assert!(effs[0].source_tokens > 0);
     assert!(effs[0].response_tokens > 0);
+}
+
+#[test]
+fn cli_update_prune_preserves_sources_present_only_in_main_checkout() {
+    check_prune_main_only_sources(false);
+}
+
+#[test]
+fn cli_update_prune_preserves_main_only_sources_in_subproject() {
+    check_prune_main_only_sources(true);
+}
+
+fn check_prune_main_only_sources(nested: bool) {
+    let sb = Sandbox::new("prune_worktree");
+    let repo = sb.project();
+    let relative = if nested { "nested" } else { "." };
+    let main = repo.join(relative);
+    sb.write_fixture_in(&main);
+    sb.git_in(&repo, &["init", "-q"]);
+    sb.git_in(&repo, &["add", "."]);
+    sb.git_in(&repo, &["commit", "-q", "-m", "source"]);
+
+    // This source is deliberately untracked, but its generated card is committed.
+    fs::create_dir_all(main.join("src/local")).unwrap();
+    fs::write(main.join("src/local/mod.rs"), "pub fn local() {}\n").unwrap();
+    let init = sb.run_in(&main, &["init", "--compact"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let index = ci_core::storage::L0Index::load_from_file(
+        &main.join(".context-init/knowledge/L0_index.json"),
+    )
+    .unwrap();
+    let local = index
+        .subsystems
+        .iter()
+        .find(|s| s.files.iter().any(|f| f.path == "src/local/mod.rs"))
+        .expect("local subsystem");
+    let card_path = local.l1_path.clone();
+    let local_id = local.id.clone();
+    sb.git_in(&main, &["add", ".context-init", "AGENTS.md"]);
+    sb.git_in(&repo, &["commit", "-q", "-m", "knowledge"]);
+    let wt = sb.dir.join("linked");
+    sb.git_in(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let wt = wt.join(relative);
+    assert!(!wt.join("src/local/mod.rs").exists());
+    let card = wt.join(".context-init/knowledge").join(card_path);
+    let before = fs::read(&card).unwrap();
+
+    let update = sb.run_in(&wt, &["update", "--prune"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert!(
+        card.is_file(),
+        "main-only source must retain its card: {}",
+        stdout(&update)
+    );
+    assert_eq!(fs::read(&card).unwrap(), before);
+    let index_path = wt.join(".context-init/knowledge/L0_index.json");
+    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    assert!(index.subsystems.iter().any(|s| s.id == local_id));
+    assert!(fs::read_to_string(wt.join("AGENTS.md"))
+        .unwrap()
+        .contains(&local_id));
+
+    let repeated = sb.run_in(&wt, &["update", "--prune", "--compact"]);
+    assert!(repeated.status.success(), "{}", stderr(&repeated));
+    assert_eq!(fs::read(&card).unwrap(), before);
+
+    // Once absent from both checkouts, the same card can be pruned and is reported.
+    fs::remove_dir_all(main.join("src/local")).unwrap();
+    let update = sb.run_in(&wt, &["update", "--prune", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert!(!card.exists());
+    let output = stdout(&update);
+    assert!(output.contains(&local_id), "{output}");
+    assert!(output.contains("no longer detected"), "{output}");
+    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    assert!(!index.subsystems.iter().any(|s| s.id == local_id));
+    assert!(!fs::read_to_string(wt.join("AGENTS.md"))
+        .unwrap()
+        .contains(&local_id));
+}
+
+#[test]
+fn cli_update_prune_removes_regrouped_card_with_sources_in_both_checkouts() {
+    let sb = Sandbox::new("prune_regrouped");
+    let main = sb.project();
+    sb.write_fixture();
+    sb.git_in(&main, &["init", "-q"]);
+    sb.git_in(&main, &["add", "."]);
+    sb.git_in(&main, &["commit", "-q", "-m", "source"]);
+    let init = sb.run(&["init", "--compact"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    sb.git_in(&main, &["add", ".context-init", "AGENTS.md"]);
+    sb.git_in(&main, &["commit", "-q", "-m", "knowledge"]);
+    let wt = sb.dir.join("linked");
+    sb.git_in(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            wt.to_str().unwrap(),
+        ],
+    );
+
+    let knowledge = wt.join(".context-init/knowledge");
+    let index_path = knowledge.join("L0_index.json");
+    let mut index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    // An old grouping can refer to files that the detector now assigns elsewhere.
+    let mut old = index
+        .subsystems
+        .iter()
+        .find(|s| !s.files.is_empty())
+        .unwrap()
+        .clone();
+    let current_id = old.id.clone();
+    let current_card = knowledge.join(&old.l1_path);
+    old.id = "old_group".into();
+    old.l1_path = "subsystems/old_group.md".into();
+    let old_card = knowledge.join(&old.l1_path);
+    fs::copy(&current_card, &old_card).unwrap();
+    index.subsystems.push(old);
+    fs::write(&index_path, serde_json::to_string_pretty(&index).unwrap()).unwrap();
+
+    let update = sb.run_in(&wt, &["update", "--prune"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert!(!old_card.exists());
+    assert!(current_card.is_file());
+    let output = stdout(&update);
+    assert!(
+        output.contains("no longer detected: [old_group]"),
+        "{output}"
+    );
+    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    assert!(!index.subsystems.iter().any(|s| s.id == "old_group"));
+    assert!(index.subsystems.iter().any(|s| s.id == current_id));
 }
 
 #[test]
