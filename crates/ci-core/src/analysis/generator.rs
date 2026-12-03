@@ -2814,6 +2814,41 @@ mod tests {
     }
 
     #[test]
+    fn update_twice_keeps_commands_table_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("README.md"), "# Demo\n").unwrap();
+        fs::write(
+            root.join("mise.toml"),
+            "[tasks.zeta]\nrun = \"echo z\"\n\n[tasks.alpha]\nrun = \"echo a\"\n\n\
+             [tasks.mid]\nrun = \"echo m\"\n\n[tasks.beta]\nrun = \"echo b\"\n\n\
+             [tasks.omega]\nrun = \"echo o\"\n",
+        )
+        .unwrap();
+        let kd = root.join(".context-init/knowledge");
+        let commands_path = kd.join("cli/commands.md");
+
+        let (analysis, subs) = deterministic(root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        update(&analysis, &subs, &kd, None).unwrap();
+        let first = fs::read(&commands_path).expect("cli/commands.md after first update");
+
+        // Fresh detection rebuilds the command map, as a separate CLI run would.
+        let (analysis, subs) = deterministic(root);
+        update(&analysis, &subs, &kd, None).unwrap();
+        let second = fs::read(&commands_path).expect("cli/commands.md after second update");
+        assert_eq!(first, second, "cli/commands.md changed between update runs");
+
+        let text = String::from_utf8(first).unwrap();
+        let names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("| `"))
+            .filter_map(|l| l.split('`').next())
+            .collect();
+        assert_eq!(names, ["alpha", "beta", "mid", "omega", "zeta"]);
+    }
+
+    #[test]
     fn commands_file_written_only_when_commands_exist_and_removed_when_cleared() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
