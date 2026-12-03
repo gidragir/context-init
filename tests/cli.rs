@@ -1619,3 +1619,133 @@ fn cli_pack_repomix_is_ignored_under_output_budget() {
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     assert!(marker.exists(), "repomix should run without a budget");
 }
+
+#[test]
+fn cli_edit_update_commit_update_is_idempotent_and_check_is_fresh() {
+    let sb = Sandbox::new("cli_idempotent_cycle");
+    sb.write_fixture();
+    let proj = sb.project();
+    fs::write(
+        proj.join("mise.toml"),
+        "[tasks.zeta]\nrun = \"echo z\"\n[tasks.alpha]\nrun = \"echo a\"\n[tasks.mid]\nrun = \"echo m\"\n[tasks.beta]\nrun = \"echo b\"\n",
+    )
+    .unwrap();
+    sb.git_in(&proj, &["init", "-q"]);
+    sb.git_in(&proj, &["add", "-A"]);
+    sb.git_in(&proj, &["commit", "-q", "-m", "init"]);
+
+    let init_out = sb.run(&["init", ".", "--compact"]);
+    assert!(
+        init_out.status.success(),
+        "init failed: {}{}",
+        stdout(&init_out),
+        stderr(&init_out)
+    );
+    sb.git_in(&proj, &["add", "-A"]);
+    sb.git_in(&proj, &["commit", "-q", "-m", "kb init"]);
+
+    // 1. Edit existing source, run update (dirty), verify pre-commit `check --exit-code` passes.
+    fs::write(
+        proj.join("src/api/mod.rs"),
+        "pub struct Thing;\npub fn run_api() -> u32 {\n    42\n}\n",
+    )
+    .unwrap();
+    let upd1 = sb.run(&["update", ".", "--compact"]);
+    assert!(
+        upd1.status.success(),
+        "update 1 failed: {}{}",
+        stdout(&upd1),
+        stderr(&upd1)
+    );
+    let chk_pre = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        chk_pre.status.success(),
+        "pre-commit check failed: {}{}",
+        stdout(&chk_pre),
+        stderr(&chk_pre)
+    );
+
+    // 2. Commit everything together, run update again -> working tree remains clean and check passes.
+    sb.git_in(&proj, &["add", "-A"]);
+    sb.git_in(&proj, &["commit", "-q", "-m", "edit api + kb"]);
+    let upd2 = sb.run(&["update", ".", "--compact"]);
+    assert!(
+        upd2.status.success(),
+        "update 2 failed: {}{}",
+        stdout(&upd2),
+        stderr(&upd2)
+    );
+    assert_eq!(sb.git_in(&proj, &["status", "--porcelain"]).trim(), "");
+    let chk_post = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        chk_post.status.success(),
+        "post-commit check failed: {}{}",
+        stdout(&chk_post),
+        stderr(&chk_post)
+    );
+
+    // 3. Add untracked directory + file, update, commit all, update -> still clean and fresh.
+    fs::create_dir_all(proj.join("src/new_mod")).unwrap();
+    fs::write(
+        proj.join("src/new_mod/mod.rs"),
+        "pub fn run_new_mod() -> u32 {\n    7\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        proj.join("src/main.rs"),
+        "mod api;\nmod engine;\nmod new_mod;\nmod store;\nfn main() {}\n",
+    )
+    .unwrap();
+    let upd3 = sb.run(&["update", ".", "--compact"]);
+    assert!(
+        upd3.status.success(),
+        "update 3 failed: {}{}",
+        stdout(&upd3),
+        stderr(&upd3)
+    );
+    sb.git_in(&proj, &["add", "-A"]);
+    sb.git_in(&proj, &["commit", "-q", "-m", "add new_mod + kb"]);
+    let upd4 = sb.run(&["update", ".", "--compact"]);
+    assert!(
+        upd4.status.success(),
+        "update 4 failed: {}{}",
+        stdout(&upd4),
+        stderr(&upd4)
+    );
+    assert_eq!(sb.git_in(&proj, &["status", "--porcelain"]).trim(), "");
+    let chk_new_mod = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        chk_new_mod.status.success(),
+        "new_mod post-commit check failed: {}{}",
+        stdout(&chk_new_mod),
+        stderr(&chk_new_mod)
+    );
+
+    // 4. Subsequent source edit makes `check --exit-code` fail until `update` refreshes the card.
+    fs::write(
+        proj.join("src/api/mod.rs"),
+        "pub struct Thing;\npub fn run_api() -> u32 {\n    99\n}\n",
+    )
+    .unwrap();
+    let chk_stale = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        !chk_stale.status.success(),
+        "expected stale check failure: {}{}",
+        stdout(&chk_stale),
+        stderr(&chk_stale)
+    );
+    let upd5 = sb.run(&["update", ".", "--compact"]);
+    assert!(
+        upd5.status.success(),
+        "update 5 failed: {}{}",
+        stdout(&upd5),
+        stderr(&upd5)
+    );
+    let chk_refreshed = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        chk_refreshed.status.success(),
+        "refreshed check failed: {}{}",
+        stdout(&chk_refreshed),
+        stderr(&chk_refreshed)
+    );
+}

@@ -152,6 +152,38 @@ impl GitCtx {
             })
             .is_some_and(|report| report.stale)
     }
+
+    /// Upgrades a clean hand-edited directory card's legacy 40-hex git tree `source.blob_sha`
+    /// to its 64-hex working-tree SHA-256 without touching the card body or `commit_sha`.
+    fn migrate_legacy_dir_blob_sha(&self, disk: &str, root: &Path) -> Option<String> {
+        let snap = self.snapshot.as_ref()?;
+        if !snap.is_batched() || snap.unborn_head {
+            return None;
+        }
+        let mut card = OkfCard::parse(disk).ok()?;
+        let blob = &card.frontmatter.source.blob_sha;
+        if card.frontmatter.source.kind != "git"
+            || blob.len() != 40
+            || !blob.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let norm_dir = crate::storage::normalize_path(&card.frontmatter.directory);
+        let dir = Path::new(&norm_dir);
+        let is_root = norm_dir.is_empty() || norm_dir == ".";
+        if !(is_root || root.join(dir).is_dir()) {
+            return None;
+        }
+        if snap.native_tree_sha(dir) != Some(blob.as_str()) || !snap.is_dir_clean(dir) {
+            return None;
+        }
+        let new_blob = snap.blob_sha_for(root, dir).ok()??;
+        if new_blob == *blob {
+            return None;
+        }
+        card.frontmatter.source.blob_sha = new_blob;
+        Some(card.to_markdown())
+    }
 }
 
 fn file_list_sha(sub: &SubsystemInfo) -> String {
@@ -759,6 +791,10 @@ pub fn update_with_options(
         if owned {
             let content = card_content(&card, sub, analysis, "update", &mut git, &mut cards);
             rendered.push((card, content));
+        } else if let Some(disk) = cached_card(&mut cards, &card) {
+            if let Some(migrated) = git.migrate_legacy_dir_blob_sha(disk, &analysis.root_dir) {
+                rendered.push((card, migrated));
+            }
         }
     }
     rendered.push((
@@ -1255,14 +1291,15 @@ fn render_root_agents_md(
 
     if agents_path.exists() {
         let existing = fs::read_to_string(&agents_path).unwrap_or_default();
-        if let Some(idx) = existing.find("## 🗺 Архитектурная карта и навигация")
+        let before = match existing.find("## 🗺 Архитектурная карта и навигация")
         {
-            let before = existing[..idx].trim_end();
-            format!("{}\n\n{}", before, map_content.trim_start())
+            Some(idx) => existing[..idx].trim_end(),
+            None => existing.trim_end(),
+        };
+        if before.is_empty() {
+            map_content.trim_start().to_string()
         } else {
-            let mut u = existing;
-            u.push_str(&map_content);
-            u
+            format!("{}\n\n{}", before, map_content.trim_start())
         }
     } else {
         let mut initial = format!(
@@ -2496,5 +2533,185 @@ mod tests {
             "untracked must be empty: {:?}",
             audit_clean.untracked_in_knowledge
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn git_out(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn stamp_40hex_hand_edited_card(
+        root: &Path,
+        kd: &Path,
+        sub: &SubsystemInfo,
+    ) -> std::path::PathBuf {
+        let card_path = kd.join(&sub.l1_path);
+        let text = fs::read_to_string(&card_path).unwrap();
+        let mut card = crate::openviking::OkfCard::parse(&text).unwrap();
+        let dir = card.frontmatter.directory.clone();
+        let spec = if dir == "." {
+            "HEAD^{tree}".to_string()
+        } else {
+            format!("HEAD:{dir}")
+        };
+        let native_sha = git_out(root, &["rev-parse", &spec]);
+        assert_eq!(native_sha.len(), 40);
+        card.frontmatter.source.blob_sha = native_sha;
+        card.body = format!("# Подсистема: {}\n\nCustom human notes.\n", sub.name);
+        fs::write(&card_path, card.to_markdown()).unwrap();
+        card_path
+    }
+
+    #[test]
+    fn update_migrates_clean_hand_edited_40hex_dir_card_without_touching_body() {
+        use crate::git::{check_card_staleness, SystemGitBackend};
+        let root = quiet_root("migrate_clean_40hex");
+        fs::write(root.join("src/api/extra.rs"), "pub fn extra() {}\n").unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "kb"]);
+
+        let target = subs
+            .iter()
+            .find(|s| subsystem_directory(s) == "src/api")
+            .unwrap();
+        let card_path = stamp_40hex_hand_edited_card(&root, &kd, target);
+        let original_commit =
+            crate::openviking::OkfCard::parse(&fs::read_to_string(&card_path).unwrap())
+                .unwrap()
+                .frontmatter
+                .source
+                .commit_sha;
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "legacy 40hex card"]);
+
+        let (analysis, subs) = deterministic(&root);
+        update(&analysis, &subs, &kd, None).unwrap();
+
+        let migrated_text = fs::read_to_string(&card_path).unwrap();
+        let migrated = crate::openviking::OkfCard::parse(&migrated_text).unwrap();
+        assert!(
+            migrated.body.contains("Custom human notes."),
+            "{}",
+            migrated.body
+        );
+        assert_eq!(migrated.frontmatter.source.blob_sha.len(), 64);
+        assert_eq!(migrated.frontmatter.source.commit_sha, original_commit);
+        let report = check_card_staleness(&SystemGitBackend::new(), &root, &migrated).unwrap();
+        assert!(!report.stale, "{report:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_does_not_migrate_dirty_hand_edited_40hex_dir_card() {
+        use crate::git::{check_card_staleness, SystemGitBackend};
+        let root = quiet_root("migrate_dirty_40hex");
+        fs::write(root.join("src/api/extra.rs"), "pub fn extra() {}\n").unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "kb"]);
+
+        let target = subs
+            .iter()
+            .find(|s| subsystem_directory(s) == "src/api")
+            .unwrap();
+        let card_path = stamp_40hex_hand_edited_card(&root, &kd, target);
+        let old_sha = crate::openviking::OkfCard::parse(&fs::read_to_string(&card_path).unwrap())
+            .unwrap()
+            .frontmatter
+            .source
+            .blob_sha;
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "legacy 40hex card"]);
+
+        // Dirty a source file inside the tracked directory before running `update`.
+        fs::write(
+            root.join("src/api/mod.rs"),
+            "pub fn run_api() -> u32 {\n    99\n}\n",
+        )
+        .unwrap();
+
+        let (analysis, subs) = deterministic(&root);
+        update(&analysis, &subs, &kd, None).unwrap();
+
+        let after =
+            crate::openviking::OkfCard::parse(&fs::read_to_string(&card_path).unwrap()).unwrap();
+        assert_eq!(after.frontmatter.source.blob_sha, old_sha);
+        assert_eq!(after.frontmatter.source.blob_sha.len(), 40);
+        let report = check_card_staleness(&SystemGitBackend::new(), &root, &after).unwrap();
+        assert!(report.stale, "{report:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_idempotent_on_root_subsystem_even_when_agents_md_changes() {
+        use crate::git::{check_card_staleness, SystemGitBackend};
+        let root = std::env::temp_dir().join(format!(
+            "test_root_idemp_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("app.py"), "def run():\n    return 1\n").unwrap();
+        fs::write(root.join("main.py"), "from app import run\n").unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        assert!(
+            subs.iter().any(|s| subsystem_directory(s) == "."),
+            "expected a '.' root subsystem: {:?}",
+            subs.iter().map(subsystem_directory).collect::<Vec<_>>()
+        );
+        generate(&analysis, &subs, &kd, &agents_opts()).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "kb"]);
+
+        // Edit source, run `update` modifying AGENTS.md, commit all, then run `update` again.
+        fs::write(root.join("app.py"), "def run():\n    return 2\n").unwrap();
+        fs::write(root.join("AGENTS.md"), "# hand edit before update\n").unwrap();
+        let (analysis, subs) = deterministic(&root);
+        update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "edit + kb + agents"]);
+
+        let (analysis, subs) = deterministic(&root);
+        update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
+        assert_eq!(git_out(&root, &["status", "--porcelain"]), "");
+        for sub in &subs {
+            let card = crate::openviking::OkfCard::parse(
+                &fs::read_to_string(kd.join(&sub.l1_path)).unwrap(),
+            )
+            .unwrap();
+            let report = check_card_staleness(&SystemGitBackend::new(), &root, &card).unwrap();
+            assert!(!report.stale, "{} stale: {report:?}", sub.id);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }
