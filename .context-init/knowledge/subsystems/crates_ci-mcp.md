@@ -2,8 +2,8 @@
 directory: crates/ci-mcp
 source:
   kind: git
-  blob_sha: c23bafbfcb4bcb4e917d9d0a3339cdca0282e3968dfe78676ef5b786386d7282
-  commit_sha: d1d8fe0aeadc9c3f516b73f07a3f2e472bccc209
+  blob_sha: 42d6a6dd09824137b32b8cd8be343d8bd70e0092ccdc8017452946561b28960a
+  commit_sha: a3be8a60a2fbf5d90fee45f1d24da30f5e98d027
 generated_by:
   component: context-init
   role: update

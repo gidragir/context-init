@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/generator.rs
 source:
   kind: git
-  blob_sha: 294d762c2fb79256c4e3976c2f475ef6c0e296d2
-  commit_sha: ce488a7fb468bf1aaa10a00a5ca88de5b424e983
+  blob_sha: 8dd93096a14498056b27dbd5e91a92d2dfca4888
+  commit_sha: a3be8a60a2fbf5d90fee45f1d24da30f5e98d027
 generated_by:
   component: context-init
   role: update
@@ -37,9 +37,9 @@ pub fn restamp_card_source(card_path: &Path, root: &Path, directory: Option<&str
 pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>
 pub fn audit(analysis: &ProjectAnalysis, knowledge_dir: &Path) -> Result<DriftReport>
 pub fn audit_with_cache(analysis: &ProjectAnalysis, knowledge_dir: &Path, cards: &mut CardCache, ) -> Result<DriftReport>
+pub fn newer_generator_message(index: &L0Index) -> Option<String>
 pub struct UpdateStats
 pub struct UpdateReport
-pub fn update(analysis: &ProjectAnalysis, new_subsystems: &[SubsystemInfo], knowledge_dir: &Path, agents_md: Option<StorageMode>, ) -> Result<(usize, usize)>
 ```
 
 ## 🧪 Запуск и тестирование

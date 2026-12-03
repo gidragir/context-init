@@ -2,8 +2,8 @@
 directory: tests
 source:
   kind: git
-  blob_sha: 5375ec87f75144f5a7bfd9341fc7645e4384621d2e781253f43a3437a506925b
-  commit_sha: d1d8fe0aeadc9c3f516b73f07a3f2e472bccc209
+  blob_sha: caa3e2145b0ecdbcc548d52afa3a573a8c2a50bec30818333e23c5882aa66999
+  commit_sha: a3be8a60a2fbf5d90fee45f1d24da30f5e98d027
 generated_by:
   component: context-init
   role: update
