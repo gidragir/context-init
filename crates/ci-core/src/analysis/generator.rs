@@ -2830,7 +2830,6 @@ mod tests {
 
         let (analysis, subs) = deterministic(root);
         generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        let (analysis, subs) = deterministic(root);
         update(&analysis, &subs, &kd, None).unwrap();
         let first = fs::read(&commands_path).expect("cli/commands.md after first update");
 
