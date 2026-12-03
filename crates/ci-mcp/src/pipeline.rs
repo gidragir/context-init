@@ -167,6 +167,9 @@ impl FullDriftReport {
 /// error (with a storage-mismatch hint), never reported as drift.
 pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport> {
     let index = project.load_l0_index()?;
+    if let Some(msg) = generator::newer_generator_message(&index) {
+        anyhow::bail!(msg);
+    }
     let analysis = detector::analyze_project_with_cache(
         &project.root,
         &detector::AnalyzeOptions {
