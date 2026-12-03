@@ -558,6 +558,33 @@ fn cli_check_exit_code_on_format_drift() {
 }
 
 #[test]
+fn cli_check_reports_only_upgrade_error_when_generator_newer() {
+    let sb = Sandbox::new("newer_generator");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let idx = sb.project().join(".context-init/knowledge/L0_index.json");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&idx).unwrap()).unwrap();
+    v["generator"]["version"] = serde_json::json!("99.0.0");
+    fs::write(&idx, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    fs::write(sb.project().join("src/extra.rs"), "pub fn x() {}\n").unwrap();
+
+    let out = sb.run(&["check", ".", "--exit-code"]);
+    assert!(!out.status.success());
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(
+        all.contains("99.0.0") && all.contains("upgrade the binary"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("untracked") && !all.contains("stale"),
+        "{all}"
+    );
+    assert!(!all.contains("update"), "{all}");
+    assert_eq!(all.trim().lines().count(), 1, "{all}");
+}
+
+#[test]
 fn cli_config_validate_exit_codes() {
     let sb = Sandbox::new("cfg_validate");
     let ok = sb.run(&["config", "validate"]);

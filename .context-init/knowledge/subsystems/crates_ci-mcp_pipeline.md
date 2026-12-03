@@ -2,8 +2,8 @@
 directory: crates/ci-mcp/src/pipeline.rs
 source:
   kind: git
-  blob_sha: a118a39e9cc42fb1caf8a2369e6f65e13b0dc35f
-  commit_sha: 6e087298f7845afc95e6649350395650cb62041c
+  blob_sha: d32dd8176455dcae3308579fc22010202ba545c4
+  commit_sha: a3be8a60a2fbf5d90fee45f1d24da30f5e98d027
 generated_by:
   component: context-init
   role: update
