@@ -2,11 +2,11 @@
 directory: crates/ci-llm/src/enrich.rs
 source:
   kind: git
-  blob_sha: bbb35e86894994a1d15f3db62f79ed3e7b5043d7
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 51484cf0f07c839c91d5a7ca484d823b0b0b8006
+  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1

@@ -2,11 +2,11 @@
 directory: tests
 source:
   kind: git
-  blob_sha: d13bb717e98f315a85e7973f69c4a7b5ee2fbe59
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 8a743527b896a4547b7fc1d009025c9a03542458
+  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 2

@@ -2,15 +2,15 @@
 directory: crates/ci-core
 source:
   kind: git
-  blob_sha: b43f5a1f220afb0ac15f9d012bbedf9e5bd6d646
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: c71822dd7aa7e246df82b11043f2751e6b4f6c87
+  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
-  total_entries: 5
-  sampled_entries: 5
+  total_entries: 4
+  sampled_entries: 4
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -29,7 +29,6 @@ freshness:
 | `crates/ci-core/Cargo.toml` | ⭐ Точка входа |
 | `crates/ci-core/build.rs` | Исходный код |
 | `crates/ci-core/src/lib.rs` | ⭐ Точка входа |
-| `crates/ci-core/src/search.rs` | Исходный код |
 | `crates/ci-core/src/tokens.rs` | Исходный код |
 
 ## 🔑 Ключевой контракт и экспорты
@@ -37,9 +36,6 @@ freshness:
 pub const VERSION: &str = env !("CARGO_PKG_VERSION")
 pub const BUILD: &str = env !("CONTEXT_INIT_BUILD")
 pub fn crate_info() -> &'static str
-pub struct SearchHit
-pub trait Retriever
-pub struct Bm25Retriever
 pub fn count_tokens(text: &str) -> usize
 ```
 
