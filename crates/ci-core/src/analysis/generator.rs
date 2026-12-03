@@ -511,10 +511,14 @@ pub fn generate(
             &render_card_for(sub, analysis, "init", &git),
         )?;
     }
-    write_if_changed(
-        &base_dir.join("cli").join("commands.md"),
-        &render_commands_markdown(analysis),
-    )?;
+    let commands_path = base_dir.join(COMMANDS_REL_PATH);
+    if analysis.commands.is_empty() {
+        if force {
+            remove_commands_file(&commands_path);
+        }
+    } else {
+        write_if_changed(&commands_path, &render_commands_markdown(analysis))?;
+    }
     write_if_changed(
         &base_dir.join("adr").join("0001_initial_architecture.md"),
         &render_adr_markdown(analysis, &l0_index.subsystems, &today),
@@ -834,14 +838,13 @@ pub fn update_with_report(
             }
         }
     }
-    rendered.push((
-        base_dir.join("cli/commands.md"),
-        render_commands_markdown(analysis),
-    ));
+    let commands_path = base_dir.join(COMMANDS_REL_PATH);
+    let remove_commands = plan_commands_file_update(&commands_path, analysis, &mut rendered);
     let differs =
         |path: &Path, content: &str| fs::read(path).ok().as_deref() != Some(content.as_bytes());
     let l0_md_path = base_dir.join("L0_index.md");
     let changed = !superseded_cards.is_empty()
+        || remove_commands
         || pruned_count > 0
         || differs(&l0_path, &render_l0_json(&index)?)
         || differs(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))
@@ -852,6 +855,9 @@ pub fn update_with_report(
         index.generator = Some(GeneratorStamp::current());
         for (path, content) in &rendered {
             write_if_changed(path, content)?;
+        }
+        if remove_commands {
+            remove_commands_file(&commands_path);
         }
         for card in &superseded_cards {
             let _ = fs::remove_file(card);
@@ -983,14 +989,13 @@ pub fn update_subsystem(
         let content = card_content(&card, sub, analysis, "update", &mut git, &mut cards);
         rendered.push((card, content));
     }
-    rendered.push((
-        knowledge_dir.join("cli/commands.md"),
-        render_commands_markdown(analysis),
-    ));
+    let commands_path = knowledge_dir.join(COMMANDS_REL_PATH);
+    let remove_commands = plan_commands_file_update(&commands_path, analysis, &mut rendered);
     let differs =
         |path: &Path, content: &str| fs::read(path).ok().as_deref() != Some(content.as_bytes());
     let l0_md_path = knowledge_dir.join("L0_index.md");
-    let changed = differs(&l0_path, &render_l0_json(&index)?)
+    let changed = remove_commands
+        || differs(&l0_path, &render_l0_json(&index)?)
         || differs(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))
         || rendered.iter().any(|(p, c)| differs(p, c));
     if changed {
@@ -998,6 +1003,9 @@ pub fn update_subsystem(
         index.generator = Some(GeneratorStamp::current());
         for (path, content) in &rendered {
             write_if_changed(path, content)?;
+        }
+        if remove_commands {
+            remove_commands_file(&commands_path);
         }
         write_if_changed(&l0_path, &render_l0_json(&index)?)?;
         write_if_changed(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))?;
@@ -1244,30 +1252,57 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
     md
 }
 
+const COMMANDS_REL_PATH: &str = "cli/commands.md";
+
+fn plan_commands_file_update(
+    commands_path: &Path,
+    analysis: &ProjectAnalysis,
+    rendered: &mut Vec<(std::path::PathBuf, String)>,
+) -> bool {
+    if analysis.commands.is_empty() {
+        return commands_path.exists();
+    }
+    rendered.push((
+        commands_path.to_path_buf(),
+        render_commands_markdown(analysis),
+    ));
+    false
+}
+
+fn remove_commands_file(commands_path: &Path) {
+    let _ = fs::remove_file(commands_path);
+    if let Some(dir) = commands_path.parent() {
+        // Only removes `cli/` when no other files remain inside it.
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 fn render_commands_markdown(analysis: &ProjectAnalysis) -> String {
     let mut md = format!(
-        "# 🛠 Справочник команд: {} (L2)\n\n> Автоматически извлечено из конфигурации проекта ({})\n\n",
+        "# 🛠 Справочник команд: {} (L2)\n\n> Автоматически извлечено из конфигурации проекта ({})\n",
         analysis.name,
         analysis.project_type.display_name()
     );
 
-    md.push_str("## Стандартные команды жизненного цикла\n\n");
-    md.push_str("| Задача | Команда |\n| :--- | :--- |\n");
+    if analysis.commands.has_standard() {
+        md.push_str("\n## Стандартные команды жизненного цикла\n\n");
+        md.push_str("| Задача | Команда |\n| :--- | :--- |\n");
 
-    if let Some(cmd) = &analysis.commands.build {
-        md.push_str(&format!("| **Сборка** | `{}` |\n", cmd));
-    }
-    if let Some(cmd) = &analysis.commands.test {
-        md.push_str(&format!("| **Тестирование** | `{}` |\n", cmd));
-    }
-    if let Some(cmd) = &analysis.commands.lint {
-        md.push_str(&format!("| **Линтинг** | `{}` |\n", cmd));
-    }
-    if let Some(cmd) = &analysis.commands.fmt {
-        md.push_str(&format!("| **Форматирование** | `{}` |\n", cmd));
-    }
-    if let Some(cmd) = &analysis.commands.run {
-        md.push_str(&format!("| **Запуск** | `{}` |\n", cmd));
+        if let Some(cmd) = &analysis.commands.build {
+            md.push_str(&format!("| **Сборка** | `{}` |\n", cmd));
+        }
+        if let Some(cmd) = &analysis.commands.test {
+            md.push_str(&format!("| **Тестирование** | `{}` |\n", cmd));
+        }
+        if let Some(cmd) = &analysis.commands.lint {
+            md.push_str(&format!("| **Линтинг** | `{}` |\n", cmd));
+        }
+        if let Some(cmd) = &analysis.commands.fmt {
+            md.push_str(&format!("| **Форматирование** | `{}` |\n", cmd));
+        }
+        if let Some(cmd) = &analysis.commands.run {
+            md.push_str(&format!("| **Запуск** | `{}` |\n", cmd));
+        }
     }
 
     if !analysis.commands.custom.is_empty() {
@@ -1278,14 +1313,16 @@ fn render_commands_markdown(analysis: &ProjectAnalysis) -> String {
         }
     }
 
-    md.push_str("\n## Быстрый запуск\n```bash\n");
-    if let Some(cmd) = &analysis.commands.build {
-        md.push_str(&format!("{}\n", cmd));
+    if analysis.commands.build.is_some() || analysis.commands.test.is_some() {
+        md.push_str("\n## Быстрый запуск\n```bash\n");
+        if let Some(cmd) = &analysis.commands.build {
+            md.push_str(&format!("{}\n", cmd));
+        }
+        if let Some(cmd) = &analysis.commands.test {
+            md.push_str(&format!("{}\n", cmd));
+        }
+        md.push_str("```\n");
     }
-    if let Some(cmd) = &analysis.commands.test {
-        md.push_str(&format!("{}\n", cmd));
-    }
-    md.push_str("```\n");
 
     md
 }
@@ -2782,5 +2819,111 @@ mod tests {
             assert!(!report.stale, "{} stale: {report:?}", sub.id);
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn commands_file_written_only_when_commands_exist_and_removed_when_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("README.md"), "# Demo\n").unwrap();
+
+        // 1. Generic project without mise tasks -> cli/commands.md must not be created.
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(root);
+        assert!(analysis.commands.is_empty());
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        assert!(
+            !kd.join("cli/commands.md").exists(),
+            "empty cli/commands.md must not be written without commands"
+        );
+        assert!(!kd.join("cli").exists());
+
+        // 2. Add mise.toml with tasks -> update writes cli/commands.md containing them.
+        fs::write(
+            root.join("mise.toml"),
+            "[tasks.deploy]\nrun = \"echo deploy\"\n",
+        )
+        .unwrap();
+        let (analysis, subs) = deterministic(root);
+        assert!(!analysis.commands.is_empty());
+        update(&analysis, &subs, &kd, None).unwrap();
+        let commands_md = fs::read_to_string(kd.join("cli/commands.md"))
+            .expect("cli/commands.md must exist when mise.toml has tasks");
+        assert!(commands_md.contains("| `deploy` | `mise run deploy` |"));
+        assert!(!commands_md.contains("## Стандартные команды жизненного цикла"));
+        assert!(!commands_md.contains("## Быстрый запуск"));
+
+        // 3. Remove tasks from mise.toml -> update removes stale cli/commands.md and empty cli/.
+        fs::write(root.join("mise.toml"), "[tools]\nnode = \"20\"\n").unwrap();
+        let (analysis, subs) = deterministic(root);
+        assert!(analysis.commands.is_empty());
+        update(&analysis, &subs, &kd, None).unwrap();
+        assert!(
+            !kd.join("cli/commands.md").exists(),
+            "stale cli/commands.md must be removed when commands become empty"
+        );
+        assert!(!kd.join("cli").exists());
+
+        // 4. Forced generate without commands also skips writing cli/commands.md.
+        fs::write(
+            root.join("mise.toml"),
+            "[tasks.build]\nrun = \"echo build\"\n",
+        )
+        .unwrap();
+        let (analysis, subs) = deterministic(root);
+        generate(
+            &analysis,
+            &subs,
+            &kd,
+            &GenerateOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(kd.join("cli/commands.md").exists());
+
+        fs::remove_file(root.join("mise.toml")).unwrap();
+        let (analysis, subs) = deterministic(root);
+        generate(
+            &analysis,
+            &subs,
+            &kd,
+            &GenerateOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!kd.join("cli/commands.md").exists());
+    }
+
+    #[test]
+    fn update_subsystem_skips_and_removes_empty_commands_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/hello.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::write(
+            root.join("mise.toml"),
+            "[tasks.test]\nrun = \"sh scripts/hello.sh\"\n",
+        )
+        .unwrap();
+
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        assert!(kd.join("cli/commands.md").exists());
+
+        fs::remove_file(root.join("mise.toml")).unwrap();
+        let (analysis, subs) = deterministic(root);
+        let sub = subs.first().expect("subsystem must exist");
+        assert!(update_subsystem(&analysis, sub, &kd).unwrap());
+        assert!(!kd.join("cli/commands.md").exists());
+        assert!(!kd.join("cli").exists());
+
+        // Subsequent update_subsystem with no commands keeps cli/commands.md absent.
+        assert!(update_subsystem(&analysis, sub, &kd).unwrap());
+        assert!(!kd.join("cli/commands.md").exists());
     }
 }
