@@ -3077,4 +3077,105 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn run_check_lists_stale_ids_and_accounts_for_every_subsystem() {
+        let tmp = TempDirGuard::new("check_stale_and_counts");
+        write_fixture(tmp.path());
+        git(tmp.path(), &["init", "-q"]);
+        git(tmp.path(), &["add", "-A"]);
+        git(tmp.path(), &["commit", "-q", "-m", "base"]);
+
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        git(tmp.path(), &["add", "-A"]);
+        git(tmp.path(), &["commit", "-q", "-m", "kb"]);
+
+        let resolved = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await;
+        let total = resolved.load_l0_index().unwrap().subsystems.len();
+        assert!(total >= 3, "expected at least 3 subsystems, got {total}");
+
+        // Make one subsystem stale in Git; the rest remain up-to-date.
+        fs::write(
+            tmp.path().join("src/api/mod.rs"),
+            "pub struct apiThing;\npub fn run_api() -> u32 {\n    2\n}\n",
+        )
+        .unwrap();
+        git(tmp.path(), &["commit", "-q", "-am", "change api"]);
+
+        let report = pipeline::run_check(&resolved).unwrap();
+        assert!(report.has_drift, "{report:?}");
+        assert!(report.git_stale, "{report:?}");
+        assert_eq!(report.stale_subsystems, vec!["src_api"]);
+        assert!(report.missing_in_fs.is_empty(), "{report:?}");
+        assert_eq!(report.up_to_date_count, total - 1, "{report:?}");
+        let line = report.compact_line();
+        assert!(line.contains("git_stale=[src_api]"), "{line}");
+
+        let out = server
+            .check_drift(Parameters(McpCheckParams {
+                path: Some(tmp.path().to_string_lossy().to_string()),
+                ..McpCheckParams::default()
+            }))
+            .await
+            .expect("mcp check");
+        let json_part = out.split("\n\n[").next().unwrap();
+        let mcp: serde_json::Value = serde_json::from_str(json_part).unwrap();
+        assert_eq!(mcp["git_stale"], true, "{out}");
+        assert_eq!(mcp["stale_subsystems"], json!(["src_api"]), "{out}");
+        assert!(
+            mcp["message"]
+                .as_str()
+                .unwrap()
+                .contains("git_stale=[src_api]"),
+            "{out}"
+        );
+
+        // Also remove another subsystem on disk so missing_in_fs and stale_subsystems coexist
+        // (and verify a subsystem present in both is not double-subtracted from up_to_date_count).
+        fs::remove_dir_all(tmp.path().join("src/store")).unwrap();
+        fs::write(
+            tmp.path().join("src/main.rs"),
+            "mod api;\nmod engine;\nfn main() {}\n",
+        )
+        .unwrap();
+        git(tmp.path(), &["commit", "-q", "-am", "remove store"]);
+
+        let combined = pipeline::run_check(&resolved).unwrap();
+        assert!(
+            combined.missing_in_fs.contains(&"src_store".to_string()),
+            "{combined:?}"
+        );
+        assert!(
+            combined.stale_subsystems.contains(&"src_api".to_string()),
+            "{combined:?}"
+        );
+        let mut flagged: Vec<&String> = combined
+            .missing_in_fs
+            .iter()
+            .chain(&combined.stale_subsystems)
+            .collect();
+        flagged.sort();
+        flagged.dedup();
+        assert_eq!(
+            combined.up_to_date_count + flagged.len(),
+            total,
+            "{combined:?}"
+        );
+        assert!(combined.up_to_date_count >= 1, "{combined:?}");
+        let combined_line = combined.compact_line();
+        assert!(
+            combined_line.contains("missing=[src_store]"),
+            "{combined_line}"
+        );
+        assert!(
+            combined_line.contains("git_stale=[") && combined_line.contains("src_api"),
+            "{combined_line}"
+        );
+    }
 }
