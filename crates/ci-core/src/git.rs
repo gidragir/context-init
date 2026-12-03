@@ -1870,6 +1870,7 @@ mod tests {
         via_snapshot
     }
 
+    #[cfg(unix)]
     fn rev_parse(root: &Path, spec: &str) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
