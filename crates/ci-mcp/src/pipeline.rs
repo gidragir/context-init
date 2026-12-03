@@ -48,6 +48,8 @@ pub struct PipelineOutcome {
     pub updated: usize,
     /// Subsystems pruned from knowledge base (`update` only).
     pub pruned: usize,
+    /// IDs of subsystems removed by prune, for actionable reporting.
+    pub pruned_ids: Vec<String>,
     /// `update` found no subsystem that needs LLM enrichment (no model was consulted).
     pub nothing_to_enrich: bool,
 }
@@ -83,6 +85,7 @@ pub fn run_init(
         added: subsystems.len(),
         updated: 0,
         pruned: 0,
+        pruned_ids: Vec::new(),
         nothing_to_enrich: false,
         analysis,
         subsystems,
@@ -102,7 +105,7 @@ pub fn run_update(
         analyze(project, router, RoleName::Update, opts, Some(&existing))?;
     let knowledge_dir = project.knowledge_dir.clone();
     let agents_md = opts.with_agents_md.then_some(project.storage);
-    let stats = generator::update_with_options(
+    let report = generator::update_with_report(
         &analysis,
         &subsystems,
         &knowledge_dir,
@@ -115,9 +118,10 @@ pub fn run_update(
         subsystems,
         knowledge_dir,
         enrich,
-        added: stats.added,
-        updated: stats.updated,
-        pruned: stats.pruned,
+        added: report.stats.added,
+        updated: report.stats.updated,
+        pruned: report.stats.pruned,
+        pruned_ids: report.pruned_ids,
         nothing_to_enrich,
     })
 }

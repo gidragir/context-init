@@ -1014,12 +1014,18 @@ impl ContextHandler {
         };
         let hint = pipeline::storage_mismatch_hint(project);
         let out = pipeline::run_update(project, router, &opts)?;
+        let prune_detail = if out.pruned_ids.is_empty() {
+            String::new()
+        } else {
+            format!(" (no longer detected: [{}])", out.pruned_ids.join(","))
+        };
         let mut text = format!(
-            "Knowledge base updated at {}: {} added, {} refreshed, {} pruned.",
+            "Knowledge base updated at {}: {} added, {} refreshed, {} pruned{}.",
             out.knowledge_dir.display(),
             out.added,
             out.updated,
-            out.pruned
+            out.pruned,
+            prune_detail
         );
         if let Some(hint) = hint {
             text.push_str(&format!("\n{hint}"));
