@@ -1415,13 +1415,28 @@ pub fn check_subsystem_staleness_cached(
     let current_commit = snapshot.head_commit.clone();
     let current_blob = snapshot_paths_tree_sha(backend, repo_root, snapshot, paths).ok();
 
+    let recorded_commit_ok = is_hex_sha(&recorded_commit);
+    if recorded_commit_ok
+        && !recorded_blob.is_empty()
+        && current_blob.as_deref() == Some(recorded_blob.as_str())
+    {
+        return Ok(StalenessReport {
+            stale: false,
+            recorded_commit_sha: recorded_commit,
+            current_commit_sha: current_commit,
+            recorded_blob_sha: recorded_blob,
+            current_blob_sha: current_blob,
+            changed_files: Vec::new(),
+            diff_stat: String::new(),
+        });
+    }
+
     let mut changed_files = Vec::new();
     let mut commit_lookup_failed = false;
 
-    let recorded_commit_ok = recorded_commit.is_empty() || is_hex_sha(&recorded_commit);
     if !recorded_commit_ok {
         commit_lookup_failed = true;
-    } else if !recorded_commit.is_empty() && recorded_commit != current_commit {
+    } else if recorded_commit != current_commit {
         let diff = diffs.entry(recorded_commit.clone()).or_insert_with(|| {
             backend
                 .diff_name_only(repo_root, &recorded_commit, &current_commit)
@@ -2103,6 +2118,125 @@ mod tests {
         commit_all(repo);
         assert_eq!(dir_sha(&git, &proj, "."), dirty_root);
         assert_eq!(dir_sha(&git, &proj, "src"), dirty_src);
+    }
+
+    #[test]
+    fn staleness_short_circuits_fresh_for_pre_commit_post_commit_and_rebased_matching_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/lib.rs", "pub fn a() -> u32 { 1 }\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+        let c1 = git.head_commit(root).unwrap();
+
+        // Pre-commit dirty edit matching recorded_blob.
+        write_file(root, "src/lib.rs", "pub fn a() -> u32 { 2 }\n");
+        let snap = git.repo_snapshot(root).unwrap();
+        let dirty_blob = snap.blob_sha_for(root, Path::new("src")).unwrap().unwrap();
+        let paths = vec!["src".to_string()];
+        let mut diffs = DiffNameCache::new();
+        let pre = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &c1,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(!pre.stale, "{pre:?}");
+        assert!(pre.changed_files.is_empty());
+        assert!(pre.diff_stat.is_empty());
+
+        // Post-commit: HEAD moved to c2, matching blob short-circuits without git diff.
+        commit_all(root);
+        let snap = git.repo_snapshot(root).unwrap();
+        let post = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &c1,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(!post.stale, "{post:?}");
+        assert!(post.changed_files.is_empty());
+        assert!(diffs.is_empty(), "short-circuit must skip git diff");
+
+        // Rebased/vanished commit with matching blob also stays fresh without git diff.
+        let vanished = "deadbeef".repeat(5);
+        let rebased = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &vanished,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(!rebased.stale, "{rebased:?}");
+        assert!(diffs.is_empty());
+
+        // Subsequent edit diverges blob -> stale.
+        write_file(root, "src/lib.rs", "pub fn a() -> u32 { 3 }\n");
+        let snap = git.repo_snapshot(root).unwrap();
+        let diverged = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &c1,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(diverged.stale);
+    }
+
+    #[test]
+    fn staleness_rejects_empty_or_option_like_commit_even_when_blob_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/lib.rs", "pub fn a() {}\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+        let head = git.head_commit(root).unwrap();
+        let snap = git.repo_snapshot(root).unwrap();
+        let current_blob = snap.blob_sha_for(root, Path::new("src")).unwrap().unwrap();
+        let paths = vec!["src".to_string()];
+
+        let empty_commit =
+            check_subsystem_staleness_with_snapshot(&git, root, &snap, &paths, "", &current_blob)
+                .unwrap();
+        assert!(empty_commit.stale);
+
+        let pwned = root.join("pwned");
+        let option_commit = format!("--output={}", pwned.display());
+        let option_report = check_subsystem_staleness_with_snapshot(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &option_commit,
+            &current_blob,
+        )
+        .unwrap();
+        assert!(option_report.stale);
+        assert!(!pwned.exists());
+
+        let empty_blob =
+            check_subsystem_staleness_with_snapshot(&git, root, &snap, &paths, &head, "").unwrap();
+        assert!(empty_blob.stale);
     }
 
     #[test]
