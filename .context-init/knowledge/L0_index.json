@@ -3,7 +3,7 @@
   "schema_version": 4,
   "project": "context-init",
   "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
-  "updated_at": "2026-11-15",
+  "updated_at": "2026-12-03",
   "project_type": "Rust (Cargo)",
   "entrypoints": [
     "src/main.rs",
@@ -18,11 +18,11 @@
     "run": "rtk cargo run",
     "custom": {
       "audit": "rtk mise run audit",
+      "audit-sessions": "rtk mise run audit-sessions",
       "check": "rtk mise run check",
-      "probe-adoption": "rtk mise run probe-adoption",
-      "install": "rtk mise run install",
       "dist": "rtk mise run dist",
-      "audit-sessions": "rtk mise run audit-sessions"
+      "install": "rtk mise run install",
+      "probe-adoption": "rtk mise run probe-adoption"
     }
   },
   "subsystems": [
@@ -43,7 +43,6 @@
         "crates/ci-core/Cargo.toml",
         "crates/ci-core/build.rs",
         "crates/ci-core/src/lib.rs",
-        "crates/ci-core/src/search.rs",
         "crates/ci-core/src/tokens.rs"
       ],
       "files": [
@@ -60,10 +59,6 @@
           "is_entrypoint": true
         },
         {
-          "path": "crates/ci-core/src/search.rs",
-          "is_entrypoint": false
-        },
-        {
           "path": "crates/ci-core/src/tokens.rs",
           "is_entrypoint": false
         }
@@ -72,9 +67,6 @@
         "pub const VERSION: &str = env !(\"CARGO_PKG_VERSION\")",
         "pub const BUILD: &str = env !(\"CONTEXT_INIT_BUILD\")",
         "pub fn crate_info() -> &'static str",
-        "pub struct SearchHit",
-        "pub trait Retriever",
-        "pub struct Bm25Retriever",
         "pub fn count_tokens(text: &str) -> usize"
       ],
       "test_command": "rtk cargo test -p ci-core",
@@ -315,8 +307,8 @@
         "pub fn audit(analysis: &ProjectAnalysis, knowledge_dir: &Path) -> Result<DriftReport>",
         "pub fn audit_with_cache(analysis: &ProjectAnalysis, knowledge_dir: &Path, cards: &mut CardCache, ) -> Result<DriftReport>",
         "pub struct UpdateStats",
-        "pub fn update(analysis: &ProjectAnalysis, new_subsystems: &[SubsystemInfo], knowledge_dir: &Path, agents_md: Option<StorageMode>, ) -> Result<(usize, usize)>",
-        "pub fn update_with_options(analysis: &ProjectAnalysis, new_subsystems: &[SubsystemInfo], knowledge_dir: &Path, agents_md: Option<StorageMode>, prune: bool, ) -> Result<UpdateStats>"
+        "pub struct UpdateReport",
+        "pub fn update(analysis: &ProjectAnalysis, new_subsystems: &[SubsystemInfo], knowledge_dir: &Path, agents_md: Option<StorageMode>, ) -> Result<(usize, usize)>"
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
@@ -624,7 +616,7 @@
         "pub trait GitBackend",
         "pub fn resolve_git_dir(repo_root: &Path) -> Option<PathBuf>",
         "pub fn resolve_common_git_dir(git_dir: &Path) -> PathBuf",
-        "pub fn read_head_commit_in_process(repo_root: &Path) -> Option<String>"
+        "pub fn main_checkout_dir_name(repo_root: &Path) -> Option<String>"
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
@@ -658,6 +650,33 @@
         "pub fn extract_l0_abstract(markdown: &str) -> String",
         "pub fn extract_l0_abstract_with_limit(markdown: &str, max_chars: usize) -> String",
         "pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String"
+      ],
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core",
+      "summary_source": "heuristic"
+    },
+    {
+      "id": "crates_ci-core_search",
+      "name": "Ci Core Search",
+      "summary": "Модуль-файл `crates/ci-core/src/search.rs`",
+      "l1_path": "subsystems/crates_ci-core_search.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_search"
+      ],
+      "key_files": [
+        "crates/ci-core/src/search.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/search.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct SearchHit",
+        "pub trait Retriever",
+        "pub struct Bm25Retriever"
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
@@ -1170,13 +1189,13 @@
         "docs/superpowers/plans/2026-11-02-detector-robustness-and-kmp-support.md",
         "docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md",
         "docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md",
-        "docs/superpowers/specs/2026-10-23-v0.3-step5-cli-design.md",
-        "docs/superpowers/specs/2026-10-24-repo-storage-design.md",
+        "docs/superpowers/plans/2026-11-29-update-idempotency.md",
         "docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md",
-        "docs/superpowers/specs/2026-11-01-data-projects-production-design.md",
         "docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md",
         "docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md",
-        "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md"
+        "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md",
+        "docs/superpowers/specs/2026-11-29-backlog-decomposition.md",
+        "docs/superpowers/specs/2026-11-29-symbol-graph-design.md"
       ],
       "files": [
         {
@@ -1212,19 +1231,11 @@
           "is_entrypoint": false
         },
         {
-          "path": "docs/superpowers/specs/2026-10-23-v0.3-step5-cli-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-10-24-repo-storage-design.md",
+          "path": "docs/superpowers/plans/2026-11-29-update-idempotency.md",
           "is_entrypoint": false
         },
         {
           "path": "docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-01-data-projects-production-design.md",
           "is_entrypoint": false
         },
         {
@@ -1237,6 +1248,14 @@
         },
         {
           "path": "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-11-29-backlog-decomposition.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-11-29-symbol-graph-design.md",
           "is_entrypoint": false
         }
       ],
@@ -1656,7 +1675,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.5.1",
-    "build": "8edfd69"
+    "version": "0.5.2",
+    "build": "58bf396"
   }
 }

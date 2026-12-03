@@ -1,6 +1,6 @@
 # 🗺 Карта архитектуры: context-init (L0)
 
-> **Стек:** Rust (Cargo) | **Обновлено:** 2026-11-15
+> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-03
 > **Описание:** CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).
 
 ## 🚪 Точки входа (Root Entrypoints)
@@ -46,6 +46,7 @@ rtk cargo run
 | **Ci Core Config** | Модуль-файл `crates/ci-core/src/config.rs` | `-` | [subsystems/crates_ci-core_config.md](subsystems/crates_ci-core_config.md) |
 | **Ci Core Git** | Модуль-файл `crates/ci-core/src/git.rs` | `-` | [subsystems/crates_ci-core_git.md](subsystems/crates_ci-core_git.md) |
 | **Ci Core Openviking** | Модуль-файл `crates/ci-core/src/openviking.rs` | `-` | [subsystems/crates_ci-core_openviking.md](subsystems/crates_ci-core_openviking.md) |
+| **Ci Core Search** | Модуль-файл `crates/ci-core/src/search.rs` | `-` | [subsystems/crates_ci-core_search.md](subsystems/crates_ci-core_search.md) |
 | **Ci Core Storage** | Модуль-файл `crates/ci-core/src/storage.rs` | `-` | [subsystems/crates_ci-core_storage.md](subsystems/crates_ci-core_storage.md) |
 | **Ci Core Telemetry** | Модуль и компоненты директории `crates/ci-core/src/telemetry` (2 файлов) | `-` | [subsystems/crates_ci-core_telemetry.md](subsystems/crates_ci-core_telemetry.md) |
 | **Ci Llm** | Подсистема `crates/ci-llm` с ключевыми точками входа: crates/ci-llm/Cargo.toml, crates/ci-llm/src/lib.rs | `crates/ci-llm/Cargo.toml, crates/ci-llm/src/lib.rs` | [subsystems/crates_ci-llm.md](subsystems/crates_ci-llm.md) |

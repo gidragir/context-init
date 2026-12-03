@@ -2,11 +2,11 @@
 directory: reports
 source:
   kind: git
-  blob_sha: 84c1154030660d494b74f2d5b1c3ecfaffa484fa
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: bb30d917abc353137d7414ad7aa6f24e3f8bbf8ff973c79399f48d13aa407d99
+  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 15

@@ -2,11 +2,11 @@
 directory: crates/ci-core/src/analysis/lang
 source:
   kind: git
-  blob_sha: 1dc53458dcd157c34473c3bc6b8f130c226605f9
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: c9b8c679e7b7d65db49d5bafb5e802c8107bf6d53d8257603f5a2469f7b39f05
+  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 5

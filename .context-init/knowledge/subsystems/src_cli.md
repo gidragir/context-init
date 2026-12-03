@@ -2,11 +2,11 @@
 directory: src/cli
 source:
   kind: git
-  blob_sha: 13e479b6efd835ccde16a16b91973c0ed9d1cfe2
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 329c16e8871e0762f1de98f60ae6a8872b1137a49fa05eb9500b4809efdb6ae2
+  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 13

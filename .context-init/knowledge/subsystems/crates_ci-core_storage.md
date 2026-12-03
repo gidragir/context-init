@@ -2,11 +2,11 @@
 directory: crates/ci-core/src/storage.rs
 source:
   kind: git
-  blob_sha: da663ed36043d8f6081e7d993ba1bf6b177f88dc
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: cc71f85cc945c6ebbe0600a0b758aad376488e57
+  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
