@@ -717,6 +717,16 @@ mod tests {
 
         let report = pipeline::run_check(&resolved).unwrap();
         assert!(!report.has_drift, "{report:?}");
+        // Every subsystem lands in exactly one counter category.
+        let total = index.subsystems.len();
+        let mut flagged: Vec<&String> = report
+            .missing_in_fs
+            .iter()
+            .chain(&report.stale_subsystems)
+            .collect();
+        flagged.sort();
+        flagged.dedup();
+        assert_eq!(report.up_to_date_count + flagged.len(), total, "{report:?}");
     }
 
     #[tokio::test]

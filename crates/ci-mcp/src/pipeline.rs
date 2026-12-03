@@ -135,6 +135,30 @@ pub struct FullDriftReport {
     pub format_issues: Vec<String>,
 }
 
+impl FullDriftReport {
+    /// One-line summary shared by `check --compact` and the MCP `context_check` message.
+    /// `git_stale` lists the ids of cards older than their sources.
+    pub fn compact_line(&self) -> String {
+        if !self.has_drift {
+            return format!("OK: {} subsystems up-to-date", self.up_to_date_count);
+        }
+        let prune_hint = if self.missing_in_fs.is_empty() {
+            ""
+        } else {
+            " (use update --prune / prune=true to clean removed subsystems)"
+        };
+        format!(
+            "DRIFT: up_to_date={}, missing=[{}], untracked=[{}], git_stale=[{}], format=[{}]{}",
+            self.up_to_date_count,
+            self.missing_in_fs.join(", "),
+            self.untracked_in_knowledge.join(", "),
+            self.stale_subsystems.join(", "),
+            self.format_issues.join("; "),
+            prune_hint
+        )
+    }
+}
+
 /// Compares the knowledge base with the source tree and with Git (M1). A missing index is an
 /// error (with a storage-mismatch hint), never reported as drift.
 pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport> {
@@ -514,6 +538,28 @@ mod tests {
             },
         );
         c
+    }
+
+    fn report() -> FullDriftReport {
+        FullDriftReport {
+            has_drift: true,
+            missing_in_fs: vec!["m".into()],
+            untracked_in_knowledge: vec![],
+            up_to_date_count: 3,
+            git_stale: true,
+            stale_subsystems: vec!["a".into(), "b".into()],
+            format_issues: vec![],
+        }
+    }
+
+    #[test]
+    fn compact_line_lists_stale_ids() {
+        let line = report().compact_line();
+        assert!(line.contains("git_stale=[a, b]"), "{line}");
+        assert!(line.contains("missing=[m]"), "{line}");
+        let mut ok = report();
+        ok.has_drift = false;
+        assert!(ok.compact_line().starts_with("OK: 3"));
     }
 
     #[test]
