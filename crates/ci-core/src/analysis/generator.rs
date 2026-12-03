@@ -519,10 +519,6 @@ pub fn generate(
     } else {
         write_if_changed(&commands_path, &render_commands_markdown(analysis))?;
     }
-    write_if_changed(
-        &base_dir.join("adr").join("0001_initial_architecture.md"),
-        &render_adr_markdown(analysis, &l0_index.subsystems, &today),
-    )?;
 
     if let Some(mode) = agents_md {
         update_or_create_root_agents_md(
@@ -1325,22 +1321,6 @@ fn render_commands_markdown(analysis: &ProjectAnalysis) -> String {
     }
 
     md
-}
-
-fn render_adr_markdown(
-    analysis: &ProjectAnalysis,
-    subsystems: &[SubsystemInfo],
-    today: &str,
-) -> String {
-    let mut sub_list = String::new();
-    for s in subsystems {
-        sub_list.push_str(&format!("- **{}** (`{}`): {}\n", s.name, s.id, s.summary));
-    }
-
-    format!(
-        "# ADR 0001: Начальная архитектура и топология {}\n\n- **Статус:** Принято\n- **Дата:** {}\n- **Стек:** {}\n\n## Контекст\nИнициализация кодовой базы `{}`. Для обеспечения надежной автономной навигации ИИ-ассистентов зафиксирована трехуровневая модель контекста (OpenViking L0-L2).\n\n## Архитектурные границы подсистем\n{}\n\n## Решение\n1. `L0_index.json` и `L0_index.md` служат единой точкой входа (Mental Map) с минимальным потреблением токенов.\n2. Каждая подсистема изолирована в карточке L1 (`subsystems/*.md`) с перечислением точек входа и сигнатур.\n3. Справочник команд L2 (`cli/commands.md`) фиксирует фактические команды сборки и верификации.\n\n## Последствия\n- Устраняется необходимость рекурсивного сканирования всего репозитория при каждом промпте.\n- Агенты обращаются к точечным карточкам L1 по мере необходимости.\n",
-        analysis.name, today, analysis.project_type.display_name(), analysis.name, sub_list
-    )
 }
 
 fn update_or_create_root_agents_md(
@@ -2925,5 +2905,45 @@ mod tests {
         // Subsequent update_subsystem with no commands keeps cli/commands.md absent.
         assert!(update_subsystem(&analysis, sub, &kd).unwrap());
         assert!(!kd.join("cli/commands.md").exists());
+    }
+
+    #[test]
+    fn generate_and_update_do_not_emit_placeholder_adr() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn ping() {}\n").unwrap();
+
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        assert!(
+            !kd.join("adr/0001_initial_architecture.md").exists(),
+            "generate must not emit placeholder adr/0001_initial_architecture.md"
+        );
+        assert!(!kd.join("adr").exists());
+
+        fs::write(root.join("src/lib.rs"), "pub fn ping() -> u8 { 1 }\n").unwrap();
+        let (analysis, subs) = deterministic(root);
+        update(&analysis, &subs, &kd, None).unwrap();
+        assert!(
+            !kd.join("adr/0001_initial_architecture.md").exists(),
+            "update must not emit placeholder adr/0001_initial_architecture.md"
+        );
+        assert!(!kd.join("adr").exists());
+
+        // Forced generate also must not emit placeholder ADR.
+        generate(
+            &analysis,
+            &subs,
+            &kd,
+            &GenerateOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!kd.join("adr/0001_initial_architecture.md").exists());
+        assert!(!kd.join("adr").exists());
     }
 }
