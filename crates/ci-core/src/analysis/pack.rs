@@ -254,6 +254,39 @@ fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool {
     std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(canonical_root))
 }
 
+/// True when `path` matches `m` as is or relative to the subsystem directory `dir`.
+fn matches_source(m: &GlobSet, dir: &str, path: &str) -> bool {
+    let rel = if dir.is_empty() {
+        path
+    } else {
+        path.strip_prefix(dir)
+            .map(|r| r.trim_start_matches('/'))
+            .unwrap_or(path)
+    };
+    m.is_match(path) || m.is_match(rel)
+}
+
+/// Ids of subsystems outside `searched` that own a file matching `m`.
+fn owning_subsystems(index: &L0Index, searched: &[&SubsystemInfo], m: &GlobSet) -> Vec<String> {
+    let mut owners = Vec::new();
+    for sub in &index.subsystems {
+        if searched.iter().any(|s| s.id == sub.id) {
+            continue;
+        }
+        let candidates: Vec<&str> = sub
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(sub.key_files.iter().map(String::as_str))
+            .collect();
+        let dir = sub_dir(&candidates);
+        if candidates.iter().any(|p| matches_source(m, &dir, p)) {
+            owners.push(sub.id.clone());
+        }
+    }
+    owners
+}
+
 /// Request-driven variant of [`pack_subsystem`] with `files` filtering and path protection.
 pub fn pack_subsystem_with(
     root: &Path,
@@ -336,14 +369,7 @@ pub fn pack_subsystem_with(
                 listed.push(path.clone());
             }
             if let Some(m) = &matcher {
-                let rel = if dir.is_empty() {
-                    path.as_str()
-                } else {
-                    path.strip_prefix(&dir)
-                        .map(|r| r.trim_start_matches('/'))
-                        .unwrap_or(path)
-                };
-                if !m.is_match(path.as_str()) && !m.is_match(rel) {
+                if !matches_source(m, &dir, path) {
                     continue;
                 }
             }
@@ -353,7 +379,21 @@ pub fn pack_subsystem_with(
         }
     }
     if files.is_empty() {
-        if matcher.is_some() {
+        if let Some(m) = &matcher {
+            let owners = owning_subsystems(index, &matched, m);
+            if !owners.is_empty() {
+                bail!(
+                    "No files matched {:?} in subsystem '{}': they belong to subsystem(s) {}. \
+                     Pack them with that subsystem id instead.",
+                    req.files,
+                    subsystem_id,
+                    owners
+                        .iter()
+                        .map(|id| format!("'{id}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             const MAX_LISTED: usize = 50;
             let more = listed.len().saturating_sub(MAX_LISTED);
             let mut shown = listed.iter().take(MAX_LISTED).cloned().collect::<Vec<_>>();

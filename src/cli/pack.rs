@@ -259,6 +259,14 @@ fn paginate_lines(text: &str, budget: &CliBudget<'_>, query_hash: u64) -> Result
 }
 
 pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
+    // `--files a.rs b.rs` turns `b.rs` into the positional PATH: say how to list files.
+    if args.path.is_file() {
+        bail!(
+            "PATH {:?} is a file, not a project directory. To pack several files, repeat the flag \
+             (`--files a.rs --files b.rs`) or separate them with commas (`--files a.rs,b.rs`).",
+            args.path
+        );
+    }
     let project = global.load_project(&args.path, None)?;
     let index = project.load_l0_index()?;
     let compress = !args.no_compress;

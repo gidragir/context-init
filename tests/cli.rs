@@ -311,6 +311,45 @@ fn cli_pack_files_filter_and_validation() {
     assert!(ok.status.success(), "{}{}", stdout(&ok), stderr(&ok));
 }
 
+#[test]
+fn cli_pack_file_as_path_names_files_syntax() {
+    let sb = Sandbox::new("pack_file_path");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let out = sb.run(&["pack", "all", "--files", "src/api/mod.rs", "src/main.rs"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.contains("is a file"), "{err}");
+    assert!(err.contains("--files a.rs --files b.rs"), "{err}");
+    assert!(err.contains("--files a.rs,b.rs"), "{err}");
+}
+
+#[test]
+fn cli_pack_foreign_file_names_owning_subsystem() {
+    let sb = Sandbox::new("pack_foreign_file");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let index_path = sb.project().join(".context-init/knowledge/L0_index.json");
+    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    let owns = |s: &ci_core::storage::SubsystemInfo, p: &str| {
+        s.files.iter().any(|f| f.path == p) || s.key_files.iter().any(|k| k == p)
+    };
+    let owner = index
+        .subsystems
+        .iter()
+        .find(|s| owns(s, "src/engine/mod.rs"))
+        .expect("engine owner");
+    let other = index
+        .subsystems
+        .iter()
+        .find(|s| !owns(s, "src/engine/mod.rs") && !s.files.is_empty())
+        .expect("other subsystem");
+    let out = sb.run(&["pack", &other.id, ".", "--files", "src/engine/mod.rs"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.contains(&format!("'{}'", owner.id)), "{err}");
+}
+
 /// Fixture with large struct bodies (`models`) and doc/import-heavy code (`notes`).
 fn write_budget_fixture(sb: &Sandbox) {
     sb.write_fixture();
