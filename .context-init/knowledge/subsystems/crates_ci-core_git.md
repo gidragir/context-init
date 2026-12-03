@@ -2,11 +2,11 @@
 directory: crates/ci-core/src/git.rs
 source:
   kind: git
-  blob_sha: ebce04761f9c7700202d891b70a830b20030ff27
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: b216366d738ca0fa0a743929ad6851c80d28ad53
+  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
@@ -39,7 +39,7 @@ pub struct StalenessReport
 pub trait GitBackend
 pub fn resolve_git_dir(repo_root: &Path) -> Option<PathBuf>
 pub fn resolve_common_git_dir(git_dir: &Path) -> PathBuf
-pub fn read_head_commit_in_process(repo_root: &Path) -> Option<String>
+pub fn main_checkout_dir_name(repo_root: &Path) -> Option<String>
 ```
 
 ## 🧪 Запуск и тестирование

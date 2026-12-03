@@ -2,11 +2,11 @@
 directory: docs/superpowers
 source:
   kind: git
-  blob_sha: 8528d28da3f1787a5452a97c6d3bf3c69e4a66ea
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: ba8817d65eb4d5f0a81f03fae20f7211dac21d32
+  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 15
@@ -34,13 +34,13 @@ freshness:
 | `docs/superpowers/plans/2026-11-02-detector-robustness-and-kmp-support.md` | Исходный код |
 | `docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md` | Исходный код |
 | `docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md` | Исходный код |
-| `docs/superpowers/specs/2026-10-23-v0.3-step5-cli-design.md` | Исходный код |
-| `docs/superpowers/specs/2026-10-24-repo-storage-design.md` | Исходный код |
+| `docs/superpowers/plans/2026-11-29-update-idempotency.md` | Исходный код |
 | `docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md` | Исходный код |
-| `docs/superpowers/specs/2026-11-01-data-projects-production-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md` | Исходный код |
+| `docs/superpowers/specs/2026-11-29-backlog-decomposition.md` | Исходный код |
+| `docs/superpowers/specs/2026-11-29-symbol-graph-design.md` | Исходный код |
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
