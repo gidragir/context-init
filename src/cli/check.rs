@@ -26,24 +26,7 @@ pub fn run(global: &GlobalArgs, args: &CheckArgs) -> Result<ExitCode> {
     let has_drift = report.has_drift;
 
     if global.compact {
-        if has_drift {
-            let prune_hint = if !report.missing_in_fs.is_empty() {
-                " (use update --prune / prune=true to clean removed subsystems)"
-            } else {
-                ""
-            };
-            println!(
-                "DRIFT: up_to_date={}, missing=[{}], untracked=[{}], git_stale={}, format=[{}]{}",
-                report.up_to_date_count,
-                report.missing_in_fs.join(", "),
-                report.untracked_in_knowledge.join(", "),
-                report.git_stale,
-                report.format_issues.join("; "),
-                prune_hint
-            );
-        } else {
-            println!("OK: {} subsystems up-to-date", report.up_to_date_count);
-        }
+        println!("{}", report.compact_line());
     } else {
         output::banner("Drift check");
         println!(

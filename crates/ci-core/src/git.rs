@@ -345,14 +345,23 @@ pub fn resolve_common_git_dir(git_dir: &Path) -> PathBuf {
 /// Directory name of the main checkout when `repo_root` is a linked worktree (parent of
 /// `git rev-parse --git-common-dir`); `None` for a regular checkout, a submodule or a non-repo.
 pub fn main_checkout_dir_name(repo_root: &Path) -> Option<String> {
+    main_checkout_path(repo_root).and_then(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+    })
+}
+
+/// Returns the main checkout root when `repo_root` is a linked worktree.
+/// Regular checkouts, submodules and non-repositories return `None`.
+pub fn main_checkout_path(repo_root: &Path) -> Option<PathBuf> {
     let git_dir = resolve_git_dir(repo_root)?;
     let common = resolve_common_git_dir(&git_dir);
     if common == git_dir {
         return None;
     }
     // `commondir` is usually relative (`../..`): normalize before taking the parent.
-    let common = common.canonicalize().unwrap_or(common);
-    common.parent()?.file_name()?.to_str().map(str::to_string)
+    common.canonicalize().ok()?.parent().map(Path::to_path_buf)
 }
 
 /// Reads current HEAD commit SHA in-process without shelling out to git.
