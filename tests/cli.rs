@@ -1771,3 +1771,27 @@ fn cli_pack_repomix_is_ignored_under_output_budget() {
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     assert!(marker.exists(), "repomix should run without a budget");
 }
+
+#[test]
+fn cli_check_compact_lists_git_stale_ids() {
+    let sb = Sandbox::new("check_git_stale");
+    sb.write_fixture();
+    sb.git_in(&sb.project(), &["init", "-q"]);
+    sb.git_in(&sb.project(), &["add", "-A"]);
+    sb.git_in(&sb.project(), &["commit", "-q", "-m", "base"]);
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    sb.git_in(&sb.project(), &["add", "-A"]);
+    sb.git_in(&sb.project(), &["commit", "-q", "-m", "kb"]);
+
+    fs::write(
+        sb.project().join("src/api/mod.rs"),
+        "pub fn run_api() -> u32 {\n    2\n}\n",
+    )
+    .unwrap();
+    sb.git_in(&sb.project(), &["commit", "-q", "-am", "change api"]);
+
+    let out = sb.run(&["check", ".", "--compact", "--exit-code"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let line = stdout(&out);
+    assert!(line.contains("git_stale=[src_api]"), "{line}");
+}
