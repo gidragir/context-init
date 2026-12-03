@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/pack.rs
 source:
   kind: git
-  blob_sha: c71c380668e37ee08cacc0942d0ea1fe550f76ec
-  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
+  blob_sha: 5b89548e62d3d0924cc1af9d523d483d6023f1d3
+  commit_sha: 6e087298f7845afc95e6649350395650cb62041c
 generated_by:
   component: context-init
   role: update

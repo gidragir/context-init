@@ -2,11 +2,11 @@
 directory: src/cli/pack.rs
 source:
   kind: git
-  blob_sha: b15ee7af6f96b5a3866b3584b4199faebc5de2a2
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 136b9e0185dc09b319127edc8d72b4f272744791
+  commit_sha: 6e087298f7845afc95e6649350395650cb62041c
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
