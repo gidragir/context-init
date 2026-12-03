@@ -2533,7 +2533,7 @@ mod tests {
             "untracked must be empty: {:?}",
             audit_clean.untracked_in_knowledge
         );
-        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(root);
     }
 
     fn git_out(root: &Path, args: &[&str]) -> String {
