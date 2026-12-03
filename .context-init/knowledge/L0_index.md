@@ -67,6 +67,7 @@ rtk cargo run
 | **Reports** | Модуль и компоненты директории `reports` (15 файлов) | `-` | [subsystems/reports.md](subsystems/reports.md) |
 | **Scripts** | Модуль и компоненты директории `scripts` (9 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
 | **Cli** | Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs | `src/cli/mod.rs` | [subsystems/src_cli.md](subsystems/src_cli.md) |
+| **Cli Hook** | Модуль-файл `src/cli/hook.rs` | `-` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
 | **Cli Pack** | Модуль-файл `src/cli/pack.rs` | `-` | [subsystems/src_cli_pack.md](subsystems/src_cli_pack.md) |
 | **Cli Setup** | Подсистема `src/cli/setup` с ключевыми точками входа: src/cli/setup/mod.rs | `src/cli/setup/mod.rs` | [subsystems/src_cli_setup.md](subsystems/src_cli_setup.md) |
 | **Tests** | Тесты проекта | `-` | [subsystems/tests.md](subsystems/tests.md) |

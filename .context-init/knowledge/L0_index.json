@@ -1558,6 +1558,34 @@
       "summary_source": "heuristic"
     },
     {
+      "id": "src_cli_hook",
+      "name": "Cli Hook",
+      "summary": "Модуль-файл `src/cli/hook.rs`",
+      "l1_path": "subsystems/src_cli_hook.md",
+      "tags": [
+        "Rust (Cargo)",
+        "src_cli_hook"
+      ],
+      "key_files": [
+        "src/cli/hook.rs"
+      ],
+      "files": [
+        {
+          "path": "src/cli/hook.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct HookArgs",
+        "pub enum HookEvent",
+        "pub struct PreToolUseArgs",
+        "pub enum HookHarness",
+        "pub fn run(args: &HookArgs) -> Result<ExitCode>"
+      ],
+      "parent": "src_cli",
+      "summary_source": "heuristic"
+    },
+    {
       "id": "src_cli_pack",
       "name": "Cli Pack",
       "summary": "Модуль-файл `src/cli/pack.rs`",
@@ -1676,6 +1704,6 @@
   ],
   "generator": {
     "version": "0.5.2",
-    "build": "911a142-dirty"
+    "build": "d1d8fe0-dirty"
   }
 }

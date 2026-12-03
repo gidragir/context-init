@@ -60,6 +60,7 @@
 - `reports` (Reports) — Модуль и компоненты директории `reports` (15 файлов)
 - `scripts` (Scripts) — Модуль и компоненты директории `scripts` (9 файлов)
 - `src_cli` (Cli) — Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs
+- `src_cli_hook` (Cli Hook) — Модуль-файл `src/cli/hook.rs`
 - `src_cli_pack` (Cli Pack) — Модуль-файл `src/cli/pack.rs`
 - `src_cli_setup` (Cli Setup) — Подсистема `src/cli/setup` с ключевыми точками входа: src/cli/setup/mod.rs
 - `tests` (Tests) — Тесты проекта

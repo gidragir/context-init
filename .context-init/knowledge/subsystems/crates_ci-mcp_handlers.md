@@ -3,7 +3,7 @@ directory: crates/ci-mcp/src/handlers.rs
 source:
   kind: git
   blob_sha: 23a3a558ccde8d2db662509d6f628c201183c6fa
-  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
+  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
 generated_by:
   component: context-init
   role: update

@@ -3,6 +3,7 @@
 mod check;
 mod config;
 mod feedback;
+mod hook;
 mod init_update;
 mod mcp;
 mod migrate;
@@ -132,9 +133,12 @@ enum Commands {
     Telemetry(telemetry::TelemetryArgs),
     /// Rate a context-init tool (recorded only when telemetry is enabled)
     Feedback(feedback::FeedbackArgs),
+    /// Handle AI harness lifecycle hooks (PreToolUse, etc.)
+    Hook(hook::HookArgs),
 }
 
-/// Telemetry tool name of a command; `mcp` (long-lived server) and `telemetry` are not instrumented.
+/// Telemetry tool name of a command; `mcp` (long-lived server), `telemetry`, and `hook`
+/// (hot-path stdin processor) are not instrumented.
 fn command_tool_name(cmd: &Commands) -> Option<&'static str> {
     match cmd {
         Commands::Init(_) => Some("init"),
@@ -149,7 +153,7 @@ fn command_tool_name(cmd: &Commands) -> Option<&'static str> {
         Commands::Migrate(_) => Some("migrate"),
         Commands::Setup(_) => Some("setup"),
         Commands::Feedback(_) => Some("feedback"),
-        Commands::Mcp(_) | Commands::Telemetry(_) => None,
+        Commands::Mcp(_) | Commands::Telemetry(_) | Commands::Hook(_) => None,
     }
 }
 
@@ -166,9 +170,11 @@ fn command_path(cmd: &Commands) -> PathBuf {
         Commands::Pack(a) => a.path.clone(),
         Commands::Migrate(a) => a.path.clone(),
         Commands::Feedback(a) => a.path.clone(),
-        Commands::Mcp(_) | Commands::Config(_) | Commands::Setup(_) | Commands::Telemetry(_) => {
-            PathBuf::from(".")
-        }
+        Commands::Mcp(_)
+        | Commands::Config(_)
+        | Commands::Setup(_)
+        | Commands::Telemetry(_)
+        | Commands::Hook(_) => PathBuf::from("."),
     }
 }
 
@@ -249,6 +255,7 @@ fn dispatch(global: &GlobalArgs, command: Option<Commands>) -> Result<ExitCode> 
         Some(Commands::Setup(args)) => setup::run(&args),
         Some(Commands::Telemetry(args)) => telemetry::run(global, &args),
         Some(Commands::Feedback(args)) => feedback::run(global, &args),
+        Some(Commands::Hook(args)) => hook::run(&args),
     }
 }
 
@@ -321,5 +328,25 @@ mod tests {
             .global
             .overrides(None)
             .is_err());
+    }
+
+    #[test]
+    fn hook_parsing_pre_tool_use_and_aliases() {
+        match parse(&["hook", "pre-tool-use"]).command {
+            Some(Commands::Hook(a)) => match a.event {
+                hook::HookEvent::PreToolUse(p) => assert_eq!(p.harness, hook::HookHarness::Auto),
+                other => panic!("expected pre-tool-use, got {other:?}"),
+            },
+            other => panic!("expected hook, got {other:?}"),
+        }
+        match parse(&["hook", "pre-tool-use", "--harness", "claude"]).command {
+            Some(Commands::Hook(a)) => match a.event {
+                hook::HookEvent::PreToolUse(p) => {
+                    assert_eq!(p.harness, hook::HookHarness::Claude)
+                }
+                other => panic!("expected pre-tool-use, got {other:?}"),
+            },
+            other => panic!("expected hook, got {other:?}"),
+        }
     }
 }
