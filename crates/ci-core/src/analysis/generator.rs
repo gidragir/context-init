@@ -1494,6 +1494,49 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
+    #[test]
+    fn l0_index_and_commands_markdown_sort_custom_commands_deterministically() {
+        let mut commands = crate::storage::ProjectCommands::default();
+        let _: &BTreeMap<String, String> = &commands.custom;
+        for key in ["zeta", "alpha", "mid", "beta", "omega"] {
+            commands
+                .custom
+                .insert(key.to_string(), format!("mise run {key}"));
+        }
+        let analysis = ProjectAnalysis {
+            name: "p".to_string(),
+            description: String::new(),
+            root_dir: std::path::PathBuf::from("."),
+            project_type: crate::storage::ProjectType::Rust,
+            rules: Vec::new(),
+            detected_token_map: Default::default(),
+            file_cache: None,
+            root_entrypoints: Vec::new(),
+            commands: commands.clone(),
+            detected_modules: Vec::new(),
+            workspace_members: Vec::new(),
+        };
+        let order = ["alpha", "beta", "mid", "omega", "zeta"];
+        let assert_sorted = |text: &str, needle: &dyn Fn(&str) -> String| {
+            let positions: Vec<usize> = order
+                .iter()
+                .map(|k| {
+                    text.find(&needle(k))
+                        .unwrap_or_else(|| panic!("{k} missing"))
+                })
+                .collect();
+            assert!(positions.windows(2).all(|w| w[0] < w[1]), "{text}");
+        };
+        assert_sorted(&render_commands_markdown(&analysis), &|k| {
+            format!("| `{k}` |")
+        });
+        let index = L0Index {
+            commands,
+            ..L0Index::default()
+        };
+        assert_sorted(&render_l0_json(&index).unwrap(), &|k| format!("\"{k}\""));
+    }
+
     fn named_sub(id: &str, summary: &str) -> SubsystemInfo {
         SubsystemInfo {
             id: id.to_string(),

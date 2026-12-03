@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -9,7 +9,7 @@ pub struct MiseTasks {
     pub lint: Option<String>,
     pub fmt: Option<String>,
     pub run: Option<String>,
-    pub custom: HashMap<String, String>,
+    pub custom: BTreeMap<String, String>,
 }
 
 pub fn parse_mise_tasks(root: &Path) -> Option<MiseTasks> {
