@@ -228,16 +228,7 @@ impl RepoGitSnapshot {
     /// Clean tracked files are served directly from `tree_entries`; dirty/untracked/symlink/submodule
     /// paths are served from `dirty_blobs` (populated in one batched pass by `repo_snapshot`).
     pub fn blob_sha_for(&self, repo_root: &Path, relative_path: &Path) -> Result<Option<String>> {
-        let stripped_rel = relative_path
-            .strip_prefix(repo_root)
-            .unwrap_or(relative_path);
-        let norm_rel = normalize_path(stripped_rel);
-        let is_root = norm_rel.is_empty() || norm_rel == ".";
-        let full_path = if is_root {
-            repo_root.to_path_buf()
-        } else {
-            repo_root.join(&norm_rel)
-        };
+        let (norm_rel, is_root, full_path) = resolve_rel_path(repo_root, relative_path);
 
         let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
             return Ok(None);
@@ -839,16 +830,7 @@ impl GitBackend for SystemGitBackend {
     }
 
     fn blob_sha(&self, repo_root: &Path, relative_path: &Path) -> Result<Option<String>> {
-        let stripped_rel = relative_path
-            .strip_prefix(repo_root)
-            .unwrap_or(relative_path);
-        let norm_rel = normalize_path(stripped_rel);
-        let is_root = norm_rel.is_empty() || norm_rel == ".";
-        let full_path = if is_root {
-            repo_root.to_path_buf()
-        } else {
-            repo_root.join(&norm_rel)
-        };
+        let (norm_rel, is_root, full_path) = resolve_rel_path(repo_root, relative_path);
 
         let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
             return Ok(None);
@@ -1138,6 +1120,20 @@ fn normalize_prefix(raw: &str) -> String {
 /// A recorded commit/blob id: hex only, abbreviated or full.
 fn is_hex_sha(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn resolve_rel_path(repo_root: &Path, relative_path: &Path) -> (String, bool, PathBuf) {
+    let stripped_rel = relative_path
+        .strip_prefix(repo_root)
+        .unwrap_or(relative_path);
+    let norm_rel = normalize_path(stripped_rel);
+    let is_root = norm_rel.is_empty() || norm_rel == ".";
+    let full_path = if is_root {
+        repo_root.to_path_buf()
+    } else {
+        repo_root.join(&norm_rel)
+    };
+    (norm_rel, is_root, full_path)
 }
 
 fn is_excluded_kb_or_agents(rel: &str) -> bool {
