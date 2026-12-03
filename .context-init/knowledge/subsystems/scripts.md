@@ -2,11 +2,11 @@
 directory: scripts
 source:
   kind: git
-  blob_sha: 2676993145e9f10831c150e5e35ccae06cd42acd
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 4f617b2ca73420f09e98c92444e53343a2b98c9c55dd1e5a4d7e7ac7ba03a2ae
+  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 9

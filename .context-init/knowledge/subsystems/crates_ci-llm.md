@@ -2,8 +2,8 @@
 directory: crates/ci-llm
 source:
   kind: git
-  blob_sha: aad10665bcf098616c35bef7980e2ec27b511083
-  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
+  blob_sha: 9bee36265890364e5f49395e9cfe5e76856002ce536e3231c26df60f01b0578a
+  commit_sha: d1d8fe0aeadc9c3f516b73f07a3f2e472bccc209
 generated_by:
   component: context-init
   role: update

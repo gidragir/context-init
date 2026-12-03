@@ -2,11 +2,11 @@
 directory: src/cli/setup
 source:
   kind: git
-  blob_sha: ed0de18632b72aa2c87aa3034e73835e90282886
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 4c308dfeb0ce9d20f6be8fb274f77a2bba9d04740e4beb1e546a392e3517e4e9
+  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 5

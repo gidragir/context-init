@@ -71,6 +71,11 @@ pub struct RepoGitSnapshot {
     #[serde(default, skip)]
     #[schemars(skip)]
     pub unborn_head: bool,
+    /// Working-tree blob/submodule SHAs for paths touched by `status_entries`, keyed relative
+    /// to the repository root (populated once in [`SystemGitBackend::repo_snapshot`]).
+    #[serde(default, skip)]
+    #[schemars(skip)]
+    pub dirty_blobs: BTreeMap<String, String>,
 }
 
 impl RepoGitSnapshot {
@@ -87,59 +92,186 @@ impl RepoGitSnapshot {
             .any(|e| e.path == repo_path || e.orig_path.as_deref() == Some(repo_path))
     }
 
-    /// Same result as [`GitBackend::blob_sha`] of `SystemGitBackend`, served from the batched
-    /// tree: `"."` from `root_tree_sha`, directories (and submodules) from `tree_entries`, clean
-    /// tracked files from `tree_entries`; dirty/untracked/ignored files, symlinks and files on
-    /// an unborn `HEAD` are hashed from the working tree (`git hash-object`).
-    ///
-    /// Files are looked up as `repo_prefix + path` (the project may sit in a subdirectory of
-    /// the repository); directories as `path` from the repository root, exactly like the
-    /// `rev-parse HEAD:<path>` of `blob_sha`.
-    ///
-    /// Known limitation: a file marked `assume-unchanged` / `skip-worktree` with local edits
-    /// has no `git status` entry, so its committed blob is returned where `blob_sha` would
-    /// hash the working-tree content.
-    pub fn blob_sha_for(&self, repo_root: &Path, relative_path: &Path) -> Result<Option<String>> {
-        let stripped_rel = relative_path
-            .strip_prefix(repo_root)
-            .unwrap_or(relative_path);
-        let norm_rel = normalize_path(stripped_rel);
+    /// Returns `HEAD`'s native 40-hex git tree SHA for directory `relative_path`, scoped by
+    /// `repo_prefix` (`None` on unborn `HEAD` or missing directory).
+    pub fn native_tree_sha(&self, relative_path: &Path) -> Option<&str> {
+        if self.unborn_head {
+            return None;
+        }
+        let norm_rel = normalize_path(relative_path);
         let is_root = norm_rel.is_empty() || norm_rel == ".";
-        let full_path = if is_root {
-            repo_root.to_path_buf()
+        if is_root && self.repo_prefix.is_empty() {
+            return self.root_tree_sha.as_deref();
+        }
+        let tree_key = if is_root {
+            self.repo_prefix.trim_end_matches('/').to_string()
         } else {
-            repo_root.join(&norm_rel)
+            format!("{}{}", self.repo_prefix, norm_rel)
+                .trim_end_matches('/')
+                .to_string()
+        };
+        self.tree_entries
+            .get(&tree_key)
+            .filter(|e| e.object_type == "tree")
+            .map(|e| e.sha.as_str())
+    }
+
+    /// Returns `true` iff no `status_entries` (`path` or `orig_path`) fall under
+    /// `{repo_prefix}{relative_path}` (ignoring `.context-init/` and `AGENTS.md` when root `.`).
+    pub fn is_dir_clean(&self, relative_path: &Path) -> bool {
+        let norm_rel = normalize_path(relative_path);
+        let is_root = norm_rel.is_empty() || norm_rel == ".";
+        let dir_repo_path = format!("{}{}", self.repo_prefix, norm_rel);
+        let touches_dir = |repo_path: &str| -> bool {
+            if is_root {
+                let Some(rel) = repo_path.strip_prefix(&self.repo_prefix) else {
+                    return false;
+                };
+                !is_excluded_kb_or_agents(rel)
+            } else {
+                path_matches_directory(repo_path, &dir_repo_path)
+            }
+        };
+        !self
+            .status_entries
+            .iter()
+            .any(|e| touches_dir(&e.path) || e.orig_path.as_deref().is_some_and(touches_dir))
+    }
+
+    /// Computes a deterministic SHA-256 digest over sorted `<rel>:<blob_sha>\n` working-tree
+    /// entries under `norm_rel` (or `repo_prefix` when `is_root`), excluding `.context-init/`
+    /// and root `AGENTS.md` when `is_root`. Returns `Ok(None)` for empty or ignored-only dirs.
+    fn dir_blob_sha(
+        &self,
+        repo_root: &Path,
+        norm_rel: &str,
+        is_root: bool,
+    ) -> Result<Option<String>> {
+        let dir_prefix = if is_root {
+            self.repo_prefix.clone()
+        } else {
+            format!("{}{norm_rel}/", self.repo_prefix)
+        };
+        let in_scope = |repo_path: &str| -> Option<String> {
+            if !repo_path.starts_with(&dir_prefix) {
+                return None;
+            }
+            let rel = repo_path.strip_prefix(&self.repo_prefix)?;
+            if is_root && is_excluded_kb_or_agents(rel) {
+                return None;
+            }
+            Some(rel.to_string())
         };
 
-        if !full_path.exists() {
+        let mut entries: BTreeMap<String, String> = BTreeMap::new();
+        for (repo_path, entry) in &self.tree_entries {
+            if entry.object_type == "tree" {
+                continue;
+            }
+            if let Some(rel) = in_scope(repo_path) {
+                entries.insert(rel, entry.sha.clone());
+            }
+        }
+
+        // Remove rename origins and deleted entries before inserting dirty/untracked entries so
+        // `status_entries` ordering never drops a recreated path (e.g. `?? a` before `R b\0a\0`).
+        for entry in &self.status_entries {
+            if entry.index_status == 'R' || entry.worktree_status == 'R' {
+                if let Some(orig) = &entry.orig_path {
+                    if let Some(orig_rel) = in_scope(orig) {
+                        entries.remove(&orig_rel);
+                    }
+                }
+            }
+            if is_deleted_status(entry) {
+                if let Some(rel) = in_scope(&entry.path) {
+                    entries.remove(&rel);
+                }
+            }
+        }
+
+        for entry in &self.status_entries {
+            if is_deleted_status(entry) {
+                continue;
+            }
+            let Some(rel) = in_scope(&entry.path) else {
+                continue;
+            };
+            if let Some(sha) = self.dirty_blobs.get(&entry.path) {
+                entries.insert(rel, sha.clone());
+            } else if let Some(sha) =
+                hash_working_tree_path_fallback(&SystemGitBackend::new(), repo_root, &rel)?
+            {
+                entries.insert(rel, sha);
+            } else {
+                entries.remove(&rel);
+            }
+        }
+
+        if entries.is_empty() {
             return Ok(None);
         }
 
-        if full_path.is_file() {
-            let is_symlink = std::fs::symlink_metadata(&full_path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(true);
-            let repo_path = format!("{}{norm_rel}", self.repo_prefix);
-            let clean_tracked =
-                (!self.unborn_head && !is_symlink && !self.status_touches(&repo_path))
-                    .then(|| self.tree_entries.get(&repo_path))
-                    .flatten()
-                    .filter(|e| e.object_type == "blob");
+        let mut hasher = Sha256::new();
+        for (rel, sha) in &entries {
+            hasher.update(rel.as_bytes());
+            hasher.update(b":");
+            hasher.update(sha.as_bytes());
+            hasher.update(b"\n");
+        }
+        Ok(Some(format!("{:x}", hasher.finalize())))
+    }
+
+    /// Working-tree content hash for directories (64-hex SHA-256) and files/symlinks/submodules
+    /// (40-hex git object SHA), matching [`GitBackend::blob_sha`] of `SystemGitBackend`.
+    ///
+    /// Clean tracked files are served directly from `tree_entries`; dirty/untracked/symlink/submodule
+    /// paths are served from `dirty_blobs` (populated in one batched pass by `repo_snapshot`).
+    pub fn blob_sha_for(&self, repo_root: &Path, relative_path: &Path) -> Result<Option<String>> {
+        let (norm_rel, is_root, full_path) = resolve_rel_path(repo_root, relative_path);
+
+        let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
+            return Ok(None);
+        };
+
+        let repo_path = format!("{}{norm_rel}", self.repo_prefix);
+
+        if !is_root && (meta.file_type().is_symlink() || meta.is_file()) {
+            let clean_tracked = (!self.unborn_head && !self.status_touches(&repo_path))
+                .then(|| self.tree_entries.get(&repo_path))
+                .flatten()
+                .filter(|e| e.object_type == "blob");
             if let Some(entry) = clean_tracked {
                 return Ok(Some(entry.sha.clone()));
             }
-            if let Some(sha) = SystemGitBackend::new().hash_object(repo_root, &norm_rel)? {
-                return Ok(Some(sha));
+            if let Some(sha) = self.dirty_blobs.get(&repo_path) {
+                return Ok(Some(sha.clone()));
             }
+            return hash_working_tree_path_fallback(&SystemGitBackend::new(), repo_root, &norm_rel);
         }
 
-        if is_root {
-            return Ok(self.root_tree_sha.clone());
+        if !is_root
+            && meta.is_dir()
+            && (self
+                .tree_entries
+                .get(&repo_path)
+                .is_some_and(|e| e.object_type == "commit")
+                || resolve_git_dir(&full_path).is_some())
+        {
+            if let Some(sha) = self.dirty_blobs.get(&repo_path) {
+                return Ok(Some(sha.clone()));
+            }
+            if let Some(entry) = self.tree_entries.get(&repo_path) {
+                return Ok(Some(entry.sha.clone()));
+            }
+            return Ok(read_head_commit_in_process(&full_path));
         }
-        if self.unborn_head {
-            return Ok(None);
+
+        if is_root || meta.is_dir() {
+            return self.dir_blob_sha(repo_root, &norm_rel, is_root);
         }
-        Ok(self.tree_entries.get(&norm_rel).map(|e| e.sha.clone()))
+
+        Ok(None)
     }
 
     /// Same result as [`GitBackend::paths_tree_sha`], computed from [`Self::blob_sha_for`].
@@ -511,6 +643,138 @@ impl SystemGitBackend {
         }
         Ok(None)
     }
+
+    /// Hashes multiple working-tree files in one `git hash-object --stdin-paths` invocation,
+    /// falling back to `hash_object` for special paths (`"`, `\`, `\n`, `\r`) or on batch failure.
+    fn hash_objects_batch(
+        &self,
+        repo_root: &Path,
+        rel_paths: &[String],
+    ) -> Result<BTreeMap<String, String>> {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut out_map = BTreeMap::new();
+        if rel_paths.is_empty() {
+            return Ok(out_map);
+        }
+
+        let mut safe = Vec::new();
+        let mut special = Vec::new();
+        for p in rel_paths {
+            if p.contains('\n')
+                || p.contains('\r')
+                || p.contains('"')
+                || p.contains('\\')
+                || p.starts_with(' ')
+                || p.ends_with(' ')
+            {
+                special.push(p);
+            } else {
+                safe.push(p);
+            }
+        }
+
+        if !safe.is_empty() {
+            let mut batch_ok = false;
+            if let Ok(mut child) = Command::new(&self.git_binary)
+                .arg("-C")
+                .arg(repo_root)
+                .args(["hash-object", "--stdin-paths"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let mut payload = String::new();
+                    for p in &safe {
+                        payload.push_str(p);
+                        payload.push('\n');
+                    }
+                    let _ = stdin.write_all(payload.as_bytes());
+                }
+                if let Ok(output) = child.wait_with_output() {
+                    if output.status.success() {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+                        if lines.len() == safe.len() && lines.iter().all(|s| is_hex_sha(s)) {
+                            for (p, sha) in safe.iter().zip(lines.iter()) {
+                                out_map.insert((*p).clone(), (*sha).to_string());
+                            }
+                            batch_ok = true;
+                        }
+                    }
+                }
+            }
+            if !batch_ok {
+                for p in safe {
+                    if let Some(sha) = self.hash_object(repo_root, p)? {
+                        out_map.insert(p.clone(), sha);
+                    }
+                }
+            }
+        }
+
+        for p in special {
+            if let Some(sha) = self.hash_object(repo_root, p)? {
+                out_map.insert(p.clone(), sha);
+            }
+        }
+
+        Ok(out_map)
+    }
+
+    /// Populates `snap.dirty_blobs` for all non-deleted `status_entries` inside `snap.repo_prefix`
+    /// using symlinks (in-process SHA-1), submodules (in-process HEAD), and one batched `hash-object`.
+    fn populate_dirty_blobs(&self, repo_root: &Path, snap: &mut RepoGitSnapshot) -> Result<()> {
+        let mut batch_rels = Vec::new();
+        for entry in &snap.status_entries {
+            if is_deleted_status(entry) {
+                continue;
+            }
+            let Some(rel) = entry.path.strip_prefix(&snap.repo_prefix) else {
+                continue;
+            };
+            if rel.is_empty() {
+                continue;
+            }
+            let full_path = repo_root.join(rel);
+            let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                if let Ok(bytes) = symlink_target_bytes(&full_path) {
+                    snap.dirty_blobs
+                        .insert(entry.path.clone(), git_blob_sha1(&bytes));
+                }
+            } else if meta.is_dir() {
+                let is_sub = snap
+                    .tree_entries
+                    .get(&entry.path)
+                    .is_some_and(|e| e.object_type == "commit")
+                    || resolve_git_dir(&full_path).is_some();
+                if is_sub {
+                    if let Some(sha) = read_head_commit_in_process(&full_path) {
+                        snap.dirty_blobs.insert(entry.path.clone(), sha);
+                    }
+                }
+            } else if meta.is_file() {
+                batch_rels.push(rel.to_string());
+            }
+        }
+
+        if !batch_rels.is_empty() {
+            batch_rels.sort();
+            batch_rels.dedup();
+            let hashed = self.hash_objects_batch(repo_root, &batch_rels)?;
+            for (rel, sha) in hashed {
+                snap.dirty_blobs
+                    .insert(format!("{}{}", snap.repo_prefix, rel), sha);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl GitBackend for SystemGitBackend {
@@ -575,45 +839,35 @@ impl GitBackend for SystemGitBackend {
     }
 
     fn blob_sha(&self, repo_root: &Path, relative_path: &Path) -> Result<Option<String>> {
-        let stripped_rel = relative_path
-            .strip_prefix(repo_root)
-            .unwrap_or(relative_path);
-        let norm_rel = normalize_path(stripped_rel);
-        let full_path = if norm_rel.is_empty() || norm_rel == "." {
-            repo_root.to_path_buf()
-        } else {
-            repo_root.join(&norm_rel)
-        };
+        let (norm_rel, is_root, full_path) = resolve_rel_path(repo_root, relative_path);
 
-        if !full_path.exists() {
+        let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
             return Ok(None);
-        }
-
-        if full_path.is_file() {
-            if let Some(sha) = self.hash_object(repo_root, &norm_rel)? {
-                return Ok(Some(sha));
-            }
-        }
-
-        // Directory or fallback: query Git tree/blob object at HEAD
-        let spec = if norm_rel.is_empty() || norm_rel == "." {
-            "HEAD^{tree}".to_string()
-        } else {
-            format!("HEAD:{norm_rel}")
         };
-        let out = self.run_git(repo_root, &["rev-parse", &spec])?;
-        if out.status.success() {
-            let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !sha.is_empty() {
-                return Ok(Some(sha));
-            }
+
+        if !is_root && meta.file_type().is_symlink() {
+            return Ok(Some(git_blob_sha1(&symlink_target_bytes(&full_path)?)));
+        }
+
+        if !is_root && meta.is_file() {
+            return self.hash_object(repo_root, &norm_rel);
+        }
+
+        if is_root || meta.is_dir() {
+            let Ok(snap) = self.repo_snapshot(repo_root) else {
+                return Ok(None);
+            };
+            return snap.blob_sha_for(repo_root, relative_path);
         }
 
         Ok(None)
     }
 
     fn status_porcelain_z(&self, repo_root: &Path) -> Result<Vec<GitStatusEntry>> {
-        let output = self.run_git(repo_root, &["status", "--porcelain=v1", "-z"])?;
+        let output = self.run_git(
+            repo_root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!(
@@ -649,29 +903,39 @@ impl GitBackend for SystemGitBackend {
             }
             _ => None,
         };
-        let Some((repo_prefix, root_tree_sha)) = parsed else {
-            return unparsed_tree_snapshot(repo_root, self.head_commit(repo_root), status_entries);
-        };
-        let head_commit = self.head_commit(repo_root)?;
-        let ls_out = self.run_git(
-            repo_root,
-            &["ls-tree", "--full-tree", "-r", "-t", "-z", "HEAD"],
-        )?;
-        if !ls_out.status.success() {
-            bail!(
-                "git ls-tree --full-tree -r -t -z HEAD failed in {:?}: {}",
+        let mut snap = if let Some((repo_prefix, root_tree_sha)) = parsed {
+            let head_commit = self.head_commit(repo_root)?;
+            let ls_out = self.run_git(
                 repo_root,
-                String::from_utf8_lossy(&ls_out.stderr).trim()
-            );
-        }
-        Ok(RepoGitSnapshot {
-            head_commit,
-            status_entries,
-            tree_entries: parse_ls_tree_z(&ls_out.stdout),
-            repo_prefix,
-            root_tree_sha: Some(root_tree_sha),
-            unborn_head: false,
-        })
+                &["ls-tree", "--full-tree", "-r", "-t", "-z", "HEAD"],
+            )?;
+            if !ls_out.status.success() {
+                bail!(
+                    "git ls-tree --full-tree -r -t -z HEAD failed in {:?}: {}",
+                    repo_root,
+                    String::from_utf8_lossy(&ls_out.stderr).trim()
+                );
+            }
+            RepoGitSnapshot {
+                head_commit,
+                status_entries,
+                tree_entries: parse_ls_tree_z(&ls_out.stdout),
+                repo_prefix,
+                root_tree_sha: Some(root_tree_sha),
+                unborn_head: false,
+                dirty_blobs: BTreeMap::new(),
+            }
+        } else {
+            let mut unborn =
+                unparsed_tree_snapshot(repo_root, self.head_commit(repo_root), status_entries)?;
+            let prefix_out = self.run_git(repo_root, &["rev-parse", "--show-prefix"])?;
+            if prefix_out.status.success() {
+                unborn.repo_prefix = normalize_prefix(&String::from_utf8_lossy(&prefix_out.stdout));
+            }
+            unborn
+        };
+        self.populate_dirty_blobs(repo_root, &mut snap)?;
+        Ok(snap)
     }
 
     fn diff_name_only(
@@ -867,6 +1131,122 @@ fn is_hex_sha(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn resolve_rel_path(repo_root: &Path, relative_path: &Path) -> (String, bool, PathBuf) {
+    let stripped_rel = relative_path
+        .strip_prefix(repo_root)
+        .unwrap_or(relative_path);
+    let norm_rel = normalize_path(stripped_rel);
+    let is_root = norm_rel.is_empty() || norm_rel == ".";
+    let full_path = if is_root {
+        repo_root.to_path_buf()
+    } else {
+        repo_root.join(&norm_rel)
+    };
+    (norm_rel, is_root, full_path)
+}
+
+fn is_excluded_kb_or_agents(rel: &str) -> bool {
+    rel == ".context-init" || rel.starts_with(".context-init/") || rel == "AGENTS.md"
+}
+
+fn is_deleted_status(entry: &GitStatusEntry) -> bool {
+    entry.worktree_status == 'D' || (entry.index_status == 'D' && entry.worktree_status == ' ')
+}
+
+fn symlink_target_bytes(path: &Path) -> Result<Vec<u8>> {
+    let target = std::fs::read_link(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(target.as_os_str().as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(target.to_string_lossy().as_bytes().to_vec())
+    }
+}
+
+/// Computes Git's `blob <len>\0<data>` SHA-1 digest in-process (RFC 3174).
+fn git_blob_sha1(data: &[u8]) -> String {
+    let header = format!("blob {}\0", data.len());
+    let total_len = header.len() + data.len();
+    let mut msg = Vec::with_capacity(total_len + 72);
+    msg.extend_from_slice(header.as_bytes());
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((total_len as u64) * 8).to_be_bytes());
+
+    let (mut h0, mut h1, mut h2, mut h3, mut h4) = (
+        0x67452301u32,
+        0xEFCDAB89u32,
+        0x98BADCFEu32,
+        0x10325476u32,
+        0xC3D2E1F0u32,
+    );
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for (i, &bytes) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(bytes);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    format!("{h0:08x}{h1:08x}{h2:08x}{h3:08x}{h4:08x}")
+}
+
+/// Fallback working-tree hash for manually constructed snapshots without `dirty_blobs`.
+fn hash_working_tree_path_fallback(
+    backend: &SystemGitBackend,
+    repo_root: &Path,
+    norm_rel: &str,
+) -> Result<Option<String>> {
+    let full_path = repo_root.join(norm_rel);
+    let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
+        return Ok(None);
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(Some(git_blob_sha1(&symlink_target_bytes(&full_path)?)));
+    }
+    if meta.is_dir() && resolve_git_dir(&full_path).is_some() {
+        return Ok(read_head_commit_in_process(&full_path));
+    }
+    if meta.is_file() {
+        return backend.hash_object(repo_root, norm_rel);
+    }
+    Ok(None)
+}
+
 /// Parses raw NUL-delimited `git status --porcelain=v1 -z` bytes into normalized `GitStatusEntry` items.
 pub fn parse_porcelain_z(bytes: &[u8]) -> Vec<GitStatusEntry> {
     let mut entries = Vec::new();
@@ -1040,13 +1420,28 @@ pub fn check_subsystem_staleness_cached(
     let current_commit = snapshot.head_commit.clone();
     let current_blob = snapshot_paths_tree_sha(backend, repo_root, snapshot, paths).ok();
 
+    let recorded_commit_ok = is_hex_sha(&recorded_commit);
+    if recorded_commit_ok
+        && !recorded_blob.is_empty()
+        && current_blob.as_deref() == Some(recorded_blob.as_str())
+    {
+        return Ok(StalenessReport {
+            stale: false,
+            recorded_commit_sha: recorded_commit,
+            current_commit_sha: current_commit,
+            recorded_blob_sha: recorded_blob,
+            current_blob_sha: current_blob,
+            changed_files: Vec::new(),
+            diff_stat: String::new(),
+        });
+    }
+
     let mut changed_files = Vec::new();
     let mut commit_lookup_failed = false;
 
-    let recorded_commit_ok = recorded_commit.is_empty() || is_hex_sha(&recorded_commit);
     if !recorded_commit_ok {
         commit_lookup_failed = true;
-    } else if !recorded_commit.is_empty() && recorded_commit != current_commit {
+    } else if recorded_commit != current_commit {
         let diff = diffs.entry(recorded_commit.clone()).or_insert_with(|| {
             backend
                 .diff_name_only(repo_root, &recorded_commit, &current_commit)
@@ -1442,6 +1837,412 @@ mod tests {
             .unwrap();
         assert_ne!(dirty_a, clean_a);
         assert_parity(&git, &snap, &proj, &rels);
+    }
+
+    fn write_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn commit_all(root: &Path) {
+        git_q(root, &["add", "-A"]);
+        git_q(root, &["commit", "-q", "--allow-empty", "-m", "c"]);
+    }
+
+    fn assert_hex64(sha: &Option<String>) {
+        let s = sha.as_deref().expect("directory hash");
+        assert!(
+            s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{s}"
+        );
+    }
+
+    /// Directory hash from a fresh snapshot, checked byte-for-byte against `blob_sha`.
+    fn dir_sha(git: &SystemGitBackend, root: &Path, rel: &str) -> Option<String> {
+        let snap = git.repo_snapshot(root).unwrap();
+        let via_snapshot = snap.blob_sha_for(root, Path::new(rel)).unwrap();
+        assert_eq!(
+            via_snapshot,
+            git.blob_sha(root, Path::new(rel)).unwrap(),
+            "backend parity for {rel:?}"
+        );
+        via_snapshot
+    }
+
+    #[cfg(unix)]
+    fn rev_parse(root: &Path, spec: &str) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", spec])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn directory_blob_sha_matches_across_dirty_edit_and_commit_and_excludes_kb_and_agents_md() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/a.rs", "pub fn a() {}\n");
+        write_file(root, "src/sub/b.rs", "pub fn b() {}\n");
+        write_file(root, "AGENTS.md", "# agents\n");
+        write_file(root, ".context-init/knowledge/L0_index.json", "{}\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+
+        let clean_root = dir_sha(&git, root, ".");
+        let clean_src = dir_sha(&git, root, "src");
+        assert_hex64(&clean_root);
+        assert_hex64(&clean_src);
+
+        write_file(root, "src/sub/b.rs", "pub fn b() { /* dirty */ }\n");
+        let dirty_src = dir_sha(&git, root, "src");
+        let dirty_root = dir_sha(&git, root, ".");
+        assert_ne!(dirty_src, clean_src);
+        assert_ne!(dirty_root, clean_root);
+
+        write_file(root, ".context-init/knowledge/L0_index.json", "{\"x\":1}\n");
+        write_file(root, ".context-init/knowledge/new.md", "new\n");
+        write_file(root, "AGENTS.md", "# agents v2\n");
+        assert_eq!(
+            dir_sha(&git, root, "."),
+            dirty_root,
+            "KB and AGENTS.md excluded"
+        );
+
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty_src);
+        assert_eq!(dir_sha(&git, root, "."), dirty_root);
+    }
+
+    #[test]
+    fn directory_blob_sha_handles_untracked_dirs_renames_deletes_cached_ignored_and_empty_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/a.rs", "pub fn a() {}\n");
+        write_file(root, "src/keep.rs", "pub fn keep() {}\n");
+        write_file(root, "src/drop.log", "log\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+
+        // Untracked directory: every file is listed and hashed.
+        write_file(root, "src/new_mod/x.rs", "pub fn x() {}\n");
+        let snap = git.repo_snapshot(root).unwrap();
+        assert!(
+            snap.status_entries
+                .iter()
+                .any(|e| e.path == "src/new_mod/x.rs"),
+            "{:?}",
+            snap.status_entries
+        );
+        let dirty_new = dir_sha(&git, root, "src/new_mod");
+        assert_hex64(&dirty_new);
+        let dirty_src = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src/new_mod"), dirty_new);
+        assert_eq!(dir_sha(&git, root, "src"), dirty_src);
+
+        // Empty and ignored-only directories have no content hash.
+        write_file(root, ".gitignore", "ignored_dir/\n*.log\n");
+        std::fs::create_dir_all(root.join("empty_dir")).unwrap();
+        write_file(root, "ignored_dir/secret.log", "secret\n");
+        assert_eq!(dir_sha(&git, root, "empty_dir"), None);
+        assert_eq!(dir_sha(&git, root, "ignored_dir"), None);
+
+        // `git rm --cached` of an ignored file: `D ` while the file stays on disk.
+        git_q(root, &["rm", "-q", "--cached", "src/drop.log"]);
+        assert!(root.join("src/drop.log").exists());
+        let snap = git.repo_snapshot(root).unwrap();
+        assert!(snap
+            .status_entries
+            .iter()
+            .any(|e| e.path == "src/drop.log" && e.index_status == 'D'));
+        let dirty = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty, "rm --cached");
+
+        // Staged rename (`R `).
+        git_q(root, &["mv", "src/a.rs", "src/a_renamed.rs"]);
+        let dirty = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty, "rename");
+
+        // Rename, then delete the new path in the working tree (`RD`).
+        git_q(root, &["mv", "src/keep.rs", "src/keep2.rs"]);
+        std::fs::remove_file(root.join("src/keep2.rs")).unwrap();
+        let snap = git.repo_snapshot(root).unwrap();
+        assert!(
+            snap.status_entries
+                .iter()
+                .any(|e| e.status_code() == "RD" && e.path == "src/keep2.rs"),
+            "{:?}",
+            snap.status_entries
+        );
+        let dirty = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty, "rename + delete");
+    }
+
+    #[test]
+    fn directory_blob_sha_handles_symlinks_submodules_and_special_filenames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &tmp.path().join("repo");
+        std::fs::create_dir_all(root).unwrap();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/a.rs", "pub fn a() {}\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+
+        // Untracked special names, then a dirty tracked one.
+        let mut special = vec!["src/файл с пробелом.rs"];
+        if cfg!(unix) {
+            special.push("src/\"quoted\".rs");
+        }
+        for name in &special {
+            write_file(root, name, "pub fn s() {}\n");
+        }
+        let dirty = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty, "untracked special names");
+        for name in &special {
+            write_file(root, name, "pub fn s() { /* dirty */ }\n");
+        }
+        let dirty = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty, "dirty special names");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a.rs", root.join("src/link.rs")).unwrap();
+            let dirty = dir_sha(&git, root, "src");
+            commit_all(root);
+            assert_eq!(dir_sha(&git, root, "src"), dirty, "untracked symlink");
+            assert_eq!(git_blob_sha1(b"a.rs"), rev_parse(root, "HEAD:src/link.rs"));
+            assert_eq!(
+                git.blob_sha(root, Path::new("src/link.rs")).unwrap(),
+                Some(rev_parse(root, "HEAD:src/link.rs"))
+            );
+            // Retargeted symlink.
+            std::fs::remove_file(root.join("src/link.rs")).unwrap();
+            std::os::unix::fs::symlink("sub/none.rs", root.join("src/link.rs")).unwrap();
+            let dirty = dir_sha(&git, root, "src");
+            commit_all(root);
+            assert_eq!(dir_sha(&git, root, "src"), dirty, "retargeted symlink");
+        }
+
+        // Submodule: the gitlink commit is part of the hash.
+        let child = tmp.path().join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        git_q(&child, &["init", "-q"]);
+        write_file(&child, "lib.rs", "pub fn c() {}\n");
+        commit_all(&child);
+        git_q(
+            root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                child.to_str().unwrap(),
+                "sub",
+            ],
+        );
+        commit_all(root);
+        let snap = git.repo_snapshot(root).unwrap();
+        assert_eq!(snap.tree_entries["sub"].object_type, "commit");
+        let clean = dir_sha(&git, root, ".");
+        assert_hex64(&clean);
+        let sub = root.join("sub");
+        write_file(&sub, "lib.rs", "pub fn c() { /* v2 */ }\n");
+        commit_all(&sub);
+        let dirty = dir_sha(&git, root, ".");
+        assert_ne!(dirty, clean, "new submodule commit");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "."), dirty, "submodule after commit");
+    }
+
+    #[test]
+    fn directory_blob_sha_respects_crlf_clean_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        git_q(root, &["config", "core.autocrlf", "true"]);
+        write_file(root, "src/a.rs", "pub fn a() {}\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+        write_file(root, "src/crlf.rs", "pub fn c() {}\r\nfn d() {}\r\n");
+        let dirty = dir_sha(&git, root, "src");
+        commit_all(root);
+        assert_eq!(dir_sha(&git, root, "src"), dirty);
+    }
+
+    #[test]
+    fn nested_project_directory_blob_sha_scopes_to_repo_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let proj = repo.join("proj");
+        git_q(repo, &["init", "-q"]);
+        write_file(&proj, "src/a.rs", "pub fn a() {}\n");
+        write_file(&proj, "AGENTS.md", "# agents\n");
+        write_file(&proj, ".context-init/knowledge/L0_index.json", "{}\n");
+        write_file(repo, "src/x.rs", "pub fn x() {}\n");
+
+        // Unborn HEAD still resolves the prefix.
+        let git = SystemGitBackend::new();
+        let snap = git.repo_snapshot(&proj).unwrap();
+        assert!(snap.unborn_head);
+        assert_eq!(snap.repo_prefix, "proj/");
+        let unborn_src = dir_sha(&git, &proj, "src");
+        assert_hex64(&unborn_src);
+
+        commit_all(repo);
+        let clean_root = dir_sha(&git, &proj, ".");
+        let clean_src = dir_sha(&git, &proj, "src");
+        assert_eq!(clean_src, unborn_src);
+
+        // Edits outside the project, to its KB and to its AGENTS.md do not count.
+        write_file(repo, "src/x.rs", "pub fn x() { /* dirty */ }\n");
+        write_file(&proj, "AGENTS.md", "# agents v2\n");
+        write_file(
+            &proj,
+            ".context-init/knowledge/L0_index.json",
+            "{\"x\":1}\n",
+        );
+        assert_eq!(dir_sha(&git, &proj, "."), clean_root);
+        assert_eq!(dir_sha(&git, &proj, "src"), clean_src);
+
+        write_file(&proj, "src/a.rs", "pub fn a() { /* dirty */ }\n");
+        let dirty_root = dir_sha(&git, &proj, ".");
+        let dirty_src = dir_sha(&git, &proj, "src");
+        assert_ne!(dirty_src, clean_src);
+        commit_all(repo);
+        assert_eq!(dir_sha(&git, &proj, "."), dirty_root);
+        assert_eq!(dir_sha(&git, &proj, "src"), dirty_src);
+    }
+
+    #[test]
+    fn staleness_short_circuits_fresh_for_pre_commit_post_commit_and_rebased_matching_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/lib.rs", "pub fn a() -> u32 { 1 }\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+        let c1 = git.head_commit(root).unwrap();
+
+        // Pre-commit dirty edit matching recorded_blob.
+        write_file(root, "src/lib.rs", "pub fn a() -> u32 { 2 }\n");
+        let snap = git.repo_snapshot(root).unwrap();
+        let dirty_blob = snap.blob_sha_for(root, Path::new("src")).unwrap().unwrap();
+        let paths = vec!["src".to_string()];
+        let mut diffs = DiffNameCache::new();
+        let pre = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &c1,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(!pre.stale, "{pre:?}");
+        assert!(pre.changed_files.is_empty());
+        assert!(pre.diff_stat.is_empty());
+
+        // Post-commit: HEAD moved to c2, matching blob short-circuits without git diff.
+        commit_all(root);
+        let snap = git.repo_snapshot(root).unwrap();
+        let post = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &c1,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(!post.stale, "{post:?}");
+        assert!(post.changed_files.is_empty());
+        assert!(diffs.is_empty(), "short-circuit must skip git diff");
+
+        // Rebased/vanished commit with matching blob also stays fresh without git diff.
+        let vanished = "deadbeef".repeat(5);
+        let rebased = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &vanished,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(!rebased.stale, "{rebased:?}");
+        assert!(diffs.is_empty());
+
+        // Subsequent edit diverges blob -> stale.
+        write_file(root, "src/lib.rs", "pub fn a() -> u32 { 3 }\n");
+        let snap = git.repo_snapshot(root).unwrap();
+        let diverged = check_subsystem_staleness_cached(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &c1,
+            &dirty_blob,
+            &mut diffs,
+            true,
+        )
+        .unwrap();
+        assert!(diverged.stale);
+    }
+
+    #[test]
+    fn staleness_rejects_empty_or_option_like_commit_even_when_blob_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_q(root, &["init", "-q"]);
+        write_file(root, "src/lib.rs", "pub fn a() {}\n");
+        commit_all(root);
+        let git = SystemGitBackend::new();
+        let head = git.head_commit(root).unwrap();
+        let snap = git.repo_snapshot(root).unwrap();
+        let current_blob = snap.blob_sha_for(root, Path::new("src")).unwrap().unwrap();
+        let paths = vec!["src".to_string()];
+
+        let empty_commit =
+            check_subsystem_staleness_with_snapshot(&git, root, &snap, &paths, "", &current_blob)
+                .unwrap();
+        assert!(empty_commit.stale);
+
+        let pwned = root.join("pwned");
+        let option_commit = format!("--output={}", pwned.display());
+        let option_report = check_subsystem_staleness_with_snapshot(
+            &git,
+            root,
+            &snap,
+            &paths,
+            &option_commit,
+            &current_blob,
+        )
+        .unwrap();
+        assert!(option_report.stale);
+        assert!(!pwned.exists());
+
+        let empty_blob =
+            check_subsystem_staleness_with_snapshot(&git, root, &snap, &paths, &head, "").unwrap();
+        assert!(empty_blob.stale);
     }
 
     #[test]

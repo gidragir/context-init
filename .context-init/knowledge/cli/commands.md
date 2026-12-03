@@ -16,12 +16,12 @@
 
 | Скрипт | Выполняемая команда |
 | :--- | :--- |
-| `install` | `rtk mise run install` |
-| `probe-adoption` | `rtk mise run probe-adoption` |
-| `dist` | `rtk mise run dist` |
+| `audit` | `rtk mise run audit` |
 | `audit-sessions` | `rtk mise run audit-sessions` |
 | `check` | `rtk mise run check` |
-| `audit` | `rtk mise run audit` |
+| `dist` | `rtk mise run dist` |
+| `install` | `rtk mise run install` |
+| `probe-adoption` | `rtk mise run probe-adoption` |
 
 ## Быстрый запуск
 ```bash
