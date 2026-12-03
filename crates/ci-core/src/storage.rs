@@ -396,6 +396,22 @@ pub struct ProjectCommands {
     pub custom: BTreeMap<String, String>,
 }
 
+impl ProjectCommands {
+    /// Returns `true` when at least one standard lifecycle command is set.
+    pub fn has_standard(&self) -> bool {
+        self.build.is_some()
+            || self.test.is_some()
+            || self.lint.is_some()
+            || self.fmt.is_some()
+            || self.run.is_some()
+    }
+
+    /// Returns `true` when no standard or custom commands were detected.
+    pub fn is_empty(&self) -> bool {
+        !self.has_standard() && self.custom.is_empty()
+    }
+}
+
 fn default_json_schema_uri() -> String {
     "https://json-schema.org/draft/2020-12/schema".to_string()
 }

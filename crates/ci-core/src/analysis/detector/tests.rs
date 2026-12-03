@@ -1200,6 +1200,10 @@ fn test_parse_mise_tasks_missing_or_no_tasks() {
     // mise.toml without [tasks]
     std::fs::write(dir.path().join("mise.toml"), "[tools]\nnode = '20'\n").unwrap();
     assert!(super::mise::parse_mise_tasks(dir.path()).is_none());
+
+    // mise.toml with empty [tasks]
+    std::fs::write(dir.path().join("mise.toml"), "[tasks]\n").unwrap();
+    assert!(super::mise::parse_mise_tasks(dir.path()).is_none());
 }
 
 #[test]

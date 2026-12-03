@@ -12,6 +12,18 @@ pub struct MiseTasks {
     pub custom: BTreeMap<String, String>,
 }
 
+impl MiseTasks {
+    /// Returns `true` when no standard or custom mise tasks were extracted.
+    pub fn is_empty(&self) -> bool {
+        self.build.is_none()
+            && self.test.is_none()
+            && self.lint.is_none()
+            && self.fmt.is_none()
+            && self.run.is_none()
+            && self.custom.is_empty()
+    }
+}
+
 pub fn parse_mise_tasks(root: &Path) -> Option<MiseTasks> {
     let mise_path = if root.join("mise.toml").exists() {
         root.join("mise.toml")
@@ -82,5 +94,9 @@ pub fn parse_mise_tasks(root: &Path) -> Option<MiseTasks> {
         }
     }
 
-    Some(tasks)
+    if tasks.is_empty() {
+        None
+    } else {
+        Some(tasks)
+    }
 }

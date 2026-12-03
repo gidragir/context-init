@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/detector/tests.rs
 source:
   kind: git
-  blob_sha: 0a5f5cf474f52d27bb0788d0b1c11905ef748c89
-  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
+  blob_sha: 4c52d789380fd8cbc620975f01056afcab8acbd1
+  commit_sha: 86432c38d23ae0baf3dd8f6e1fdec48a18e86fee
 generated_by:
   component: context-init
   role: update
