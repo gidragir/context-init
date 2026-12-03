@@ -365,34 +365,17 @@ pub struct PackHandlerParams<'a> {
 impl ContextHandler {
     /// Handler for `context_check`.
     pub fn check_drift(project: &ResolvedProject, cursor: Option<&str>) -> Result<String> {
+        let report = pipeline::run_check(project)?;
+        let message = report.compact_line();
         let pipeline::FullDriftReport {
             has_drift,
             missing_in_fs,
             untracked_in_knowledge,
             up_to_date_count,
             git_stale,
+            stale_subsystems,
             format_issues,
-            ..
-        } = pipeline::run_check(project)?;
-
-        let message = if !has_drift {
-            format!("OK: {} subsystems verified up-to-date", up_to_date_count)
-        } else {
-            let prune_hint = if !missing_in_fs.is_empty() {
-                " (use update --prune / prune=true to clean removed subsystems)"
-            } else {
-                ""
-            };
-            format!(
-                "DRIFT: up_to_date={}, missing=[{}], untracked=[{}], git_stale={}, format=[{}]{}",
-                up_to_date_count,
-                missing_in_fs.join(", "),
-                untracked_in_knowledge.join(", "),
-                git_stale,
-                format_issues.join("; "),
-                prune_hint
-            )
-        };
+        } = report;
 
         let result = McpCheckResult {
             has_drift,
@@ -400,6 +383,7 @@ impl ContextHandler {
             untracked_in_knowledge,
             up_to_date_count,
             git_stale,
+            stale_subsystems,
             format_issues,
             message,
         };
@@ -1014,12 +998,18 @@ impl ContextHandler {
         };
         let hint = pipeline::storage_mismatch_hint(project);
         let out = pipeline::run_update(project, router, &opts)?;
+        let prune_detail = if out.pruned_ids.is_empty() {
+            String::new()
+        } else {
+            format!(" (no longer detected: [{}])", out.pruned_ids.join(","))
+        };
         let mut text = format!(
-            "Knowledge base updated at {}: {} added, {} refreshed, {} pruned.",
+            "Knowledge base updated at {}: {} added, {} refreshed, {} pruned{}.",
             out.knowledge_dir.display(),
             out.added,
             out.updated,
-            out.pruned
+            out.pruned,
+            prune_detail
         );
         if let Some(hint) = hint {
             text.push_str(&format!("\n{hint}"));

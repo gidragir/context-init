@@ -2,8 +2,8 @@ use crate::analysis::subsystems::GENERATED_SUMMARY_PREFIXES;
 use crate::analysis::ProjectAnalysis;
 use crate::config::StorageMode;
 use crate::git::{
-    check_frontmatter_staleness_cached, DiffNameCache, GitBackend, RepoGitSnapshot,
-    SystemGitBackend,
+    check_frontmatter_staleness_cached, main_checkout_path, DiffNameCache, GitBackend,
+    RepoGitSnapshot, SystemGitBackend,
 };
 use crate::openviking::{CardFreshness, CardFrontmatter, CardGeneratedBy, CardSource, OkfCard};
 use crate::storage::{
@@ -678,6 +678,13 @@ pub struct UpdateStats {
     pub pruned: usize,
 }
 
+/// Update counts and the subsystem IDs actually removed, for CLI/MCP reporting.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateReport {
+    pub stats: UpdateStats,
+    pub pruned_ids: Vec<String>,
+}
+
 pub fn update(
     analysis: &ProjectAnalysis,
     new_subsystems: &[SubsystemInfo],
@@ -695,6 +702,17 @@ pub fn update_with_options(
     agents_md: Option<StorageMode>,
     prune: bool,
 ) -> Result<UpdateStats> {
+    Ok(update_with_report(analysis, new_subsystems, knowledge_dir, agents_md, prune)?.stats)
+}
+
+/// Updates the knowledge base and reports the IDs removed as no longer detected.
+pub fn update_with_report(
+    analysis: &ProjectAnalysis,
+    new_subsystems: &[SubsystemInfo],
+    knowledge_dir: &Path,
+    agents_md: Option<StorageMode>,
+    prune: bool,
+) -> Result<UpdateReport> {
     let base_dir = knowledge_dir.to_path_buf();
     let l0_path = base_dir.join("L0_index.json");
 
@@ -705,10 +723,13 @@ pub fn update_with_options(
             ..GenerateOptions::default()
         };
         generate(analysis, new_subsystems, knowledge_dir, &opts)?;
-        return Ok(UpdateStats {
-            added: new_subsystems.len(),
-            updated: 0,
-            pruned: 0,
+        return Ok(UpdateReport {
+            stats: UpdateStats {
+                added: new_subsystems.len(),
+                updated: 0,
+                pruned: 0,
+            },
+            pruned_ids: Vec::new(),
         });
     }
 
@@ -759,18 +780,34 @@ pub fn update_with_options(
     }
 
     // Split-off modules whose crate is no longer split are gone, cards included.
-    // When prune is enabled, any root or split subsystem missing from the new set is pruned.
+    // With prune, preserve absent sources that still exist in the main checkout.
     let mut superseded = Vec::new();
     let mut pruned_count = 0;
+    let mut pruned_ids = Vec::new();
+    let main_checkout = prune
+        .then(|| main_project_path(&analysis.root_dir))
+        .flatten();
+    let mut main_only_ids = std::collections::HashSet::new();
+    if let Some(root) = main_checkout {
+        for sub in &index.subsystems {
+            if !matched_existing_ids.contains(&sub.id)
+                && !subsystem_source_exists(&analysis.root_dir, sub)?
+                && subsystem_source_exists(&root, sub)?
+            {
+                main_only_ids.insert(sub.id.clone());
+            }
+        }
+    }
     index.subsystems.retain(|s| {
         let keep = if prune {
-            matched_existing_ids.contains(&s.id)
+            matched_existing_ids.contains(&s.id) || main_only_ids.contains(&s.id)
         } else {
             s.parent.is_none() || new_subsystems.iter().any(|n| n.id == s.id)
         };
         if !keep {
             superseded.push(s.l1_path.clone());
             pruned_count += 1;
+            pruned_ids.push(s.id.clone());
         }
         keep
     });
@@ -832,11 +869,43 @@ pub fn update_with_options(
         )?;
     }
 
-    Ok(UpdateStats {
-        added: added_count,
-        updated: updated_count,
-        pruned: pruned_count,
+    Ok(UpdateReport {
+        stats: UpdateStats {
+            added: added_count,
+            updated: updated_count,
+            pruned: pruned_count,
+        },
+        pruned_ids,
     })
+}
+
+/// Locate the corresponding project even when analysis starts below the repository root.
+fn main_project_path(project: &Path) -> Option<std::path::PathBuf> {
+    let project = project.canonicalize().ok()?;
+    let root = project
+        .ancestors()
+        .find(|path| path.join(".git").exists())?;
+    let relative = project.strip_prefix(root).ok()?;
+    main_checkout_path(root).map(|main| main.join(relative))
+}
+
+fn subsystem_source_exists(root: &Path, sub: &SubsystemInfo) -> Result<bool> {
+    for relative in sub
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .chain(sub.key_files.iter().map(String::as_str))
+    {
+        if let Some(path) = safe_join(root, relative) {
+            if path
+                .try_exists()
+                .with_context(|| format!("Cannot inspect source {}", path.display()))?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Merges a freshly detected subsystem into its index entry: a generated heuristic summary

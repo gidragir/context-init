@@ -230,21 +230,31 @@ pub fn run_update(global: &GlobalArgs, args: &UpdateArgs) -> Result<ExitCode> {
     }
     if global.compact {
         println!(
-            "OK: updated {} added, {} refreshed, {} pruned in {}",
+            "OK: updated {} added, {} refreshed, {} pruned{} in {}",
             out.added,
             out.updated,
             out.pruned,
+            prune_report(&out.pruned_ids),
             out.knowledge_dir.display()
         );
     } else {
         println!(
-            "{} {} added, {} refreshed, {} pruned in {}",
+            "{} {} added, {} refreshed, {} pruned{} in {}",
             "DONE:".green().bold(),
             out.added,
             out.updated,
             out.pruned,
+            prune_report(&out.pruned_ids),
             out.knowledge_dir.display().to_string().cyan()
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn prune_report(ids: &[String]) -> String {
+    if ids.is_empty() {
+        String::new()
+    } else {
+        format!(" (no longer detected: [{}])", ids.join(","))
+    }
 }
