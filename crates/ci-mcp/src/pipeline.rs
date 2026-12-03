@@ -443,7 +443,7 @@ fn analyze(
         None => subsystems.clone(),
     };
     let nothing_to_enrich = existing.is_some() && targets.is_empty();
-    let mut enrich = if nothing_to_enrich {
+    let mut enrich = if opts.dry_run || nothing_to_enrich {
         EnrichOutcome::Skipped
     } else {
         enrich_subsystems(
@@ -572,5 +572,94 @@ mod tests {
         assert!(validate_model_override(&c, Some("a,")).is_ok());
         assert!(validate_model_override(&c, Some("a, none")).is_ok());
         assert!(validate_model_override(&c, Some("a,typo")).is_err());
+    }
+
+    #[test]
+    fn init_dry_run_does_not_call_llm_provider() {
+        use crate::handlers::ResolvedProject;
+        use ci_core::config::{ModelConfig, ModelKind};
+        use ci_llm::provider::{LlmProvider, LlmRequest, LlmResponse, ProviderCapabilities};
+        use std::fs;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingProvider {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl LlmProvider for CountingProvider {
+            fn complete(&self, _req: &LlmRequest) -> anyhow::Result<LlmResponse> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(LlmResponse {
+                    content: "{\"subsystems\": []}".to_string(),
+                    model: "mock-model".to_string(),
+                    provider_kind: ModelKind::Command,
+                    alias: "mock".to_string(),
+                    tokens_in: 0,
+                    tokens_out: 0,
+                    latency_ms: 0,
+                    retries: 0,
+                    fallback_used: false,
+                    work_package: None,
+                })
+            }
+
+            fn capabilities(&self) -> ProviderCapabilities {
+                ProviderCapabilities::default()
+            }
+
+            fn kind(&self) -> ModelKind {
+                ModelKind::Command
+            }
+
+            fn alias(&self) -> &str {
+                "mock"
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "context-init-dry-run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("src")).expect("create fixture");
+        fs::write(root.join("src/lib.rs"), "pub fn example() {}\n").expect("write fixture");
+
+        let project = ResolvedProject::load(root.clone()).expect("load project");
+        let mut config = project.config.clone();
+        config.models.insert(
+            "mock".to_string(),
+            ModelConfig {
+                kind: ModelKind::Command,
+                model: None,
+                endpoint: None,
+                command: Some(vec!["mock".to_string()]),
+                timeout_ms: None,
+                max_input_tokens: None,
+            },
+        );
+        config.roles.set(RoleName::Init, vec!["mock".to_string()]);
+        let mut router = RoleRouter::new(config, None).expect("create router");
+        let calls = Arc::new(AtomicUsize::new(0));
+        router.register_provider(
+            "mock",
+            CountingProvider {
+                calls: Arc::clone(&calls),
+            },
+        );
+
+        let opts = PipelineOptions {
+            dry_run: true,
+            with_agents_md: false,
+            ..PipelineOptions::default()
+        };
+        run_init(&project, &router, &opts).expect("dry-run init");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(!project.knowledge_dir.exists());
+        fs::remove_dir_all(root).expect("remove fixture");
     }
 }
