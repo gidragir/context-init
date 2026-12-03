@@ -1487,6 +1487,7 @@ fn check_prune_main_only_sources(nested: bool) {
     let relative = if nested { "nested" } else { "." };
     let main = repo.join(relative);
     sb.write_fixture_in(&main);
+    fs::write(main.join(".context-init.toml"), "touch_agents_md = true\n").unwrap();
     sb.git_in(&repo, &["init", "-q"]);
     sb.git_in(&repo, &["add", "."]);
     sb.git_in(&repo, &["commit", "-q", "-m", "source"]);
@@ -2119,4 +2120,116 @@ fn cli_check_compact_lists_git_stale_ids() {
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     let line = stdout(&out);
     assert!(line.contains("git_stale=[src_api]"), "{line}");
+}
+
+#[test]
+fn cli_update_preserves_agents_md_when_touch_agents_md_is_false() {
+    let sb = Sandbox::new("update_touch_agents_false");
+    sb.write_fixture();
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "touch_agents_md = false\n",
+    )
+    .unwrap();
+    let agents_path = sb.project().join("AGENTS.md");
+    let custom_agents = "# Project Rules\n\nKeep me byte-for-byte identical.\n";
+    fs::write(&agents_path, custom_agents).unwrap();
+
+    let init = sb.run(&["init", ".", "--no-agents-md", "--compact"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    assert_eq!(fs::read(&agents_path).unwrap(), custom_agents.as_bytes());
+
+    // Structural change with explicit `touch_agents_md = false`: KB updates, AGENTS.md does not.
+    fs::create_dir_all(sb.project().join("src/extra")).unwrap();
+    fs::write(sb.project().join("src/extra/mod.rs"), "pub fn hi() {}\n").unwrap();
+    fs::write(
+        sb.project().join("src/main.rs"),
+        "mod api;\nmod engine;\nmod extra;\nmod store;\nfn main() {}\n",
+    )
+    .unwrap();
+    let upd = sb.run(&["update", ".", "--compact"]);
+    assert!(upd.status.success(), "{}{}", stdout(&upd), stderr(&upd));
+    let index = ci_core::storage::L0Index::load_from_file(&kb_index(&sb)).unwrap();
+    assert!(index.subsystems.iter().any(|s| s.id == "src_extra"));
+    assert_eq!(fs::read(&agents_path).unwrap(), custom_agents.as_bytes());
+
+    // Default config (`touch_agents_md` omitted, defaults to false) also leaves AGENTS.md untouched.
+    fs::remove_file(sb.project().join(".context-init.toml")).unwrap();
+    fs::create_dir_all(sb.project().join("src/extra2")).unwrap();
+    fs::write(sb.project().join("src/extra2/mod.rs"), "pub fn hi2() {}\n").unwrap();
+    fs::write(
+        sb.project().join("src/main.rs"),
+        "mod api;\nmod engine;\nmod extra;\nmod extra2;\nmod store;\nfn main() {}\n",
+    )
+    .unwrap();
+    let upd_default = sb.run(&["update", ".", "--compact"]);
+    assert!(
+        upd_default.status.success(),
+        "{}{}",
+        stdout(&upd_default),
+        stderr(&upd_default)
+    );
+    let index = ci_core::storage::L0Index::load_from_file(&kb_index(&sb)).unwrap();
+    assert!(index.subsystems.iter().any(|s| s.id == "src_extra2"));
+    assert_eq!(fs::read(&agents_path).unwrap(), custom_agents.as_bytes());
+
+    // `--prune` with default `touch_agents_md = false` removes the card/index entry, not AGENTS.md.
+    fs::remove_dir_all(sb.project().join("src/extra2")).unwrap();
+    fs::write(
+        sb.project().join("src/main.rs"),
+        "mod api;\nmod engine;\nmod extra;\nmod store;\nfn main() {}\n",
+    )
+    .unwrap();
+    let upd_prune = sb.run(&["update", ".", "--prune", "--compact"]);
+    assert!(
+        upd_prune.status.success(),
+        "{}{}",
+        stdout(&upd_prune),
+        stderr(&upd_prune)
+    );
+    let index = ci_core::storage::L0Index::load_from_file(&kb_index(&sb)).unwrap();
+    assert!(!index.subsystems.iter().any(|s| s.id == "src_extra2"));
+    assert_eq!(fs::read(&agents_path).unwrap(), custom_agents.as_bytes());
+}
+
+#[test]
+fn cli_update_updates_agents_md_when_touch_agents_md_is_true_unless_no_agents_md() {
+    let sb = Sandbox::new("update_touch_agents_true");
+    sb.write_fixture();
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "touch_agents_md = true\n",
+    )
+    .unwrap();
+    let agents_path = sb.project().join("AGENTS.md");
+    let custom_agents = "# Project Rules\n\nInitial content.\n";
+    fs::write(&agents_path, custom_agents).unwrap();
+
+    let init = sb.run(&["init", ".", "--no-agents-md", "--compact"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    fs::create_dir_all(sb.project().join("src/extra")).unwrap();
+    fs::write(sb.project().join("src/extra/mod.rs"), "pub fn hi() {}\n").unwrap();
+    fs::write(
+        sb.project().join("src/main.rs"),
+        "mod api;\nmod engine;\nmod extra;\nmod store;\nfn main() {}\n",
+    )
+    .unwrap();
+
+    // `--no-agents-md` still suppresses AGENTS.md updates even when `touch_agents_md = true`.
+    let upd_suppressed = sb.run(&["update", ".", "--no-agents-md", "--compact"]);
+    assert!(
+        upd_suppressed.status.success(),
+        "{}{}",
+        stdout(&upd_suppressed),
+        stderr(&upd_suppressed)
+    );
+    assert_eq!(fs::read(&agents_path).unwrap(), custom_agents.as_bytes());
+
+    // Without `--no-agents-md`, `touch_agents_md = true` updates AGENTS.md.
+    let upd = sb.run(&["update", ".", "--compact"]);
+    assert!(upd.status.success(), "{}{}", stdout(&upd), stderr(&upd));
+    let after = fs::read_to_string(&agents_path).unwrap();
+    assert!(after.contains("src_extra"), "{after}");
+    assert!(after.contains("# Project Rules"), "{after}");
 }

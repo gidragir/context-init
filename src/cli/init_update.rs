@@ -87,7 +87,7 @@ pub struct UpdateArgs {
     /// Deep scan: extract function/type signatures
     #[arg(long)]
     pub deep: bool,
-    /// Do not update the navigation section in the repo's AGENTS.md
+    /// Do not update the navigation section in the repo's AGENTS.md (overrides `touch_agents_md = true`)
     #[arg(long)]
     pub no_agents_md: bool,
     /// Prune deleted root and split subsystems from knowledge base and AGENTS.md
@@ -217,7 +217,7 @@ pub fn run_update(global: &GlobalArgs, args: &UpdateArgs) -> Result<ExitCode> {
     }
     let opts = PipelineOptions {
         deep: args.deep,
-        with_agents_md: !args.no_agents_md,
+        with_agents_md: project.config.touch_agents_md && !args.no_agents_md,
         prune: args.prune,
         ..PipelineOptions::default()
     };
