@@ -2,8 +2,8 @@
 directory: crates/ci-core/src
 source:
   kind: git
-  blob_sha: 53bb2672fdaae72a79d7d33d9d4ca858b4122dd74f7b8614c2ddef99f1b2312b
-  commit_sha: f38df912b7c4f4dda9cc0191928dadfd0eb8c94f
+  blob_sha: 90ff59e2b647bf4d75c7f0d597b115d40e4dfb197728525c148b551a91e346e7
+  commit_sha: e538a5fc65904f43acfd9399b500b7d9e1afad21
 generated_by:
   component: context-init
   role: update
