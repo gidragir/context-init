@@ -1335,7 +1335,51 @@ fn update_or_create_root_agents_md(
     Ok(())
 }
 
+/// Byte offsets and text of the level 1–2 ATX headings of `markdown`, skipping fenced code
+/// blocks. A fence that is never closed is read as plain text: otherwise a section appended
+/// after it would not be found again and every run would append another one.
+fn top_level_headings(markdown: &str) -> Vec<(usize, &str)> {
+    // The marker and length of a fence line, plus whatever follows the marker run.
+    fn fence(line: &str) -> Option<(char, usize, &str)> {
+        let line = line.trim_start();
+        let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let rest = line.trim_start_matches(marker);
+        let len = line.len() - rest.len();
+        (len >= 3).then_some((marker, len, rest.trim()))
+    }
+
+    let mut offset = 0;
+    let lines: Vec<(usize, &str)> = markdown
+        .split_inclusive('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            (start, line.trim_end())
+        })
+        .collect();
+
+    let mut headings = Vec::new();
+    let mut next = 0;
+    while let Some(&(start, line)) = lines.get(next) {
+        next += 1;
+        // A backtick in the info string makes the line inline code, not a fence.
+        let opening = fence(line).filter(|&(m, _, info)| m != '`' || !info.contains('`'));
+        if let Some((marker, len, _)) = opening {
+            let closing = lines[next..].iter().position(|(_, l)| {
+                fence(l).is_some_and(|(m, n, rest)| m == marker && n >= len && rest.is_empty())
+            });
+            if let Some(closing) = closing {
+                next += closing + 1;
+            }
+        } else if line.starts_with("# ") || line.starts_with("## ") {
+            headings.push((start, line));
+        }
+    }
+    headings
+}
+
 /// `AGENTS.md` at `root` with its navigation section replaced (or appended, or a new file).
+/// Only that section, up to the next level 1–2 heading, belongs to the generator.
 /// The section points at the subsystem map instead of listing it: `AGENTS.md` is loaded on
 /// every turn, and the list grows with the repository.
 fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> String {
@@ -1371,16 +1415,27 @@ fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> 
 
     if agents_path.exists() {
         let existing = fs::read_to_string(&agents_path).unwrap_or_default();
-        let before = match existing.find("## 🗺 Архитектурная карта и навигация")
-        {
-            Some(idx) => existing[..idx].trim_end(),
-            None => existing.trim_end(),
+        // Matched by prefix: older versions wrote other suffixes after the title.
+        let mut headings = top_level_headings(&existing).into_iter();
+        let start = headings
+            .find(|(_, line)| line.starts_with("## 🗺 Архитектурная карта и навигация"))
+            .map(|(offset, _)| offset);
+        let before = existing[..start.unwrap_or(existing.len())].trim_end();
+        let after = match (start, headings.next()) {
+            (Some(_), Some((offset, _))) => &existing[offset..],
+            _ => "",
         };
-        if before.is_empty() {
+
+        let mut content = if before.is_empty() {
             map_content.trim_start().to_string()
         } else {
             format!("{}\n\n{}", before, map_content.trim_start())
+        };
+        if !after.is_empty() {
+            content.push('\n');
+            content.push_str(after);
         }
+        content
     } else {
         let mut initial = format!(
             "# Инструкции для ИИ-агентов в проекте {}\n\nДанный проект настроен для автономной работы ассистентов.",
@@ -1700,6 +1755,77 @@ mod tests {
         assert_eq!(summary("a_cfg"), "Модуль-файл `a/cfg.rs`");
         assert_eq!(summary("a_manual"), "Hand-written summary");
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// `AGENTS.md` after one generator run over `existing`; a second run must not change it.
+    fn regenerated_agents_md(tag: &str, existing: &str) -> String {
+        let dir = quiet_root(tag);
+        let path = dir.join("AGENTS.md");
+        fs::write(&path, existing).unwrap();
+
+        update_or_create_root_agents_md(&dir, "p", StorageMode::Repo).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        update_or_create_root_agents_md(&dir, "p", StorageMode::Repo).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), first, "not idempotent");
+
+        let _ = fs::remove_dir_all(&dir);
+        first
+    }
+
+    const STALE_SECTION: &str = "## 🗺 Архитектурная карта и навигация (OpenViking L0-L2)\n\n\
+        stale pointer\n\n### 📦 Доступные подсистемы:\n- `core` (Core) — Core module\n";
+
+    #[test]
+    fn agents_md_keeps_text_around_the_generated_section() {
+        let after = "## Release\n\n- tag first\n\n## 🧪 Tests\n\nrun them  \n";
+        let out = regenerated_agents_md(
+            "agents_around",
+            &format!("# Rules\n\nbe brief\n\n{STALE_SECTION}\n{after}"),
+        );
+
+        assert!(out.starts_with("# Rules\n\nbe brief\n\n## 🗺 "), "{out}");
+        assert!(out.ends_with(&format!(".\n\n{after}")), "{out}");
+        assert!(!out.contains("stale pointer"), "{out}");
+        assert!(!out.contains("Доступные подсистемы"), "{out}");
+        assert_eq!(out.matches("## 🗺 ").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn agents_md_ignores_headings_inside_code_fences() {
+        let before =
+            "# Rules\n\n````md\n## 🗺 Архитектурная карта и навигация\n```\nexample\n````\n";
+        let section = "## 🗺 Архитектурная карта и навигация\n\n\
+            ~~~bash\n# a comment, not a heading\n~~~\n\nstale tail\n";
+        let out = regenerated_agents_md(
+            "agents_fences",
+            &format!("{before}\n{section}\n# Appendix\n"),
+        );
+
+        assert!(out.starts_with(before), "{out}");
+        assert!(out.ends_with("\n\n# Appendix\n"), "{out}");
+        assert!(!out.contains("stale tail"), "{out}");
+        assert!(!out.contains("not a heading"), "{out}");
+    }
+
+    #[test]
+    fn agents_md_appends_the_section_when_the_title_is_only_mentioned() {
+        let existing = "# Rules\n\nDo not edit `## 🗺 Архитектурная карта и навигация` by hand.\n";
+        let out = regenerated_agents_md("agents_mention", existing);
+
+        assert!(out.starts_with(existing), "{out}");
+        assert!(out.contains("MCP-First Protocol"), "{out}");
+    }
+
+    #[test]
+    fn agents_md_treats_an_unclosed_fence_as_text() {
+        let out = regenerated_agents_md(
+            "agents_unclosed",
+            &format!("# Rules\n\n```\n\n{STALE_SECTION}\n## After\n"),
+        );
+
+        assert!(out.ends_with("\n\n## After\n"), "{out}");
+        assert!(!out.contains("stale pointer"), "{out}");
+        assert_eq!(out.matches("## 🗺 ").count(), 1, "{out}");
     }
 
     #[test]
