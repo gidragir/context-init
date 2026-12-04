@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis
 source:
   kind: git
-  blob_sha: 4ae64ad66437573f338b67fe38efb9d6449f220a5c9a305384b87df6b2f6c739
-  commit_sha: f38df912b7c4f4dda9cc0191928dadfd0eb8c94f
+  blob_sha: 9155a8ee7d4201fb169ed0d796bfbd9a0b6c9cf098ced4c147c38db22fd0a9d4
+  commit_sha: e538a5fc65904f43acfd9399b500b7d9e1afad21
 generated_by:
   component: context-init
   role: update

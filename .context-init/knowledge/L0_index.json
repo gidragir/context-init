@@ -1703,7 +1703,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.5.2",
-    "build": "f38df91-dirty"
+    "version": "0.6.0",
+    "build": "e538a5f-dirty"
   }
 }
