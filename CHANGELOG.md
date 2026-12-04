@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.6.0](https://github.com/gidragir/context-init/compare/v0.5.2...v0.6.0) - 2026-12-04
+
+### Added
+
+- *(agents)* point to the subsystem map instead of listing it ([#58](https://github.com/gidragir/context-init/pull/58))
+- *(context-init)* add pre-tool-use hook subcommand ([#47](https://github.com/gidragir/context-init/pull/47))
+- *(context-init)* list stale ids and every counter category ([#46](https://github.com/gidragir/context-init/pull/46))
+
+### Fixed
+
+- *(update)* leave unchanged heuristic summaries alone ([#57](https://github.com/gidragir/context-init/pull/57))
+- *(context-init)* keep the command table order stable between runs ([#54](https://github.com/gidragir/context-init/pull/54))
+- *(pack)* make file selection errors point to the fix ([#53](https://github.com/gidragir/context-init/pull/53))
+- *(check)* report only upgrade error when generator is newer ([#52](https://github.com/gidragir/context-init/pull/52))
+- *(generator)* stop emitting placeholder adr ([#38](https://github.com/gidragir/context-init/pull/38)) ([#51](https://github.com/gidragir/context-init/pull/51))
+- *(context-init)* honor touch_agents_md in update ([#49](https://github.com/gidragir/context-init/pull/49))
+- *(detector)* skip empty commands file without mise tasks ([#35](https://github.com/gidragir/context-init/pull/35)) ([#50](https://github.com/gidragir/context-init/pull/50))
+- *(update)* keep knowledge base unchanged when sources are unchanged ([#48](https://github.com/gidragir/context-init/pull/48))
+- *(update)* preserve main-only subsystem cards on prune ([#44](https://github.com/gidragir/context-init/pull/44))
+- *(update)* derive project name from main checkout in git worktrees
+
+### Other
+
+- *(agents)* record KB regeneration and AGENTS.md editing rules
+- *(git)* ignore the local inbox of raw reports
+- *(workspace)* derive smoke version from workspace manifest
+- *(backlog)* add decomposition prompt and atomic task registry
+- *(spec)* add P0 symbol graph design specification
+- *(update)* add idempotency design spec, ADR, and implementation plan
+
 ## [0.5.2](https://github.com/gidragir/context-init/compare/v0.5.1...v0.5.2) - 2026-11-15
 
 ### Fixed
