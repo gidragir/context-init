@@ -28,7 +28,7 @@ pub struct PipelineOptions<'a> {
     pub dry_run: bool,
     /// Refresh the navigation section of the repo's `AGENTS.md`.
     pub with_agents_md: bool,
-    /// Prune deleted root and split subsystems from knowledge base and AGENTS.md (`update` only).
+    /// Prune deleted root and split subsystems from the knowledge base (`update` only).
     pub prune: bool,
     /// `--model` / MCP `model` override for the role chain (D16).
     pub model_override: Option<&'a str>,

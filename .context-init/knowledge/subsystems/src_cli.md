@@ -2,8 +2,8 @@
 directory: src/cli
 source:
   kind: git
-  blob_sha: a76e8300d242f904751a7c793b68c600087d2a5d1bca1e4def4bc56709581960
-  commit_sha: 95ea00414c751e971a66c0685a3e43315d5b9644
+  blob_sha: f34068276a9d16fe807d19cf724a593e4bd6173f2c6c7c395e1f9d01e43c6510
+  commit_sha: f38df912b7c4f4dda9cc0191928dadfd0eb8c94f
 generated_by:
   component: context-init
   role: update

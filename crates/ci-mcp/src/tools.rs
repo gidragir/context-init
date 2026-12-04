@@ -219,7 +219,7 @@ pub struct McpUpdateParams {
     /// Model alias overriding the `update` role chain (D16).
     #[serde(default)]
     pub model: Option<String>,
-    /// Prune deleted root and split subsystems from knowledge base and AGENTS.md.
+    /// Prune deleted root and split subsystems from the knowledge base.
     #[serde(default)]
     pub prune: Option<bool>,
 }

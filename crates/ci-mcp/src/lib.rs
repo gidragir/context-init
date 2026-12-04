@@ -1064,6 +1064,7 @@ mod tests {
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
             .await;
         assert!(!resolved.config.touch_agents_md);
+        fs::remove_file(&agents_md).unwrap();
         let id = resolved.load_l0_index().unwrap().subsystems[0].id.clone();
 
         let out = submit_payload(
@@ -1071,13 +1072,13 @@ mod tests {
             tmp.path(),
             &package_id,
             json!({"subsystems": [{
-                "id": id, "name": "N", "summary": "Summary refreshed into AGENTS", "tags": []
+                "id": id, "name": "N", "summary": "Submitted summary", "tags": []
             }]}),
         )
         .await;
         assert!(out.valid, "{:?}", out.errors);
         let text = fs::read_to_string(&agents_md).unwrap();
-        assert!(text.contains("Summary refreshed into AGENTS"), "{text}");
+        assert!(text.contains("context_get_subsystems"), "{text}");
     }
 
     #[tokio::test]

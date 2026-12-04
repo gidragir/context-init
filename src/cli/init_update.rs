@@ -90,7 +90,7 @@ pub struct UpdateArgs {
     /// Do not update the navigation section in the repo's AGENTS.md (overrides `touch_agents_md = true`)
     #[arg(long)]
     pub no_agents_md: bool,
-    /// Prune deleted root and split subsystems from knowledge base and AGENTS.md
+    /// Prune deleted root and split subsystems from the knowledge base
     #[arg(long)]
     pub prune: bool,
     #[command(flatten)]

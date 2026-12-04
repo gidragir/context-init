@@ -2,8 +2,8 @@
 directory: crates/ci-mcp/src/tools.rs
 source:
   kind: git
-  blob_sha: e3ab850ba845cdcf3b42d430664fe4e47e3408f0
-  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
+  blob_sha: 7ccd24c2f71de3cf6806317adfa2657e47d4f529
+  commit_sha: f38df912b7c4f4dda9cc0191928dadfd0eb8c94f
 generated_by:
   component: context-init
   role: update
