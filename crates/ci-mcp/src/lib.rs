@@ -903,6 +903,8 @@ mod tests {
         index.subsystems[1].summary = "Agent-written summary".to_string();
         index.subsystems[1].summary_source = ci_core::SummarySource::Agent;
         index.subsystems[1].summary_model = Some("h".to_string());
+        // Only a changed file set sends a heuristic subsystem back to the model.
+        index.subsystems[2].files.clear();
         index.save_to_file(&index_path).unwrap();
 
         let items: Vec<serde_json::Value> = ids
@@ -939,6 +941,26 @@ mod tests {
         assert_eq!(heuristic.summary, format!("LLM summary of {}", ids[2]));
         assert_eq!(heuristic.summary_source, ci_core::SummarySource::Llm);
         assert_eq!(heuristic.summary_model.as_deref(), Some("mock"));
+    }
+
+    #[tokio::test]
+    async fn llm_update_leaves_unchanged_heuristic_summaries() {
+        let tmp = TempDirGuard::new("llm_keeps_heuristic");
+        isolate_config_dirs(&tmp);
+        write_fixture(tmp.path());
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        write_command_model_config(tmp.path(), "update", &json!({ "subsystems": [] }));
+        let reply = run_context_update(&server, tmp.path()).await;
+        assert!(
+            reply
+                .lines()
+                .any(|l| l == "Обогащение не требуется: изменений нет."),
+            "{reply}"
+        );
     }
 
     const AGENT_UPDATE_CONFIG: &str =
