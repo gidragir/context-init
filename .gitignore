@@ -1,4 +1,6 @@
 /target
+# Local drop box for raw bug reports; lives only in the main checkout.
+/inbox/
 **/*.rs.bk
 .cargo/
 *.swp
