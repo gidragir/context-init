@@ -573,51 +573,61 @@ mod tests {
         assert!(validate_model_override(&c, Some("a,typo")).is_err());
     }
 
-    #[test]
-    fn init_dry_run_does_not_call_llm_provider() {
-        use crate::handlers::ResolvedProject;
-        use ci_core::config::{ModelConfig, ModelKind};
-        use ci_llm::provider::{LlmProvider, LlmRequest, LlmResponse, ProviderCapabilities};
-        use std::fs;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
+    use crate::handlers::ResolvedProject;
+    use ci_llm::provider::{LlmProvider, LlmRequest, LlmResponse, ProviderCapabilities};
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
-        struct CountingProvider {
-            calls: Arc<AtomicUsize>,
-        }
+    /// Counts calls and describes every subsystem listed in the prompt, so each call has
+    /// summaries it could write.
+    struct CountingProvider {
+        calls: Arc<AtomicUsize>,
+    }
 
-        impl LlmProvider for CountingProvider {
-            fn complete(&self, _req: &LlmRequest) -> anyhow::Result<LlmResponse> {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                Ok(LlmResponse {
-                    content: "{\"subsystems\": []}".to_string(),
-                    model: "mock-model".to_string(),
-                    provider_kind: ModelKind::Command,
-                    alias: "mock".to_string(),
-                    tokens_in: 0,
-                    tokens_out: 0,
-                    latency_ms: 0,
-                    retries: 0,
-                    fallback_used: false,
-                    work_package: None,
+    impl LlmProvider for CountingProvider {
+        fn complete(&self, req: &LlmRequest) -> anyhow::Result<LlmResponse> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let subsystems: Vec<_> = format!("{req:?}")
+                .split("- id `")
+                .skip(1)
+                .filter_map(|rest| rest.split('`').next())
+                .map(|id| {
+                    serde_json::json!({"id": id, "name": id, "summary": format!("LLM {call}")})
                 })
-            }
-
-            fn capabilities(&self) -> ProviderCapabilities {
-                ProviderCapabilities::default()
-            }
-
-            fn kind(&self) -> ModelKind {
-                ModelKind::Command
-            }
-
-            fn alias(&self) -> &str {
-                "mock"
-            }
+                .collect();
+            Ok(LlmResponse {
+                content: serde_json::json!({ "subsystems": subsystems }).to_string(),
+                model: "mock-model".to_string(),
+                provider_kind: ModelKind::Command,
+                alias: "mock".to_string(),
+                tokens_in: 0,
+                tokens_out: 0,
+                latency_ms: 0,
+                retries: 0,
+                fallback_used: false,
+                work_package: None,
+            })
         }
 
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        fn kind(&self) -> ModelKind {
+            ModelKind::Command
+        }
+
+        fn alias(&self) -> &str {
+            "mock"
+        }
+    }
+
+    /// A one-file project in a fresh temp dir and a router whose `init` and `update` roles
+    /// resolve to a [`CountingProvider`].
+    fn mock_project(tag: &str) -> (ResolvedProject, RoleRouter, Arc<AtomicUsize>) {
         let root = std::env::temp_dir().join(format!(
-            "context-init-dry-run-{}-{}",
+            "context-init-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -641,6 +651,7 @@ mod tests {
             },
         );
         config.roles.set(RoleName::Init, vec!["mock".to_string()]);
+        config.roles.set(RoleName::Update, vec!["mock".to_string()]);
         let mut router = RoleRouter::new(config, None).expect("create router");
         let calls = Arc::new(AtomicUsize::new(0));
         router.register_provider(
@@ -650,6 +661,12 @@ mod tests {
             },
         );
 
+        (project, router, calls)
+    }
+
+    #[test]
+    fn init_dry_run_does_not_call_llm_provider() {
+        let (project, router, calls) = mock_project("dry-run");
         let opts = PipelineOptions {
             dry_run: true,
             with_agents_md: false,
@@ -659,6 +676,43 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(!project.knowledge_dir.exists());
-        fs::remove_dir_all(root).expect("remove fixture");
+        fs::remove_dir_all(&project.root).expect("remove fixture");
+    }
+
+    #[test]
+    fn repeated_update_neither_calls_llm_nor_rewrites_agents_md() {
+        let (project, router, calls) = mock_project("repeated-update");
+        let opts = PipelineOptions {
+            with_agents_md: true,
+            ..PipelineOptions::default()
+        };
+        let snapshot = || {
+            [
+                project.root.join("AGENTS.md"),
+                project.knowledge_dir.join("L0_index.json"),
+                project.knowledge_dir.join("L0_index.md"),
+            ]
+            .map(|path| fs::read_to_string(path).expect("generated file"))
+        };
+        // How many model calls one more `update` makes.
+        let update = || {
+            let before = calls.load(Ordering::SeqCst);
+            run_update(&project, &router, &opts).expect("update");
+            calls.load(Ordering::SeqCst) - before
+        };
+
+        run_init(&project, &router, &opts).expect("init");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "init consults the model");
+        let initial = snapshot();
+        assert_eq!(update(), 0);
+        assert_eq!(update(), 0);
+        assert_eq!(snapshot(), initial);
+
+        fs::write(project.root.join("src/extra.rs"), "pub fn extra() {}\n").expect("add file");
+        assert_eq!(update(), 1, "a changed file set is described again");
+        let described = snapshot();
+        assert_eq!(update(), 0);
+        assert_eq!(snapshot(), described);
+        fs::remove_dir_all(&project.root).expect("remove fixture");
     }
 }
