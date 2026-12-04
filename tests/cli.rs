@@ -1665,9 +1665,6 @@ fn check_prune_main_only_sources(nested: bool) {
     let index_path = wt.join(".context-init/knowledge/L0_index.json");
     let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
     assert!(index.subsystems.iter().any(|s| s.id == local_id));
-    assert!(fs::read_to_string(wt.join("AGENTS.md"))
-        .unwrap()
-        .contains(&local_id));
 
     let repeated = sb.run_in(&wt, &["update", "--prune", "--compact"]);
     assert!(repeated.status.success(), "{}", stderr(&repeated));
@@ -1683,9 +1680,6 @@ fn check_prune_main_only_sources(nested: bool) {
     assert!(output.contains("no longer detected"), "{output}");
     let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
     assert!(!index.subsystems.iter().any(|s| s.id == local_id));
-    assert!(!fs::read_to_string(wt.join("AGENTS.md"))
-        .unwrap()
-        .contains(&local_id));
 }
 
 #[test]
@@ -2357,6 +2351,6 @@ fn cli_update_updates_agents_md_when_touch_agents_md_is_true_unless_no_agents_md
     let upd = sb.run(&["update", ".", "--compact"]);
     assert!(upd.status.success(), "{}{}", stdout(&upd), stderr(&upd));
     let after = fs::read_to_string(&agents_path).unwrap();
-    assert!(after.contains("src_extra"), "{after}");
+    assert!(after.contains("context_get_subsystems"), "{after}");
     assert!(after.contains("# Project Rules"), "{after}");
 }

@@ -521,12 +521,7 @@ pub fn generate(
     }
 
     if let Some(mode) = agents_md {
-        update_or_create_root_agents_md(
-            &analysis.root_dir,
-            &analysis.name,
-            &l0_index.subsystems,
-            mode,
-        )?;
+        update_or_create_root_agents_md(&analysis.root_dir, &analysis.name, mode)?;
     }
 
     Ok(())
@@ -875,12 +870,7 @@ pub fn update_with_report(
     }
 
     if let Some(mode) = agents_md {
-        update_or_create_root_agents_md(
-            &analysis.root_dir,
-            &analysis.name,
-            &index.subsystems,
-            mode,
-        )?;
+        update_or_create_root_agents_md(&analysis.root_dir, &analysis.name, mode)?;
     }
 
     Ok(UpdateReport {
@@ -1038,10 +1028,10 @@ pub struct SummaryUpdate {
 ///
 /// Whether a card is untouched is judged against the render of the index *before* the
 /// merge: judged after it, every card would look hand-edited and freeze forever. A card
-/// that was edited (by hand or otherwise) keeps its old text, while `L0_index.md`,
-/// `L0_index.json` and `AGENTS.md` still get the new summary. A re-rendered card keeps the
-/// `source` recorded on disk (only the summary changes, not the binding to the sources), so
-/// Git drift stays visible to `check` until `update` runs.
+/// that was edited (by hand or otherwise) keeps its old text, while `L0_index.md` and
+/// `L0_index.json` still get the new summary (`AGENTS.md` carries no summaries). A
+/// re-rendered card keeps the `source` recorded on disk (only the summary changes, not the
+/// binding to the sources), so Git drift stays visible to `check` until `update` runs.
 ///
 /// Rejects the whole call, writing nothing, when any id is not in the index. Files are
 /// written through [`commit_files`] (temporary files, then `rename`; index last).
@@ -1136,7 +1126,7 @@ pub fn apply_summaries(
     if let Some(mode) = agents_md {
         files.push((
             analysis.root_dir.join("AGENTS.md"),
-            render_root_agents_md(&analysis.root_dir, &analysis.name, &index.subsystems, mode),
+            render_root_agents_md(&analysis.root_dir, &analysis.name, mode),
         ));
     }
     // The index commits the change: written last, so a failed rename before it leaves the
@@ -1338,33 +1328,32 @@ fn render_commands_markdown(analysis: &ProjectAnalysis) -> String {
 fn update_or_create_root_agents_md(
     root: &Path,
     project_name: &str,
-    subsystems: &[SubsystemInfo],
     mode: StorageMode,
 ) -> Result<()> {
-    let content = render_root_agents_md(root, project_name, subsystems, mode);
+    let content = render_root_agents_md(root, project_name, mode);
     write_if_changed(&root.join("AGENTS.md"), &content)?;
     Ok(())
 }
 
 /// `AGENTS.md` at `root` with its navigation section replaced (or appended, or a new file).
-fn render_root_agents_md(
-    root: &Path,
-    project_name: &str,
-    subsystems: &[SubsystemInfo],
-    mode: StorageMode,
-) -> String {
+/// The section points at the subsystem map instead of listing it: `AGENTS.md` is loaded on
+/// every turn, and the list grows with the repository.
+fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> String {
     let agents_path = root.join("AGENTS.md");
     let section_header = "## 🗺 Архитектурная карта и навигация (OpenViking L0-L2)";
 
-    let storage_note = match mode {
-        StorageMode::Central => {
-            "которая хранится вне репозитория. Для навигации используйте её вместо чтения исходников целиком."
-        }
-        StorageMode::Repo => {
-            "которая лежит в `.context-init/knowledge/` и коммитится вместе с кодом. Людям можно читать её напрямую; агентам — предпочитать MCP/`pack` ниже: это компактнее и учитывает бюджет токенов. После структурных изменений запустите `context-init update` и закоммитьте изменения базы в том же PR."
-        }
+    // A central base has no index file inside the repository to point at.
+    let (storage_note, map_pointer) = match mode {
+        StorageMode::Central => (
+            "которая хранится вне репозитория. Для навигации используйте её вместо чтения исходников целиком.",
+            "`context_get_subsystems` (MCP)",
+        ),
+        StorageMode::Repo => (
+            "которая лежит в `.context-init/knowledge/` и коммитится вместе с кодом. Людям можно читать её напрямую; агентам — предпочитать MCP/`pack` ниже: это компактнее и учитывает бюджет токенов. После структурных изменений запустите `context-init update` и закоммитьте изменения базы в том же PR.",
+            "`context_get_subsystems` (MCP) или `.context-init/knowledge/L0_index.md`",
+        ),
     };
-    let mut map_content = format!(
+    let map_content = format!(
         "\n\n{}\n\nПроект `{}` описан трехуровневой базой знаний context-init (L0-L2), {}\n\n\
 ### ⚡ MCP-First Protocol (context-init)\n\n\
 Во все вызовы передавайте `\"path\": \"<repo_root>\"`.\n\n\
@@ -1375,17 +1364,10 @@ fn render_root_agents_md(
 5. `context_check` — проверка архитектурного дрейфа перед сдачей задачи.\n\n\
 Ответ с `truncated: true` — повторите вызов с `cursor` из футера или сузьте `files`.\n\n\
 Без доступа к MCP (субагенты, скрипты): `rtk context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor \"cur_...\"`) и `rtk context-init check --compact`.\n\n\
-### 📦 Доступные подсистемы:\n",
-        section_header, project_name, storage_note
+### 📦 Подсистемы\n\n\
+Перечень подсистем здесь не дублируется: {}.\n",
+        section_header, project_name, storage_note, map_pointer
     );
-
-    // Sorted by id, so split-off modules (`<crate>_<module>`) follow their crate.
-    let mut sorted: Vec<&SubsystemInfo> = subsystems.iter().collect();
-    sorted.sort_by(|a, b| a.id.cmp(&b.id));
-    sorted.dedup_by(|a, b| a.id == b.id);
-    for s in sorted {
-        map_content.push_str(&format!("- `{}` ({}) — {}\n", s.id, s.name, s.summary));
-    }
 
     if agents_path.exists() {
         let existing = fs::read_to_string(&agents_path).unwrap_or_default();
@@ -1486,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_index_and_agents_md_dedup_ids() {
+    fn test_normalize_index_dedups_ids() {
         let mut index = L0Index {
             subsystems: vec![
                 SubsystemInfo {
@@ -1521,29 +1503,6 @@ mod tests {
         normalize_index(&mut index);
         assert_eq!(index.subsystems.len(), 1);
         assert_eq!(index.subsystems[0].summary_source, SummarySource::Llm);
-
-        let rendered = render_root_agents_md(
-            Path::new("/dummy"),
-            "my_project",
-            &index.subsystems,
-            StorageMode::Repo,
-        );
-        let count = rendered.matches("- `mod_alpha`").count();
-        assert_eq!(count, 1);
-        for hint in [
-            "mode=\"toc\"",
-            "files=[",
-            "cursor",
-            "--max-lines",
-            "\"path\"",
-        ] {
-            assert!(rendered.contains(hint), "missing {hint}");
-        }
-        assert!(
-            rendered.len() <= 22_000,
-            "AGENTS.md is {} bytes",
-            rendered.len()
-        );
     }
 
     #[test]
@@ -1693,26 +1652,6 @@ mod tests {
     }
 
     #[test]
-    fn test_agents_md_map_is_sorted_so_children_follow_their_crate() {
-        let temp_dir = std::env::temp_dir().join("test_agents_md_sorted");
-        let _ = fs::remove_dir_all(&temp_dir);
-        fs::create_dir_all(&temp_dir).unwrap();
-        let subs = [
-            named_sub("tests", "t"),
-            named_sub("crates_a_storage", "s"),
-            named_sub("crates_b", "b"),
-            named_sub("crates_a", "a"),
-        ];
-        update_or_create_root_agents_md(&temp_dir, "p", &subs, StorageMode::Central).unwrap();
-        let content = fs::read_to_string(temp_dir.join("AGENTS.md")).unwrap();
-        let pos = |id: &str| content.find(&format!("- `{id}`")).unwrap();
-        assert!(pos("crates_a") < pos("crates_a_storage"));
-        assert!(pos("crates_a_storage") < pos("crates_b"));
-        assert!(pos("crates_b") < pos("tests"));
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[test]
     fn test_update_refreshes_generated_summary_but_keeps_manual_one() {
         let temp_dir = std::env::temp_dir().join("test_update_summary_refresh");
         let _ = fs::remove_dir_all(&temp_dir);
@@ -1764,44 +1703,43 @@ mod tests {
     }
 
     #[test]
-    fn test_agents_md_mcp_first_navigation() {
-        let temp_dir = std::env::temp_dir().join("test_agents_md_mcp");
-        let _ = fs::create_dir_all(&temp_dir);
+    fn agents_md_points_to_the_subsystem_map_instead_of_listing_it() {
+        let dir = quiet_root("agents_pointer");
+        fs::write(
+            dir.join("AGENTS.md"),
+            "# Rules\n\n## 🗺 Архитектурная карта и навигация (OpenViking L0-L2)\n\n\
+             ### 📦 Доступные подсистемы:\n- `core` (Core) — Core module\n",
+        )
+        .unwrap();
 
-        let sub = SubsystemInfo {
-            id: "core".to_string(),
-            name: "Core".to_string(),
-            summary: "Core module".to_string(),
-            l1_path: "subsystems/core.md".to_string(),
-            files: Vec::new(),
-            entrypoints: Vec::new(),
-            key_files: Vec::new(),
-            key_symbols: Vec::new(),
-            tags: vec!["core".to_string()],
-            test_command: None,
-            tokens: 100,
-            parent: None,
-            summary_source: crate::storage::SummarySource::Heuristic,
-            summary_model: None,
-            needs_review: false,
-        };
-
-        update_or_create_root_agents_md(&temp_dir, "test-proj", &[sub], StorageMode::Central)
-            .expect("should succeed");
-
-        let content = fs::read_to_string(temp_dir.join("AGENTS.md")).expect("read AGENTS.md");
-        assert!(content.contains("MCP-First Protocol"));
-        assert!(content.contains("context_get_subsystems"));
-        assert!(content.contains("context_get_subsystem"));
-        assert!(content.contains("context_pack"));
-        assert!(content.contains("context_check"));
-        assert!(
-            !content.contains("[Core](.agents/knowledge/subsystems/core.md)"),
-            "AGENTS.md must not contain direct links to subsystem markdown files"
-        );
-        assert!(content.contains("- `core` (Core) — Core module"));
-
-        let _ = fs::remove_dir_all(&temp_dir);
+        for mode in [StorageMode::Repo, StorageMode::Central] {
+            update_or_create_root_agents_md(&dir, "p", mode).unwrap();
+            let content = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+            assert!(content.starts_with("# Rules\n"), "{content}");
+            for hint in [
+                "MCP-First Protocol",
+                "context_get_subsystems",
+                "context_get_subsystem(",
+                "context_pack",
+                "context_check",
+                "mode=\"toc\"",
+                "files=[",
+                "cursor",
+                "--max-lines",
+                "\"path\"",
+            ] {
+                assert!(content.contains(hint), "missing {hint}: {content}");
+            }
+            assert!(!content.contains("- `core`"), "{content}");
+            assert!(!content.contains("Доступные подсистемы"), "{content}");
+            // Only a repo-mode base has an index file inside the repository.
+            assert_eq!(
+                content.contains(".context-init/knowledge/L0_index.md"),
+                mode == StorageMode::Repo,
+                "{content}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2128,13 +2066,12 @@ mod tests {
     #[test]
     fn agents_md_wording_follows_mode() {
         let dir = quiet_root("wording");
-        let subs = [named_sub("core", "c")];
-        update_or_create_root_agents_md(&dir, "p", &subs, StorageMode::Repo).unwrap();
+        update_or_create_root_agents_md(&dir, "p", StorageMode::Repo).unwrap();
         let repo = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
         assert!(repo.contains(".context-init/knowledge/"), "{repo}");
         assert!(repo.contains("закоммитьте"), "{repo}");
         assert!(!repo.contains("вне репозитория"), "{repo}");
-        update_or_create_root_agents_md(&dir, "p", &subs, StorageMode::Central).unwrap();
+        update_or_create_root_agents_md(&dir, "p", StorageMode::Central).unwrap();
         let central = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
         assert!(central.contains("вне репозитория"), "{central}");
         assert!(!central.contains("закоммитьте"), "{central}");
@@ -2347,7 +2284,8 @@ mod tests {
         let l0_md = fs::read_to_string(kd.join("L0_index.md")).unwrap();
         assert!(l0_md.contains("Новая сводка"), "{l0_md}");
         let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
-        assert!(agents.contains("Новая сводка"), "{agents}");
+        assert!(agents.contains("context_get_subsystems"), "{agents}");
+        assert!(!agents.contains("Новая сводка"), "{agents}");
         let sub = load_sub(&kd, &id);
         assert_eq!(sub.summary_source, crate::storage::SummarySource::Agent);
         assert_eq!(sub.summary_model.as_deref(), Some("agent"));
@@ -2545,7 +2483,7 @@ mod tests {
     }
 
     #[test]
-    fn test_update_prune_removes_deleted_root_subsystem_card_and_agents_entry() {
+    fn test_update_prune_removes_deleted_root_subsystem_card() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let kd = root.join(".context-init/knowledge");
@@ -2581,7 +2519,7 @@ mod tests {
         let card_b = kd.join("subsystems/crates_beta.md");
         assert!(card_b.is_file());
         let agents_text = fs::read_to_string(root.join("AGENTS.md")).unwrap();
-        assert!(agents_text.contains("crates_beta"));
+        assert!(!agents_text.contains("crates_beta"), "{agents_text}");
 
         // Delete beta from the project
         fs::remove_dir_all(root.join("crates/beta")).unwrap();
@@ -2608,17 +2546,12 @@ mod tests {
         assert!(audit_res.missing_in_fs.contains(&"crates_beta".to_string()));
         assert!(card_b.is_file());
 
-        // With prune = true: beta is removed from index, card is deleted, AGENTS.md cleaned
+        // With prune = true: beta is removed from index and the card is deleted
         let stats_prune =
             update_with_options(&new_analysis, &new_subs, &kd, Some(StorageMode::Repo), true)
                 .unwrap();
         assert_eq!(stats_prune.pruned, 1);
         assert!(!card_b.exists(), "card file must be deleted");
-        let agents_after = fs::read_to_string(root.join("AGENTS.md")).unwrap();
-        assert!(
-            !agents_after.contains("crates_beta"),
-            "AGENTS.md must not contain pruned module"
-        );
 
         let audit_clean = audit(&new_analysis, &kd).unwrap();
         assert!(
