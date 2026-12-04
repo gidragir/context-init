@@ -397,9 +397,9 @@ pub fn storage_mismatch_hint(project: &ResolvedProject) -> Option<String> {
 }
 
 /// Ids of the fresh subsystems whose summary an LLM should (re)write on `update`: new ones,
-/// ones whose set of file paths changed, ones already flagged `needs_review`, and ones whose
-/// summary is still heuristic. Manual, agent and earlier LLM summaries of unchanged
-/// subsystems are left alone (B4).
+/// ones whose set of file paths changed and ones already flagged `needs_review`. Summaries of
+/// unchanged subsystems, heuristic ones included, are left alone: otherwise `update` would
+/// rewrite the knowledge base and AGENTS.md whenever a model happens to be reachable (B4).
 pub fn subsystems_needing_enrichment(existing: &L0Index, fresh: &[SubsystemInfo]) -> Vec<String> {
     let paths = |s: &SubsystemInfo| -> BTreeSet<String> {
         s.files.iter().map(|f| f.path.clone()).collect()
@@ -409,11 +409,7 @@ pub fn subsystems_needing_enrichment(existing: &L0Index, fresh: &[SubsystemInfo]
         .filter(
             |f| match existing.subsystems.iter().find(|e| e.id == f.id) {
                 None => true,
-                Some(e) => {
-                    e.needs_review
-                        || e.summary_source == SummarySource::Heuristic
-                        || paths(e) != paths(f)
-                }
+                Some(e) => e.needs_review || paths(e) != paths(f),
             },
         )
         .map(|f| f.id.clone())

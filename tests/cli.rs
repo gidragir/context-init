@@ -967,6 +967,67 @@ fn cli_update_in_linked_worktree_uses_main_checkout_name() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_update_in_linked_worktree_keeps_unchanged_summaries() {
+    let sb = Sandbox::new("wt_stable");
+    let main = sb.project();
+    sb.write_fixture();
+    fs::write(main.join("mise.toml"), "[tasks.test]\nrun = \"true\"\n").unwrap();
+    let git = |args: &[&str]| sb.git_in(&main, args);
+    git(&["init", "-q"]);
+    let out = sb.run(&["init", ".", "--compact"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+
+    // A reachable model for `update` that would rewrite every summary it is asked about.
+    let index = ci_core::storage::L0Index::load_from_file(&kb_index(&sb)).unwrap();
+    let items: Vec<String> = index
+        .subsystems
+        .iter()
+        .map(|s| {
+            format!(
+                r#"{{"id":"{}","name":"LLM","summary":"LLM rewrite","tags":[]}}"#,
+                s.id
+            )
+        })
+        .collect();
+    let reply = sb.dir.join("llm_reply.json");
+    fs::write(&reply, format!(r#"{{"subsystems":[{}]}}"#, items.join(","))).unwrap();
+    fs::write(
+        main.join(".context-init.toml"),
+        format!(
+            "touch_agents_md = true\n\n[models.mock]\nkind = \"command\"\ncommand = [\"cat\", {:?}]\n\n[roles]\nupdate = [\"mock\"]\n",
+            reply.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "kb"]);
+    let wt = sb.dir.join("55-feat-worktree");
+    git(&["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+
+    let generated = ["AGENTS.md", ".context-init/knowledge/cli/commands.md"];
+    let update_and_diff = || {
+        let out = sb.run_in(&wt, &["update", ".", "--compact", "--prune"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        sb.git_in(
+            &wt,
+            &["status", "--porcelain", "--", generated[0], generated[1]],
+        )
+    };
+    for path in generated {
+        assert!(wt.join(path).is_file(), "{path} missing");
+    }
+    assert_eq!(update_and_diff(), "", "clean worktree");
+
+    // Editing a file without changing any subsystem's file set is not a reason to rewrite.
+    let source = &index.subsystems[0].files[0].path;
+    let mut text = fs::read_to_string(wt.join(source)).unwrap();
+    text.push('\n');
+    fs::write(wt.join(source), text).unwrap();
+    assert_eq!(update_and_diff(), "", "locally modified worktree");
+}
+
 fn kb_index(sb: &Sandbox) -> PathBuf {
     sb.project().join(".context-init/knowledge/L0_index.json")
 }
