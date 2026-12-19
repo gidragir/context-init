@@ -19,9 +19,12 @@
 | `audit` | `rtk mise run audit` |
 | `audit-sessions` | `rtk mise run audit-sessions` |
 | `check` | `rtk mise run check` |
+| `check:fast` | `rtk mise run check:fast` |
+| `context:update` | `rtk mise run context:update` |
 | `dist` | `rtk mise run dist` |
 | `install` | `rtk mise run install` |
 | `probe-adoption` | `rtk mise run probe-adoption` |
+| `ship` | `rtk mise run ship` |
 
 ## Быстрый запуск
 ```bash

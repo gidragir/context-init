@@ -918,6 +918,7 @@ fn measure_v04(sandbox: &Path) -> V04Metrics {
             source: CardSource {
                 kind: "git".to_string(),
                 blob_sha: blob,
+                worktree_sha: None,
                 commit_sha: commit,
             },
             ..CardFrontmatter::default()

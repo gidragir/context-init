@@ -546,6 +546,7 @@ init = ["cli_helper", "local"]
                 source: CardSource {
                     kind: "git".to_string(),
                     blob_sha: blob1.clone(),
+                    worktree_sha: None,
                     commit_sha: c1.clone(),
                 },
                 generated_by: CardGeneratedBy {
@@ -569,6 +570,7 @@ init = ["cli_helper", "local"]
                 source: CardSource {
                     kind: "git".to_string(),
                     blob_sha: docs_blob1,
+                    worktree_sha: None,
                     commit_sha: c1.clone(),
                 },
                 generated_by: CardGeneratedBy {
@@ -968,6 +970,7 @@ init = ["m_ollama", "m_cmd", "m_agent", "m_oai", "m_anth", "m_gem", "m_samp", "n
                 source: CardSource {
                     kind: "git".to_string(),
                     blob_sha: String::new(),
+                    worktree_sha: None,
                     commit_sha: c1.clone(),
                 },
                 generated_by: CardGeneratedBy::default(),
@@ -1129,6 +1132,7 @@ command = []
                 source: CardSource {
                     kind: "git #v2".to_string(),
                     blob_sha: "abcd1234".to_string(),
+                    worktree_sha: None,
                     commit_sha: "ef015678".to_string(),
                 },
                 generated_by: CardGeneratedBy {
@@ -1231,6 +1235,7 @@ command = []
             source: CardSource {
                 kind: "git".to_string(),
                 blob_sha: String::new(),
+                worktree_sha: None,
                 commit_sha: format!("--output={}", pwned.display()),
             },
             ..CardFrontmatter::default()

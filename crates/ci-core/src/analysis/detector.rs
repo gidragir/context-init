@@ -329,7 +329,7 @@ pub fn analyze_module_in_place(
 
 /// Project name used when no manifest declares one: the main checkout's directory name for a
 /// linked git worktree (parent of `git rev-parse --git-common-dir`), otherwise `root`'s own name.
-fn fallback_project_name(root: &Path) -> String {
+pub(crate) fn fallback_project_name(root: &Path) -> String {
     crate::git::main_checkout_dir_name(root)
         .or_else(|| {
             root.file_name()

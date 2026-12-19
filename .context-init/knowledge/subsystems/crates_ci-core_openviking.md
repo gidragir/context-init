@@ -2,11 +2,11 @@
 directory: crates/ci-core/src/openviking.rs
 source:
   kind: git
-  blob_sha: 0cc4de7ba10b4779cc82728037a00fae9d7e1577
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 7fae227e76af557621ba0272ba5cb6e5f03d1261
+  commit_sha: 44cdac566c1715e71916a35eb896701651e08057
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1

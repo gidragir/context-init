@@ -3,7 +3,8 @@
 Данный проект настроен для автономной работы ассистентов.
 
 - Секцию «🗺 Архитектурная карта» (от её заголовка до следующего заголовка `#`/`##`) генератор перезаписывает; свои инструкции пишите вне неё.
-- База знаний и `AGENTS.md` этого репозитория перегенерируются бинарником из текущего дерева: `CONTEXT_INIT_TOUCH_AGENTS_MD=true rtk cargo run --quiet -- update . --compact --prune`.
+- Перед PR: `rtk git add <новые файлы>`, затем `rtk mise run ship` (формат, clippy, тесты, `context:update`, `check`). Только база знаний: `rtk mise run context:update` (бинарник из текущего дерева).
+- Всё, что изменил `context:update` (`.context-init/knowledge/**`, `AGENTS.md`), коммитится целиком вместе с кодом: выборочный откат `check` считает дрейфом.
 - `CHANGELOG.md` генерирует release-plz из Conventional Commits; вручную не редактируется.
 
 ## 🗺 Архитектурная карта и навигация (OpenViking L0-L2)

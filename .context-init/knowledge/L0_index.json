@@ -3,7 +3,7 @@
   "schema_version": 4,
   "project": "context-init",
   "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
-  "updated_at": "2026-12-04",
+  "updated_at": "2026-12-19",
   "project_type": "Rust (Cargo)",
   "entrypoints": [
     "src/main.rs",
@@ -20,9 +20,12 @@
       "audit": "rtk mise run audit",
       "audit-sessions": "rtk mise run audit-sessions",
       "check": "rtk mise run check",
+      "check:fast": "rtk mise run check:fast",
+      "context:update": "rtk mise run context:update",
       "dist": "rtk mise run dist",
       "install": "rtk mise run install",
-      "probe-adoption": "rtk mise run probe-adoption"
+      "probe-adoption": "rtk mise run probe-adoption",
+      "ship": "rtk mise run ship"
     }
   },
   "subsystems": [
@@ -301,7 +304,7 @@
       "key_symbols": [
         "pub struct GenerateOptions",
         "pub type CardCache = BTreeMap<String, String>",
-        "pub fn render_subsystem_card_okf(sub: &SubsystemInfo, analysis: &ProjectAnalysis, source_shas: Option<(String, String)>, role: &str, model: &str, ) -> String",
+        "pub fn render_subsystem_card_okf(sub: &SubsystemInfo, analysis: &ProjectAnalysis, git_source: Option<CardSource>, role: &str, model: &str, ) -> String",
         "pub fn restamp_card_source(card_path: &Path, root: &Path, directory: Option<&str>) -> Result<bool>",
         "pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>",
         "pub fn audit(analysis: &ProjectAnalysis, knowledge_dir: &Path) -> Result<DriftReport>",
@@ -1704,6 +1707,6 @@
   ],
   "generator": {
     "version": "0.6.0",
-    "build": "e538a5f"
+    "build": "44cdac5-dirty"
   }
 }

@@ -17,3 +17,12 @@ When a developer edits source files, runs `context-init update`, and commits bot
 - `source.commit_sha` remains a required non-empty hex SHA for provenance and `diff_stat` when content diverges, but no longer triggers false staleness or unnecessary `git diff` calls when `blob_sha` matches.
 - Directory hashing in nested monorepo projects (`repo_prefix != ""`) scopes to the project subtree instead of the enclosing git repository root.
 - `ProjectCommands.custom` and `MiseTasks.custom` use `BTreeMap` instead of `HashMap` so `L0_index.json` and `cli/commands.md` stay byte-identical across runs.
+
+## Amendment: untracked files get their own hash (2026-12-20)
+
+Hashing untracked files into the only `source.blob_sha` made a committed card stale in every checkout that lacked them: a foreign draft in `docs/` was enough, and agents worked around it by running `update` in a clean clone and copying cards back. Git cannot tell a draft from a file about to be added, so both answers are recorded:
+
+- `source.blob_sha` excludes untracked (`??`) files; `source.worktree_sha` includes them and is written only when it differs.
+- A card is fresh when the current working-tree hash equals either one. Drafts stay harmless in other checkouts, and `edit → update → commit` stays clean for a new file that was still untracked during `update`.
+- Remaining gap: a draft and a new, not yet added file under the same directory. `git add` the new file before `update`.
+- Older binaries reject the unknown `worktree_sha` key; the "generator is newer" check tells them to upgrade.

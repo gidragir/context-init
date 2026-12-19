@@ -29,6 +29,11 @@ impl GitStatusEntry {
     pub fn status_code(&self) -> String {
         format!("{}{}", self.index_status, self.worktree_status)
     }
+
+    /// Whether the path is not tracked by Git (`??`).
+    pub fn is_untracked(&self) -> bool {
+        self.index_status == '?'
+    }
 }
 
 /// Single entry of `git ls-tree -r -t -z HEAD` (`<mode> <type> <sha>\t<path>`).
@@ -140,12 +145,14 @@ impl RepoGitSnapshot {
 
     /// Computes a deterministic SHA-256 digest over sorted `<rel>:<blob_sha>\n` working-tree
     /// entries under `norm_rel` (or `repo_prefix` when `is_root`), excluding `.context-init/`
-    /// and root `AGENTS.md` when `is_root`. Returns `Ok(None)` for empty or ignored-only dirs.
+    /// and root `AGENTS.md` when `is_root`. Untracked files count only with `with_untracked`.
+    /// Returns `Ok(None)` for empty or ignored-only dirs.
     fn dir_blob_sha(
         &self,
         repo_root: &Path,
         norm_rel: &str,
         is_root: bool,
+        with_untracked: bool,
     ) -> Result<Option<String>> {
         let dir_prefix = if is_root {
             self.repo_prefix.clone()
@@ -191,7 +198,7 @@ impl RepoGitSnapshot {
         }
 
         for entry in &self.status_entries {
-            if is_deleted_status(entry) {
+            if is_deleted_status(entry) || (!with_untracked && entry.is_untracked()) {
                 continue;
             }
             let Some(rel) = in_scope(&entry.path) else {
@@ -268,10 +275,27 @@ impl RepoGitSnapshot {
         }
 
         if is_root || meta.is_dir() {
-            return self.dir_blob_sha(repo_root, &norm_rel, is_root);
+            return self.dir_blob_sha(repo_root, &norm_rel, is_root, true);
         }
 
         Ok(None)
+    }
+
+    /// [`Self::blob_sha_for`] of a directory as a checkout without its untracked files would
+    /// report it. `Ok(None)` when `relative_path` is not a plain directory or holds nothing
+    /// but untracked files.
+    pub fn tracked_dir_sha_for(
+        &self,
+        repo_root: &Path,
+        relative_path: &Path,
+    ) -> Result<Option<String>> {
+        let (norm_rel, is_root, full_path) = resolve_rel_path(repo_root, relative_path);
+        let plain_dir = std::fs::symlink_metadata(&full_path).is_ok_and(|m| m.is_dir())
+            && resolve_git_dir(&full_path).is_none();
+        if !is_root && !plain_dir {
+            return Ok(None);
+        }
+        self.dir_blob_sha(repo_root, &norm_rel, is_root, false)
     }
 
     /// Same result as [`GitBackend::paths_tree_sha`], computed from [`Self::blob_sha_for`].
@@ -1579,13 +1603,23 @@ pub fn check_frontmatter_staleness_cached(
     } else {
         vec![dir]
     };
+    let source = &frontmatter.source;
+    let recorded_blob_sha = match &source.worktree_sha {
+        Some(sha)
+            if snapshot_paths_tree_sha(backend, repo_root, snapshot, &paths)
+                .is_ok_and(|current| current == *sha) =>
+        {
+            sha
+        }
+        _ => &source.blob_sha,
+    };
     check_subsystem_staleness_cached(
         backend,
         repo_root,
         snapshot,
         &paths,
-        &frontmatter.source.commit_sha,
-        &frontmatter.source.blob_sha,
+        &source.commit_sha,
+        recorded_blob_sha,
         diffs,
         want_diff_stat,
     )
