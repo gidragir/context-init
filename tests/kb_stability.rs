@@ -13,6 +13,8 @@
 //! 4. all three places end with identical bytes;
 //! 5. files Git does not track are in neither the listing nor the verdict.
 
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
