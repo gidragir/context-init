@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/gidragir/context-init/compare/v0.6.0...v0.7.0) - 2026-12-20
+
+### Fixed
+
+- *(update)* use content-defined freshness and git-tracked scope ([#65](https://github.com/gidragir/context-init/pull/65))
+- *(generator)* replace only the generated section of AGENTS.md ([#62](https://github.com/gidragir/context-init/pull/62))
+
+### Other
+
+- *(mcp)* cover repeated update without llm calls ([#63](https://github.com/gidragir/context-init/pull/63))
+
 ## [0.6.0](https://github.com/gidragir/context-init/compare/v0.5.2...v0.6.0) - 2026-12-04
 
 ### Added
