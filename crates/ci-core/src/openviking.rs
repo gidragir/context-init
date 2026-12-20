@@ -15,13 +15,8 @@ pub const L0_ABSTRACT_MAX_CHARS: usize = 256;
 pub struct CardSource {
     /// Source VCS kind (default `"git"`).
     pub kind: String,
-    /// Content hash of the source at generation time, untracked files excluded.
+    /// Git blob or tree SHA of the source at generation time.
     pub blob_sha: String,
-    /// Content hash including the untracked files present at generation time; only set when
-    /// it differs from `blob_sha`. Either hash proves the card current: `blob_sha` in a
-    /// checkout without those files, this one where they exist or have been committed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_sha: Option<String>,
     /// Git commit SHA at generation time.
     pub commit_sha: String,
 }
@@ -31,21 +26,8 @@ impl Default for CardSource {
         Self {
             kind: "git".to_string(),
             blob_sha: String::new(),
-            worktree_sha: None,
             commit_sha: String::new(),
         }
-    }
-}
-
-impl CardSource {
-    /// Content hash of the working tree the card was generated from, untracked files included.
-    pub fn generated_sha(&self) -> &str {
-        self.worktree_sha.as_deref().unwrap_or(&self.blob_sha)
-    }
-
-    /// Whether `sha` is one of the recorded content hashes.
-    pub fn records(&self, sha: &str) -> bool {
-        self.blob_sha == sha || self.worktree_sha.as_deref() == Some(sha)
     }
 }
 
@@ -100,18 +82,11 @@ impl CardFrontmatter {
     /// Serializes the frontmatter fields into YAML text (without `---` delimiters).
     pub fn to_yaml(&self) -> String {
         let norm_dir = normalize_path(&self.directory);
-        let worktree_sha = self
-            .source
-            .worktree_sha
-            .as_deref()
-            .map(|sha| format!("  worktree_sha: {}\n", format_yaml_scalar(sha)))
-            .unwrap_or_default();
         format!(
-            "directory: {}\nsource:\n  kind: {}\n  blob_sha: {}\n{}  commit_sha: {}\ngenerated_by:\n  component: {}\n  role: {}\n  model: {}\nfreshness:\n  total_entries: {}\n  sampled_entries: {}\n  unsampled_entries: {}\n  pending_child_changes: {}\n",
+            "directory: {}\nsource:\n  kind: {}\n  blob_sha: {}\n  commit_sha: {}\ngenerated_by:\n  component: {}\n  role: {}\n  model: {}\nfreshness:\n  total_entries: {}\n  sampled_entries: {}\n  unsampled_entries: {}\n  pending_child_changes: {}\n",
             format_yaml_scalar(&norm_dir),
             format_yaml_scalar(&self.source.kind),
             format_yaml_scalar(&self.source.blob_sha),
-            worktree_sha,
             format_yaml_scalar(&self.source.commit_sha),
             format_yaml_scalar(&self.generated_by.component),
             format_yaml_scalar(&self.generated_by.role),
@@ -130,7 +105,6 @@ impl CardFrontmatter {
         let mut directory: Option<String> = None;
         let mut source_kind: Option<String> = None;
         let mut blob_sha: Option<String> = None;
-        let mut worktree_sha: Option<String> = None;
         let mut commit_sha: Option<String> = None;
 
         let mut component: Option<String> = None;
@@ -181,7 +155,6 @@ impl CardFrontmatter {
                     match (sec, k) {
                         (Section::Source, "kind") => source_kind = Some(v),
                         (Section::Source, "blob_sha") => blob_sha = Some(v),
-                        (Section::Source, "worktree_sha") => worktree_sha = Some(v),
                         (Section::Source, "commit_sha") => commit_sha = Some(v),
                         (Section::GeneratedBy, "component") => component = Some(v),
                         (Section::GeneratedBy, "role") => role = Some(v),
@@ -286,7 +259,6 @@ impl CardFrontmatter {
             source: CardSource {
                 kind: source_kind.unwrap_or_else(|| "git".to_string()),
                 blob_sha,
-                worktree_sha,
                 commit_sha,
             },
             generated_by: CardGeneratedBy {
@@ -575,33 +547,5 @@ fn unquote_yaml_value(val: &str) -> String {
         val[1..val.len() - 1].to_string()
     } else {
         val.to_string()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn worktree_sha_round_trips_and_is_omitted_when_absent() {
-        let mut fm = CardFrontmatter {
-            directory: "src/api".to_string(),
-            source: CardSource {
-                blob_sha: "aaaa1111".to_string(),
-                commit_sha: "cccc3333".to_string(),
-                ..CardSource::default()
-            },
-            ..CardFrontmatter::default()
-        };
-        let clean = fm.to_yaml();
-        assert!(!clean.contains("worktree_sha"), "{clean}");
-        assert_eq!(CardFrontmatter::parse_yaml(&clean).unwrap(), fm);
-
-        fm.source.worktree_sha = Some("bbbb2222".to_string());
-        let dirty = fm.to_yaml();
-        assert_eq!(CardFrontmatter::parse_yaml(&dirty).unwrap(), fm);
-        assert!(fm.source.records("aaaa1111") && fm.source.records("bbbb2222"));
-        assert!(!fm.source.records("cccc3333"));
-        assert_eq!(fm.source.generated_sha(), "bbbb2222");
     }
 }

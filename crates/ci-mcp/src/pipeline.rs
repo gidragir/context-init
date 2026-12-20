@@ -3,13 +3,14 @@
 
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use ci_core::analysis::generator::{self, sanitize_id, GenerateOptions};
+use ci_core::analysis::generator::{self, GenerateOptions, PlanOptions, UpdatePlan};
 use ci_core::analysis::subsystems::build_deterministic;
 use ci_core::analysis::{detector, ProjectAnalysis};
-use ci_core::config::{Config, StorageMode, ROLE_NONE};
-use ci_core::git::{DiffNameCache, GitBackend, SystemGitBackend};
+use ci_core::config::{Config, RtkMode, StorageMode, ROLE_NONE};
+use ci_core::openviking::OkfCard;
 use ci_core::storage::{L0Index, SubsystemInfo};
 use ci_core::SummarySource;
 use ci_llm::enrich::{enrich_subsystems, EnrichOutcome};
@@ -52,6 +53,8 @@ pub struct PipelineOutcome {
     pub pruned_ids: Vec<String>,
     /// `update` found no subsystem that needs LLM enrichment (no model was consulted).
     pub nothing_to_enrich: bool,
+    /// Files in scope that Git does not track and the run therefore left out.
+    pub skipped_untracked: Vec<String>,
 }
 
 /// Builds a fresh knowledge base in the configured storage (`config.storage`).
@@ -87,6 +90,7 @@ pub fn run_init(
         pruned: 0,
         pruned_ids: Vec::new(),
         nothing_to_enrich: false,
+        skipped_untracked: analysis.skipped_untracked.clone(),
         analysis,
         subsystems,
         knowledge_dir,
@@ -100,20 +104,39 @@ pub fn run_update(
     router: &RoleRouter,
     opts: &PipelineOptions,
 ) -> Result<PipelineOutcome> {
+    validate_model_override(&project.config, opts.model_override)?;
     let existing = project.load_l0_index().unwrap_or_default();
-    let (analysis, subsystems, enrich, nothing_to_enrich) =
-        analyze(project, router, RoleName::Update, opts, Some(&existing))?;
-    let knowledge_dir = project.knowledge_dir.clone();
     let agents_md = opts.with_agents_md.then_some(project.storage);
-    let report = generator::update_with_report(
+    let ProjectPlan {
+        analysis,
+        subsystems,
+        plan,
+    } = plan_project(project, &existing, opts.deep, opts.prune, agents_md)?;
+    let (enrich, nothing_to_enrich) = enrich_targets(
+        project,
+        router,
+        RoleName::Update,
+        opts,
         &analysis,
         &subsystems,
-        &knowledge_dir,
-        agents_md,
-        opts.prune,
-    )?;
+        Some(&existing),
+    );
+    let knowledge_dir = project.knowledge_dir.clone();
+    let report = if knowledge_dir.join("L0_index.json").is_file() {
+        generator::apply_plan(&plan)?;
+        plan.report
+    } else {
+        generator::update_with_report(
+            &analysis,
+            &subsystems,
+            &knowledge_dir,
+            agents_md,
+            opts.prune,
+        )?
+    };
     let enrich = apply_enrichment(&analysis, &knowledge_dir, enrich, agents_md);
     Ok(PipelineOutcome {
+        skipped_untracked: analysis.skipped_untracked.clone(),
         analysis,
         subsystems,
         knowledge_dir,
@@ -126,6 +149,74 @@ pub fn run_update(
     })
 }
 
+/// A detection together with the update it implies.
+pub struct ProjectPlan {
+    pub analysis: ProjectAnalysis,
+    pub subsystems: Vec<SubsystemInfo>,
+    pub plan: UpdatePlan,
+}
+
+/// Detects the project the way the knowledge base sees it and plans the update. The one
+/// place that decides what `update` writes and what `check` calls drift.
+///
+/// Depth: `--deep` when asked or when the index looks deep-built; otherwise plain, unless a
+/// deep detection explains the index with fewer changes (a small base built with `--deep`
+/// must not be rewritten into a plain one by a routine `update`).
+///
+/// Without an index the plan is an empty one: `update` then generates from scratch.
+pub fn plan_project(
+    project: &ResolvedProject,
+    existing: &L0Index,
+    deep: bool,
+    prune: bool,
+    agents_md: Option<StorageMode>,
+) -> Result<ProjectPlan> {
+    let opts = PlanOptions { prune, agents_md };
+    let has_index = project.knowledge_dir.join("L0_index.json").is_file();
+    let build = |deep: bool| -> Result<ProjectPlan> {
+        let analysis = detect_for(project, deep, existing)?;
+        let subsystems = build_deterministic(&analysis);
+        let plan = if has_index {
+            generator::plan_update(&analysis, &subsystems, &project.knowledge_dir, &opts)?
+        } else {
+            empty_plan(existing)
+        };
+        Ok(ProjectPlan {
+            analysis,
+            subsystems,
+            plan,
+        })
+    };
+    let deep_base = deep || generator::recorded_deep(existing);
+    let first = build(deep_base)?;
+    let has_symbols = existing
+        .subsystems
+        .iter()
+        .any(|s| !s.key_symbols.is_empty());
+    if deep_base || first.plan.is_empty() || !has_symbols {
+        return Ok(first);
+    }
+    let second = build(true)?;
+    let changes = |p: &ProjectPlan| p.plan.changed_ids.len() + p.plan.new_ids.len();
+    Ok(if changes(&second) < changes(&first) {
+        second
+    } else {
+        first
+    })
+}
+
+fn empty_plan(index: &L0Index) -> UpdatePlan {
+    UpdatePlan {
+        index: index.clone(),
+        files: Vec::new(),
+        removals: Vec::new(),
+        report: generator::UpdateReport::default(),
+        changed_ids: Vec::new(),
+        new_ids: Vec::new(),
+        project_files: Vec::new(),
+    }
+}
+
 /// Full drift report shared by the CLI `check` and the MCP `context_check`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FullDriftReport {
@@ -135,8 +226,12 @@ pub struct FullDriftReport {
     pub up_to_date_count: usize,
     pub git_stale: bool,
     pub stale_subsystems: Vec<String>,
-    /// Cards without OKF frontmatter, an index from a newer generator.
+    /// Cards without OKF frontmatter, an index from a newer generator, project files
+    /// (`cli/commands.md`, `AGENTS.md`, ...) that `update` would rewrite.
     pub format_issues: Vec<String>,
+    /// Files in scope that Git does not track and the check therefore left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_untracked: Vec<String>,
 }
 
 impl FullDriftReport {
@@ -163,71 +258,76 @@ impl FullDriftReport {
     }
 }
 
-/// Compares the knowledge base with the source tree and with Git (M1). A missing index is an
-/// error (with a storage-mismatch hint), never reported as drift.
+/// Compares the knowledge base with the source tree: the drift is exactly what
+/// `update --prune` would write (see [`plan_project`]), sorted into the report's lists. A
+/// missing index is an error (with a storage-mismatch hint), never reported as drift.
 pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport> {
     let index = project.load_l0_index()?;
     if let Some(msg) = generator::newer_generator_message(&index) {
         anyhow::bail!(msg);
     }
-    let analysis = detector::analyze_project_with_cache(
-        &project.root,
-        &detector::AnalyzeOptions {
-            deep: false,
-            with_rtk: false,
-            split_threshold_tokens: project.config.split_threshold_tokens,
-            scope: project.config.scope.clone(),
-        },
-        Some(&project.storage_paths.cache_dir),
-    )?;
-    // Cards are read once (shared by `audit` and the staleness loop); one Git snapshot and one
-    // `git diff --name-only` per distinct recorded commit serve every card.
-    let mut cards = generator::CardCache::new();
-    let report = generator::audit_with_cache(&analysis, &project.knowledge_dir, &mut cards)?;
-    let git = SystemGitBackend::new();
-    let snapshot = git.repo_snapshot(&project.root).ok();
-    let stale_subsystems: Vec<String> = if let Some(snap) = &snapshot {
-        let mut diffs = DiffNameCache::new();
-        index
+    let agents_md = project.config.touch_agents_md.then_some(project.storage);
+    let ProjectPlan { analysis, plan, .. } = plan_project(project, &index, false, true, agents_md)?;
+    let missing_in_fs = plan.report.pruned_ids.clone();
+    let untracked_in_knowledge = plan.new_ids.clone();
+    // A card without frontmatter that `update` would rewrite is a format problem, not a stale
+    // card; a hand-edited one is never in the plan.
+    let mut frontmatter_issues: Vec<String> = Vec::new();
+    let mut stale_subsystems: Vec<String> = Vec::new();
+    for id in plan
+        .changed_ids
+        .iter()
+        .filter(|id| !missing_in_fs.contains(id))
+    {
+        let headless = index
             .subsystems
             .iter()
-            .filter(|s| {
-                project
-                    .check_subsystem_staleness_with_snap(
-                        s, snap, &git, &mut diffs, &mut cards, false,
-                    )
-                    .0
-            })
-            .map(|s| s.id.clone())
-            .collect()
-    } else {
-        index
-            .subsystems
-            .iter()
-            .filter(|s| project.check_subsystem_staleness(s).0)
-            .map(|s| s.id.clone())
-            .collect()
-    };
-    // A subsystem already counted as missing was never in `up_to_date_count`.
-    let up_to_date_count = report.up_to_date_count.saturating_sub(
-        stale_subsystems
-            .iter()
-            .filter(|id| !report.missing_in_fs.contains(id))
-            .count(),
-    );
-    let has_drift = !report.missing_in_fs.is_empty()
-        || !report.untracked_in_knowledge.is_empty()
-        || !stale_subsystems.is_empty()
-        || !report.format_issues.is_empty();
+            .find(|s| &s.id == id)
+            .and_then(|s| project.card_file(s))
+            .and_then(|card| fs::read_to_string(card).ok())
+            .is_some_and(|text| OkfCard::parse(&text).is_err());
+        if headless {
+            frontmatter_issues.push(format!("{id}: missing OKF frontmatter"));
+        } else {
+            stale_subsystems.push(id.clone());
+        }
+    }
+    let up_to_date_count = index
+        .subsystems
+        .len()
+        .saturating_sub(missing_in_fs.len() + stale_subsystems.len() + frontmatter_issues.len());
+    // The index files are listed only when nothing else explains them.
+    let explained = !missing_in_fs.is_empty()
+        || !untracked_in_knowledge.is_empty()
+        || !stale_subsystems.is_empty();
+    let explained = explained || !frontmatter_issues.is_empty();
+    let format_issues: Vec<String> = frontmatter_issues
+        .into_iter()
+        .chain(
+            plan.project_files
+                .iter()
+                .filter(|f| !(explained && f.starts_with("L0_index")))
+                .map(|f| format!("{f}: out of date; run `context-init update` and commit it")),
+        )
+        .collect();
     Ok(FullDriftReport {
-        has_drift,
-        missing_in_fs: report.missing_in_fs,
-        untracked_in_knowledge: report.untracked_in_knowledge,
+        has_drift: !plan.is_empty(),
+        missing_in_fs,
+        untracked_in_knowledge,
         up_to_date_count,
         git_stale: !stale_subsystems.is_empty(),
         stale_subsystems,
-        format_issues: report.format_issues,
+        format_issues,
+        skipped_untracked: analysis.skipped_untracked,
     })
+}
+
+/// Ids of the subsystems whose entry or generator-owned card `update` would change: what
+/// `stale` means in `check` and in the MCP replies. Computed from a full detection.
+pub fn stale_subsystem_ids(project: &ResolvedProject) -> Result<BTreeSet<String>> {
+    let index = project.load_l0_index()?;
+    let ProjectPlan { plan, .. } = plan_project(project, &index, false, false, None)?;
+    Ok(plan.changed_ids.into_iter().collect())
 }
 
 /// Rejects a `--model` / MCP `model` override naming an alias that is neither `none` nor in
@@ -245,125 +345,13 @@ pub fn validate_model_override(config: &Config, model_override: Option<&str>) ->
     Ok(())
 }
 
-/// How [`refresh_stale_card`] refreshed a card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefreshKind {
-    /// Only the subsystem's own files were re-analyzed; one card and the index entry changed.
-    Local,
-    /// The whole project was re-detected and merged (`generator::update`).
-    Full,
-}
-
-/// Refreshes one Git-stale L1 card without LLM enrichment, then re-stamps the card's
-/// provenance SHAs so that hand-edited cards stop being reported stale too.
-///
-/// A plain top-level subsystem is re-analyzed in place (its files, symbols, tokens and SHAs
-/// only). Everything else falls back to a full re-detection: split-off subsystems
-/// (`parent`), split parents and modules now crossing the split threshold, `.mdo`
-/// metadata projects, flat projects, ambiguous ids and directories where a new build
-/// manifest appeared.
-pub fn refresh_stale_card(project: &ResolvedProject, sub: &SubsystemInfo) -> Result<RefreshKind> {
-    let kind = if refresh_in_place(project, sub)? {
-        RefreshKind::Local
-    } else {
-        let analysis = detect(project, false)?;
-        let subsystems = build_deterministic(&analysis);
-        generator::update(&analysis, &subsystems, &project.knowledge_dir, None)?;
-        RefreshKind::Full
-    };
-    if let Some(card) = project.card_file(sub) {
-        generator::restamp_card_source(&card, &project.root, None)?;
-    }
-    Ok(kind)
-}
-
-/// Directory of a top-level module recorded in the index: the deepest ancestor of its
-/// files' common directory whose sanitized path is the subsystem id.
-fn module_dir(root: &Path, sub: &SubsystemInfo) -> Option<String> {
-    let paths: Vec<&str> = sub.files.iter().map(|f| f.path.as_str()).collect();
-    let first = paths.first()?;
-    let mut common: Vec<&str> = first.split('/').collect();
-    common.pop();
-    for p in &paths[1..] {
-        let parts: Vec<&str> = p.split('/').collect();
-        let keep = common
-            .iter()
-            .zip(parts.iter().take(parts.len().saturating_sub(1)))
-            .take_while(|(a, b)| a == b)
-            .count();
-        common.truncate(keep);
-    }
-    (1..=common.len())
-        .rev()
-        .map(|n| common[..n].join("/"))
-        .find(|dir| sanitize_id(dir) == sub.id && root.join(dir).is_dir())
-}
-
-/// Point refresh of `sub` (see [`refresh_stale_card`]); `Ok(false)` asks for the full one.
-fn refresh_in_place(project: &ResolvedProject, sub: &SubsystemInfo) -> Result<bool> {
-    if sub.parent.is_some() || sub.files.is_empty() {
-        return Ok(false);
-    }
-    if sub.files.iter().any(|f| {
-        Path::new(&f.path)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("mdo"))
-    }) {
-        return Ok(false);
-    }
+/// Refreshes the stale cards without LLM enrichment: the deterministic update, applied. It
+/// writes only what differs, so a card whose content is current is never touched, and a
+/// second call writes nothing.
+pub fn refresh_stale_card(project: &ResolvedProject) -> Result<()> {
     let index = project.load_l0_index()?;
-    if index
-        .subsystems
-        .iter()
-        .any(|s| s.parent.as_deref() == Some(sub.id.as_str()))
-    {
-        return Ok(false);
-    }
-    let Some(dir) = module_dir(&project.root, sub) else {
-        return Ok(false);
-    };
-    let prefix = format!("{dir}/");
-    let mut child_dirs = Vec::new();
-    for other in index
-        .subsystems
-        .iter()
-        .filter(|s| s.id != sub.id && s.parent.is_none())
-    {
-        let nested =
-            !other.files.is_empty() && other.files.iter().all(|f| f.path.starts_with(&prefix));
-        if !nested {
-            continue;
-        }
-        match module_dir(&project.root, other) {
-            Some(child) if child.starts_with(&prefix) => child_dirs.push(child),
-            _ => return Ok(false),
-        }
-    }
-    let known: Vec<String> = sub.files.iter().map(|f| f.path.clone()).collect();
-    let opts = detector::AnalyzeOptions {
-        deep: false,
-        with_rtk: project.config.integrations.resolve_rtk_active(),
-        split_threshold_tokens: project.config.split_threshold_tokens,
-        scope: project.config.scope.clone(),
-    };
-    let Some(analysis) = detector::analyze_module_in_place(
-        &project.root,
-        &opts,
-        &dir,
-        &child_dirs,
-        &known,
-        Some(&project.storage_paths.cache_dir),
-    )?
-    else {
-        return Ok(false);
-    };
-    let Some(fresh) = build_deterministic(&analysis)
-        .into_iter()
-        .find(|s| s.id == sub.id)
-    else {
-        return Ok(false);
-    };
-    generator::update_subsystem(&analysis, &fresh, &project.knowledge_dir)
+    let ProjectPlan { plan, .. } = plan_project(project, &index, false, false, None)?;
+    generator::apply_plan(&plan)
 }
 
 /// Hint for a project whose active knowledge dir has no index while the other storage mode
@@ -416,9 +404,7 @@ pub fn subsystems_needing_enrichment(existing: &L0Index, fresh: &[SubsystemInfo]
         .collect()
 }
 
-/// Detects the project and asks the role's model about its subsystems; with `existing` (the
-/// `update` case) only about [`subsystems_needing_enrichment`]. The last element is true when
-/// `update` had nothing to enrich, so no model was consulted and no package was created.
+/// Detects the project and asks the role's model about its subsystems (`init`).
 fn analyze(
     project: &ResolvedProject,
     router: &RoleRouter,
@@ -427,19 +413,44 @@ fn analyze(
     existing: Option<&L0Index>,
 ) -> Result<(ProjectAnalysis, Vec<SubsystemInfo>, EnrichOutcome, bool)> {
     validate_model_override(&project.config, opts.model_override)?;
-    let analysis = detect(project, opts.deep)?;
+    let recorded = existing.cloned().unwrap_or_default();
+    let analysis = detect_for(project, opts.deep, &recorded)?;
     let subsystems = build_deterministic(&analysis);
+    let (enrich, nothing_to_enrich) = enrich_targets(
+        project,
+        router,
+        role,
+        opts,
+        &analysis,
+        &subsystems,
+        existing,
+    );
+    Ok((analysis, subsystems, enrich, nothing_to_enrich))
+}
+
+/// Asks the role's model about the subsystems; with `existing` (the `update` case) only
+/// about [`subsystems_needing_enrichment`]. The flag is true when `update` had nothing to
+/// enrich, so no model was consulted and no package was created.
+fn enrich_targets(
+    project: &ResolvedProject,
+    router: &RoleRouter,
+    role: RoleName,
+    opts: &PipelineOptions,
+    analysis: &ProjectAnalysis,
+    subsystems: &[SubsystemInfo],
+    existing: Option<&L0Index>,
+) -> (EnrichOutcome, bool) {
     let prompts = PromptTemplateRegistry::new(project.config.language.clone());
     let targets: Vec<SubsystemInfo> = match existing {
         Some(existing) => {
-            let ids = subsystems_needing_enrichment(existing, &subsystems);
+            let ids = subsystems_needing_enrichment(existing, subsystems);
             subsystems
                 .iter()
                 .filter(|s| ids.contains(&s.id))
                 .cloned()
                 .collect()
         }
-        None => subsystems.clone(),
+        None => subsystems.to_vec(),
     };
     let nothing_to_enrich = existing.is_some() && targets.is_empty();
     let mut enrich = if opts.dry_run || nothing_to_enrich {
@@ -449,7 +460,7 @@ fn analyze(
             router,
             &prompts,
             role,
-            &analysis,
+            analysis,
             &targets,
             opts.model_override,
         )
@@ -461,21 +472,46 @@ fn analyze(
         pkg.agents_md = opts.with_agents_md;
         pkg.project_root = Some(project.root.clone());
     }
-    Ok((analysis, subsystems, enrich, nothing_to_enrich))
+    (enrich, nothing_to_enrich)
 }
 
-/// Deterministic project analysis with the project's scope, split threshold and RTK setting.
-pub fn detect(project: &ResolvedProject, deep: bool) -> Result<ProjectAnalysis> {
-    detector::analyze_project_with_cache(
+/// Deterministic project analysis as the knowledge base sees it: Git-scoped (files Git does
+/// not track do not exist), with the project name and the `rtk` form of the commands settled
+/// against what the index already records, so that every checkout of the same commit renders
+/// the same files. The index is the project's own record (`L0Index::default()` before the first
+/// `init`).
+pub fn detect_for(
+    project: &ResolvedProject,
+    deep: bool,
+    recorded: &L0Index,
+) -> Result<ProjectAnalysis> {
+    let rtk = &project.config.integrations;
+    let with_rtk = match rtk.rtk {
+        // Automatic: the index decides, the machine only for the very first run.
+        RtkMode::Auto => {
+            generator::recorded_rtk(recorded).unwrap_or_else(|| rtk.resolve_rtk_active())
+        }
+        _ => rtk.resolve_rtk_active(),
+    };
+    let mut analysis = detector::analyze_project_with_cache(
         &project.root,
         &detector::AnalyzeOptions {
             deep,
-            with_rtk: project.config.integrations.resolve_rtk_active(),
+            with_rtk,
             split_threshold_tokens: project.config.split_threshold_tokens,
             scope: project.config.scope.clone(),
+            tracked_only: true,
         },
         Some(&project.storage_paths.cache_dir),
-    )
+    )?;
+    generator::settle_name(&mut analysis, &recorded.project);
+    Ok(analysis)
+}
+
+/// [`detect_for`] against the project's own index (empty when there is none).
+pub fn detect(project: &ResolvedProject, deep: bool) -> Result<ProjectAnalysis> {
+    let recorded = project.load_l0_index().unwrap_or_default();
+    detect_for(project, deep, &recorded)
 }
 
 /// Applies LLM summaries to the freshly written knowledge base with `llm` provenance. Only
@@ -552,6 +588,7 @@ mod tests {
             git_stale: true,
             stale_subsystems: vec!["a".into(), "b".into()],
             format_issues: vec![],
+            skipped_untracked: vec![],
         }
     }
 

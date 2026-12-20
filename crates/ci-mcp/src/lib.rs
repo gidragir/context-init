@@ -811,6 +811,7 @@ mod tests {
                 with_rtk: false,
                 split_threshold_tokens: ci_core::config::Config::default().split_threshold_tokens,
                 scope: Default::default(),
+                tracked_only: false,
             },
         )
         .unwrap();
@@ -1947,7 +1948,12 @@ mod tests {
             .expect("get_subsystems");
 
         assert!(!out.contains("truncated: true"), "{out}");
-        assert!(out.len() < 9_000, "bytes={}", out.len());
+        assert!(
+            out.len() < 9_000,
+            "bytes={} {}",
+            out.len(),
+            &out[out.len().saturating_sub(600)..]
+        );
         let json_part = out.split("\n\n[").next().unwrap();
         let parsed: Vec<serde_json::Value> = serde_json::from_str(json_part).unwrap();
         assert_eq!(parsed.len(), 65);
@@ -2741,181 +2747,13 @@ mod tests {
         );
     }
 
-    /// Delegates to the system Git backend, counting the diff calls.
-    struct CountingGit {
-        inner: ci_core::git::SystemGitBackend,
-        name_only: AtomicU64,
-        stat: AtomicU64,
-    }
-
-    impl ci_core::git::GitBackend for CountingGit {
-        fn head_commit(&self, root: &Path) -> anyhow::Result<String> {
-            self.inner.head_commit(root)
-        }
-        fn remote_url(&self, root: &Path) -> anyhow::Result<Option<String>> {
-            self.inner.remote_url(root)
-        }
-        fn blob_sha(&self, root: &Path, rel: &Path) -> anyhow::Result<Option<String>> {
-            self.inner.blob_sha(root, rel)
-        }
-        fn status_porcelain_z(
-            &self,
-            root: &Path,
-        ) -> anyhow::Result<Vec<ci_core::git::GitStatusEntry>> {
-            self.inner.status_porcelain_z(root)
-        }
-        fn diff_name_only(&self, root: &Path, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
-            self.name_only.fetch_add(1, Ordering::Relaxed);
-            self.inner.diff_name_only(root, from, to)
-        }
-        fn diff_stat(
-            &self,
-            root: &Path,
-            from: &str,
-            to: &str,
-            paths: &[String],
-        ) -> anyhow::Result<String> {
-            self.stat.fetch_add(1, Ordering::Relaxed);
-            self.inner.diff_stat(root, from, to, paths)
-        }
-    }
-
+    /// `auto_refresh` applies the deterministic update: it touches only what differs, a
+    /// second call writes nothing, and a project whose layout changes (a third file in `src`)
+    /// is refreshed as well.
     #[tokio::test]
-    async fn stale_cards_with_one_recorded_commit_share_one_diff_lookup() {
-        use ci_core::git::{DiffNameCache, GitBackend};
-
-        let tmp = TempDirGuard::new("stale_shared_diff");
-        isolate_config_dirs(&tmp);
-        write_fixture(tmp.path());
-        git(tmp.path(), &["init", "-q"]);
-        git(tmp.path(), &["add", "-A"]);
-        git(tmp.path(), &["commit", "-q", "-m", "base"]);
-        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
-        server
-            .init(Parameters(init_params(tmp.path())))
-            .await
-            .expect("init");
-        git(tmp.path(), &["add", "-A"]);
-        git(tmp.path(), &["commit", "-q", "-m", "kb"]);
-        for m in ["api", "engine", "store"] {
-            fs::write(
-                tmp.path().join("src").join(m).join("mod.rs"),
-                format!("pub fn changed_{m}() -> u32 {{ 9 }}\n"),
-            )
-            .unwrap();
-        }
-        git(tmp.path(), &["commit", "-q", "-am", "change all"]);
-
-        let project = ResolvedProject::load(tmp.path().to_path_buf()).unwrap();
-        let index = project.load_l0_index().unwrap();
-        let subs: Vec<_> = index
-            .subsystems
-            .iter()
-            .filter(|s| s.id.starts_with("src_") && s.id != "src_core")
-            .collect();
-        assert_eq!(subs.len(), 3, "{:?}", index.subsystems);
-        let backend = CountingGit {
-            inner: ci_core::git::SystemGitBackend::new(),
-            name_only: AtomicU64::new(0),
-            stat: AtomicU64::new(0),
-        };
-        let snap = backend.inner.repo_snapshot(&project.root).unwrap();
-        let (mut diffs, mut cards) = (
-            DiffNameCache::new(),
-            ci_core::analysis::generator::CardCache::new(),
-        );
-        for sub in &subs {
-            let (stale, _) = project.check_subsystem_staleness_with_snap(
-                sub, &snap, &backend, &mut diffs, &mut cards, false,
-            );
-            assert!(stale, "{} should be stale", sub.id);
-        }
-        assert_eq!(backend.name_only.load(Ordering::Relaxed), 1);
-        assert_eq!(backend.stat.load(Ordering::Relaxed), 0);
-        assert_eq!(cards.len(), 3);
-
-        // The single-card path still reports `git diff --stat`.
-        let (stale, stat) = project.check_subsystem_staleness_with_snap(
-            subs[0],
-            &snap,
-            &backend,
-            &mut DiffNameCache::new(),
-            &mut ci_core::analysis::generator::CardCache::new(),
-            true,
-        );
-        assert!(stale);
-        assert_eq!(backend.stat.load(Ordering::Relaxed), 1);
-        assert!(stat.unwrap().contains("mod.rs"));
-    }
-
-    #[tokio::test]
-    async fn refresh_stale_card_falls_back_for_layout_modules_src_and_monorepo_parent() {
+    async fn refresh_stale_card_applies_the_plan_once() {
         use crate::handlers::ResolvedProject;
-        use crate::pipeline::{refresh_stale_card, RefreshKind};
-
-        let tmp = TempDirGuard::new("refresh_layout");
-        isolate_config_dirs(&tmp);
-        let write = |rel: &str, text: &str| {
-            let p = tmp.path().join(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, text).unwrap();
-        };
-        write(
-            "Cargo.toml",
-            "[package]\nname = \"layout\"\nversion = \"0.1.0\"\n",
-        );
-        write("src/main.rs", "fn main() {}\n");
-        write("src/lib.rs", "pub fn lib_fn() -> u32 { 1 }\n");
-        write("crates/a.rs", "pub fn a() -> u32 { 1 }\n");
-        write("crates/b.rs", "pub fn b() -> u32 { 2 }\n");
-        git(tmp.path(), &["init", "-q"]);
-        git(tmp.path(), &["add", "-A"]);
-        git(tmp.path(), &["commit", "-q", "-m", "base"]);
-        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
-        server
-            .init(Parameters(init_params(tmp.path())))
-            .await
-            .expect("init");
-        git(tmp.path(), &["add", "-A"]);
-        git(tmp.path(), &["commit", "-q", "-m", "kb"]);
-
-        let project = ResolvedProject::load(tmp.path().to_path_buf()).unwrap();
-        let index = project.load_l0_index().unwrap();
-        let find = |id: &str| {
-            index
-                .subsystems
-                .iter()
-                .find(|s| s.id == id)
-                .cloned()
-                .unwrap_or_else(|| panic!("{id} missing: {:?}", index.subsystems))
-        };
-        let src = find("src");
-        let crates = find("crates");
-
-        // A third file in `src` turns it into flat modules (src_core, src_util, ...).
-        write("src/util.rs", "pub fn util() -> u32 { 3 }\n");
-        git(tmp.path(), &["add", "-A"]);
-        git(tmp.path(), &["commit", "-q", "-m", "util"]);
-        assert_eq!(
-            refresh_stale_card(&project, &src).unwrap(),
-            RefreshKind::Full
-        );
-
-        // A code subdirectory without manifest under a monorepo parent becomes its own module.
-        write("crates/foo/mod.rs", "pub fn foo() -> u32 { 4 }\n");
-        git(tmp.path(), &["add", "-A"]);
-        git(tmp.path(), &["commit", "-q", "-m", "foo"]);
-        assert_eq!(
-            refresh_stale_card(&project, &crates).unwrap(),
-            RefreshKind::Full
-        );
-    }
-
-    #[tokio::test]
-    async fn refresh_stale_card_handles_single_crate_and_falls_back_for_split_or_mdo() {
-        use crate::handlers::ResolvedProject;
-        use crate::pipeline::{refresh_stale_card, RefreshKind};
-        use ci_core::openviking::OkfCard;
+        use crate::pipeline::{refresh_stale_card, stale_subsystem_ids};
 
         let tmp = TempDirGuard::new("refresh_local");
         isolate_config_dirs(&tmp);
@@ -2932,101 +2770,64 @@ mod tests {
         git(tmp.path(), &["commit", "-q", "-m", "kb"]);
 
         let project = ResolvedProject::load(tmp.path().to_path_buf()).unwrap();
+        assert!(stale_subsystem_ids(&project).unwrap().is_empty());
         let index = project.load_l0_index().unwrap();
-        let sub = index
-            .subsystems
-            .iter()
-            .find(|s| s.id == "src_api")
-            .cloned()
-            .expect("src_api subsystem");
-        assert!(sub.parent.is_none());
-        let card_path = project.card_file(&sub).unwrap();
-        let blob = |p: &Path| {
-            OkfCard::parse(&fs::read_to_string(p).unwrap())
-                .unwrap()
-                .frontmatter
-                .source
-                .blob_sha
-        };
-        let blob_before = blob(&card_path);
+        let sub = index.subsystems.iter().find(|s| s.id == "src_api").unwrap();
         let engine = index
             .subsystems
             .iter()
             .find(|s| s.id == "src_engine")
             .unwrap();
-        let engine_card = project.card_file(engine).unwrap();
+        let (card_path, engine_card) = (
+            project.card_file(sub).unwrap(),
+            project.card_file(engine).unwrap(),
+        );
         let engine_before = fs::read(&engine_card).unwrap();
 
+        // A body edit is not drift: nothing is stale, a refresh writes nothing.
+        fs::write(
+            tmp.path().join("src/api/mod.rs"),
+            "pub struct apiThing;\npub fn run_api() -> u32 { 1000 }\n",
+        )
+        .unwrap();
+        let before = fs::read(&card_path).unwrap();
+        assert!(stale_subsystem_ids(&project).unwrap().is_empty());
+        refresh_stale_card(&project).unwrap();
+        assert_eq!(fs::read(&card_path).unwrap(), before);
+
+        // A new public symbol is.
         fs::write(
             tmp.path().join("src/api/mod.rs"),
             "pub struct apiThing;\npub fn run_api() -> u32 { 1 }\npub fn run_api_v2() -> u32 { 2 }\n",
         )
         .unwrap();
         git(tmp.path(), &["commit", "-q", "-am", "change api"]);
-        assert!(project.check_subsystem_staleness(&sub).0);
-
-        // Plain top-level module: refreshed in place.
-        assert_eq!(
-            refresh_stale_card(&project, &sub).unwrap(),
-            RefreshKind::Local
-        );
-        assert!(!project.check_subsystem_staleness(&sub).0);
-        assert_ne!(blob(&card_path), blob_before);
-        let card = fs::read_to_string(&card_path).unwrap();
-        assert!(card.contains("run_api_v2"), "{card}");
+        let stale = stale_subsystem_ids(&project).unwrap();
+        assert_eq!(stale.iter().cloned().collect::<Vec<_>>(), vec!["src_api"]);
+        refresh_stale_card(&project).unwrap();
+        assert!(stale_subsystem_ids(&project).unwrap().is_empty());
+        assert!(fs::read_to_string(&card_path)
+            .unwrap()
+            .contains("run_api_v2"));
         assert_eq!(fs::read(&engine_card).unwrap(), engine_before);
-        let refreshed = project.load_l0_index().unwrap();
-        let entry = refreshed
-            .subsystems
-            .iter()
-            .find(|s| s.id == "src_api")
-            .unwrap();
-        assert!(entry.key_symbols.iter().any(|s| s.contains("run_api_v2")));
-
-        // A full re-detection agrees with the point refresh byte for byte.
-        let kd = project.knowledge_dir.clone();
-        let index_after_local = fs::read(kd.join("L0_index.json")).unwrap();
-        let card_after_local = fs::read(&card_path).unwrap();
-        let analysis = crate::pipeline::detect(&project, false).unwrap();
-        let subsystems = ci_core::analysis::subsystems::build_deterministic(&analysis);
-        ci_core::analysis::generator::update(&analysis, &subsystems, &kd, None).unwrap();
+        let after = std::fs::read(project.knowledge_dir.join("L0_index.json")).unwrap();
+        refresh_stale_card(&project).unwrap();
         assert_eq!(
-            fs::read(kd.join("L0_index.json")).unwrap(),
-            index_after_local
-        );
-        assert_eq!(fs::read(&card_path).unwrap(), card_after_local);
-
-        // Split-off subsystem: full update.
-        let mut child = sub.clone();
-        child.parent = Some("src_engine".to_string());
-        assert_eq!(
-            refresh_stale_card(&project, &child).unwrap(),
-            RefreshKind::Full
+            std::fs::read(project.knowledge_dir.join("L0_index.json")).unwrap(),
+            after
         );
 
-        // `.mdo` metadata anywhere in the project: full update.
-        let mdo = tmp.path().join("src/Catalogs/Items/Items.mdo");
-        fs::create_dir_all(mdo.parent().unwrap()).unwrap();
-        fs::write(
-            &mdo,
-            "<mdclass:Catalog xmlns:mdclass=\"urn:example:mdclass\"><name>Items</name></mdclass:Catalog>",
-        )
-        .unwrap();
-        assert_eq!(
-            refresh_stale_card(&project, &sub).unwrap(),
-            RefreshKind::Full
-        );
-        fs::remove_dir_all(tmp.path().join("src/Catalogs")).unwrap();
-
-        // The module now crosses the split threshold: full update.
-        fs::write(
-            tmp.path().join(".context-init.toml"),
-            "split_threshold_tokens = 1\n",
-        )
-        .unwrap();
-        let tiny = ResolvedProject::load(tmp.path().to_path_buf()).unwrap();
-        assert_eq!(tiny.config.split_threshold_tokens, 1);
-        assert_eq!(refresh_stale_card(&tiny, &sub).unwrap(), RefreshKind::Full);
+        // A new module is drift `check` names; the refresh adds it.
+        fs::create_dir_all(tmp.path().join("tools")).unwrap();
+        fs::write(tmp.path().join("tools/run.py"), "def run():\n    pass\n").unwrap();
+        git(tmp.path(), &["add", "-A"]);
+        git(tmp.path(), &["commit", "-q", "-m", "new module"]);
+        let drift = crate::pipeline::run_check(&project).unwrap();
+        assert_eq!(drift.untracked_in_knowledge, vec!["tools"], "{drift:?}");
+        refresh_stale_card(&project).unwrap();
+        let after = crate::pipeline::run_check(&project).unwrap();
+        assert!(after.untracked_in_knowledge.is_empty(), "{after:?}");
+        assert!(after.stale_subsystems.is_empty(), "{after:?}");
     }
 
     #[tokio::test]
@@ -3126,7 +2927,7 @@ mod tests {
         // Make one subsystem stale in Git; the rest remain up-to-date.
         fs::write(
             tmp.path().join("src/api/mod.rs"),
-            "pub struct apiThing;\npub fn run_api() -> u32 {\n    2\n}\n",
+            "pub struct apiThing;\npub fn run_api() -> u32 {\n    2\n}\npub fn run_api_extra() {}\n",
         )
         .unwrap();
         git(tmp.path(), &["commit", "-q", "-am", "change api"]);

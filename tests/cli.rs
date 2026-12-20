@@ -907,11 +907,10 @@ fn cli_update_twice_leaves_git_clean() {
     assert!(sb.run(&["init", ".", "--compact"]).status.success());
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "kb"]);
-    // The first update after the first commit stamps cards with real Git SHAs (they were
-    // created before any commit existed); from then on updates are no-ops.
+    // Provenance is not content: the first commit changes nothing the cards say, so an
+    // update after it writes nothing, and a second one too.
     assert!(sb.run(&["update", ".", "--compact"]).status.success());
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "kb stamped"]);
+    assert_eq!(git(&["status", "--porcelain"]), "");
     let out = sb.run(&["update", ".", "--compact"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     assert_eq!(git(&["status", "--porcelain"]), "");
@@ -1598,48 +1597,45 @@ fn cli_task_records_efficiency() {
     assert!(effs[0].response_tokens > 0);
 }
 
+/// A linked worktree follows its own checkout, like a clone: a subsystem whose sources are
+/// not in the worktree's commit is pruned there, whatever the main checkout holds.
 #[test]
-fn cli_update_prune_preserves_sources_present_only_in_main_checkout() {
-    check_prune_main_only_sources(false);
-}
-
-#[test]
-fn cli_update_prune_preserves_main_only_sources_in_subproject() {
-    check_prune_main_only_sources(true);
-}
-
-fn check_prune_main_only_sources(nested: bool) {
+fn cli_update_prune_in_a_worktree_follows_its_own_checkout() {
     let sb = Sandbox::new("prune_worktree");
-    let repo = sb.project();
-    let relative = if nested { "nested" } else { "." };
-    let main = repo.join(relative);
-    sb.write_fixture_in(&main);
+    let main = sb.project();
+    sb.write_fixture();
     fs::write(main.join(".context-init.toml"), "touch_agents_md = true\n").unwrap();
-    sb.git_in(&repo, &["init", "-q"]);
-    sb.git_in(&repo, &["add", "."]);
-    sb.git_in(&repo, &["commit", "-q", "-m", "source"]);
+    sb.git_in(&main, &["init", "-q"]);
+    sb.git_in(&main, &["add", "."]);
+    sb.git_in(&main, &["commit", "-q", "-m", "source"]);
+    sb.git_in(&main, &["branch", "before-local"]);
 
-    // This source is deliberately untracked, but its generated card is committed.
     fs::create_dir_all(main.join("src/local")).unwrap();
     fs::write(main.join("src/local/mod.rs"), "pub fn local() {}\n").unwrap();
+    sb.git_in(&main, &["add", "."]);
     let init = sb.run_in(&main, &["init", "--compact"]);
     assert!(init.status.success(), "{}", stderr(&init));
-    let index = ci_core::storage::L0Index::load_from_file(
-        &main.join(".context-init/knowledge/L0_index.json"),
-    )
-    .unwrap();
-    let local = index
-        .subsystems
-        .iter()
-        .find(|s| s.files.iter().any(|f| f.path == "src/local/mod.rs"))
-        .expect("local subsystem");
-    let card_path = local.l1_path.clone();
-    let local_id = local.id.clone();
-    sb.git_in(&main, &["add", ".context-init", "AGENTS.md"]);
-    sb.git_in(&repo, &["commit", "-q", "-m", "knowledge"]);
+    sb.git_in(&main, &["add", "-A"]);
+    sb.git_in(&main, &["commit", "-q", "-m", "local + knowledge"]);
+    let index_of = |dir: &Path| {
+        ci_core::storage::L0Index::load_from_file(
+            &dir.join(".context-init/knowledge/L0_index.json"),
+        )
+        .unwrap()
+    };
+    let has_local = |dir: &Path| {
+        index_of(dir)
+            .subsystems
+            .iter()
+            .any(|s| s.files.iter().any(|f| f.path == "src/local/mod.rs"))
+    };
+    assert!(has_local(&main));
+
+    // The worktree is cut from the commit that has the sources but not the knowledge base of
+    // `main`; its own base is made by `init` there, then the sources are removed in it.
     let wt = sb.dir.join("linked");
     sb.git_in(
-        &repo,
+        &main,
         &[
             "worktree",
             "add",
@@ -1649,37 +1645,19 @@ fn check_prune_main_only_sources(nested: bool) {
             wt.to_str().unwrap(),
         ],
     );
-    let wt = wt.join(relative);
-    assert!(!wt.join("src/local/mod.rs").exists());
-    let card = wt.join(".context-init/knowledge").join(card_path);
-    let before = fs::read(&card).unwrap();
-
-    let update = sb.run_in(&wt, &["update", "--prune"]);
-    assert!(update.status.success(), "{}", stderr(&update));
-    assert!(
-        card.is_file(),
-        "main-only source must retain its card: {}",
-        stdout(&update)
-    );
-    assert_eq!(fs::read(&card).unwrap(), before);
-    let index_path = wt.join(".context-init/knowledge/L0_index.json");
-    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
-    assert!(index.subsystems.iter().any(|s| s.id == local_id));
-
-    let repeated = sb.run_in(&wt, &["update", "--prune", "--compact"]);
-    assert!(repeated.status.success(), "{}", stderr(&repeated));
-    assert_eq!(fs::read(&card).unwrap(), before);
-
-    // Once absent from both checkouts, the same card can be pruned and is reported.
-    fs::remove_dir_all(main.join("src/local")).unwrap();
+    sb.git_in(&wt, &["rm", "-q", "-r", "src/local"]);
+    assert!(has_local(&wt));
     let update = sb.run_in(&wt, &["update", "--prune", "--compact"]);
     assert!(update.status.success(), "{}", stderr(&update));
-    assert!(!card.exists());
-    let output = stdout(&update);
-    assert!(output.contains(&local_id), "{output}");
-    assert!(output.contains("no longer detected"), "{output}");
-    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
-    assert!(!index.subsystems.iter().any(|s| s.id == local_id));
+    assert!(!has_local(&wt), "{}", stdout(&update));
+    assert!(
+        stdout(&update).contains("no longer detected"),
+        "{}",
+        stdout(&update)
+    );
+    assert!(has_local(&main), "the main checkout is not touched");
+    let again = sb.run_in(&wt, &["check", "--exit-code", "--compact"]);
+    assert!(again.status.success(), "{}", stdout(&again));
 }
 
 #[test]
@@ -2165,6 +2143,8 @@ fn cli_edit_update_commit_update_is_idempotent_and_check_is_fresh() {
         "mod api;\nmod engine;\nmod new_mod;\nmod store;\nfn main() {}\n",
     )
     .unwrap();
+    // An agent's own new files are staged first: files Git does not know are not indexed.
+    sb.git_in(&proj, &["add", "src/new_mod", "src/main.rs"]);
     let upd3 = sb.run(&["update", ".", "--compact"]);
     assert!(
         upd3.status.success(),
@@ -2193,7 +2173,7 @@ fn cli_edit_update_commit_update_is_idempotent_and_check_is_fresh() {
     // 4. Subsequent source edit makes `check --exit-code` fail until `update` refreshes the card.
     fs::write(
         proj.join("src/api/mod.rs"),
-        "pub struct Thing;\npub fn run_api() -> u32 {\n    99\n}\n",
+        "pub struct Thing;\npub fn run_api() -> u32 {\n    99\n}\npub fn run_api_v2() {}\n",
     )
     .unwrap();
     let chk_stale = sb.run(&["check", ".", "--exit-code", "--compact"]);

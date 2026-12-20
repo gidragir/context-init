@@ -128,6 +128,105 @@ pub fn validate_scope(scope: &ScopeConfig) -> Result<()> {
     Ok(())
 }
 
+/// Paths Git tracks below a project root (index entries: staged files count, untracked and
+/// ignored ones do not).
+#[derive(Debug, Clone, Default)]
+pub struct TrackedFiles {
+    files: HashSet<String>,
+    dirs: HashSet<String>,
+    /// Submodule paths (gitlinks): everything below them counts as tracked.
+    gitlinks: Vec<String>,
+}
+
+impl TrackedFiles {
+    /// Tracked paths below `root`, relative to it. `Ok(None)` when no filter applies: `root`
+    /// is not inside a Git work tree, `HEAD` is unborn, or Git tracks nothing below `root`
+    /// (a project nested in a foreign repository). An error when Git is there but fails.
+    pub fn load(root: &Path) -> Result<Option<Self>> {
+        use std::process::Command;
+        let run = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "core.quotepath=off"])
+                .args(args)
+                .output()
+        };
+        let inside = match run(&["rev-parse", "--is-inside-work-tree"]) {
+            Ok(out) => out,
+            // No git binary: nothing to filter by.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).context("failed to run git"),
+        };
+        if !inside.status.success() || String::from_utf8_lossy(&inside.stdout).trim() != "true" {
+            // Not a work tree, or a bare/foreign directory: keep every file. A repository Git
+            // refuses to open (`safe.directory`) is reported instead of silently unfiltered.
+            let stderr = String::from_utf8_lossy(&inside.stderr);
+            if stderr.contains("dubious ownership") {
+                anyhow::bail!("git refuses to open {}: {}", root.display(), stderr.trim());
+            }
+            return Ok(None);
+        }
+        if !run(&["rev-parse", "--verify", "--quiet", "HEAD"])
+            .context("failed to run git")?
+            .status
+            .success()
+        {
+            return Ok(None);
+        }
+        let out = run(&["ls-files", "-z", "--stage"]).context("failed to run git ls-files")?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git ls-files failed in {}: {}",
+                root.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let mut tracked = Self::default();
+        for entry in out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let text = String::from_utf8_lossy(entry);
+            let Some((meta, path)) = text.split_once('\t') else {
+                continue;
+            };
+            let path = path.replace('\\', "/");
+            if meta.starts_with("160000") {
+                tracked.gitlinks.push(path.clone());
+            }
+            let mut ancestor = path.as_str();
+            while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                if !tracked.dirs.insert(parent.to_string()) {
+                    break;
+                }
+                ancestor = parent;
+            }
+            tracked.files.insert(path);
+        }
+        if tracked.files.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(tracked))
+    }
+
+    fn under_gitlink(&self, rel: &str) -> bool {
+        self.gitlinks.iter().any(|g| {
+            rel == g
+                || rel
+                    .strip_prefix(g.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
+    }
+
+    /// Whether the file `rel` is tracked.
+    pub fn has_file(&self, rel: &str) -> bool {
+        self.files.contains(rel) || self.under_gitlink(rel)
+    }
+
+    /// Whether the directory `rel` holds at least one tracked file.
+    pub fn has_dir(&self, rel: &str) -> bool {
+        self.dirs.contains(rel) || self.under_gitlink(rel)
+    }
+}
+
 /// Files and directories of a project that pass `.gitignore` and `[scope]`.
 #[derive(Debug, Clone)]
 pub struct ScopeFilter {
@@ -135,6 +234,10 @@ pub struct ScopeFilter {
     files: Vec<String>,
     file_set: HashSet<String>,
     dirs: HashSet<String>,
+    /// Set by the Git-scoped build: what Git tracks, for structure probes outside the walk.
+    tracked: Option<TrackedFiles>,
+    /// Files that passed the other filters but are not tracked (Git-scoped build only).
+    skipped_untracked: Vec<String>,
 }
 
 impl ScopeFilter {
@@ -161,6 +264,23 @@ impl ScopeFilter {
         root: &Path,
         scope: &ScopeConfig,
         include_hidden: bool,
+    ) -> Result<(Self, Option<Self>)> {
+        Self::walk(root, scope, include_hidden, None)
+    }
+
+    /// [`ScopeFilter::build`] restricted to what Git tracks (see [`TrackedFiles::load`]);
+    /// identical to `build` when no filter applies. For the pipelines that write or verify
+    /// the knowledge base: a file nobody committed or staged must not decide its content.
+    pub fn build_git_scoped(root: &Path, scope: &ScopeConfig) -> Result<Self> {
+        let tracked = TrackedFiles::load(root)?;
+        Ok(Self::walk(root, scope, false, tracked)?.0)
+    }
+
+    fn walk(
+        root: &Path,
+        scope: &ScopeConfig,
+        include_hidden: bool,
+        tracked: Option<TrackedFiles>,
     ) -> Result<(Self, Option<Self>)> {
         let include = glob_set(&scope.include)?;
         let exclude = glob_set(&scope.exclude)?;
@@ -286,7 +406,18 @@ impl ScopeFilter {
                 files.push(rel);
             }
         }
-        let standard = Self::from_parts(root, files, dirs);
+        let mut skipped_untracked = Vec::new();
+        if let Some(t) = &tracked {
+            let (kept, skipped): (Vec<String>, Vec<String>) =
+                files.into_iter().partition(|f| t.has_file(f));
+            files = kept;
+            skipped_untracked = skipped;
+            dirs.retain(|d| t.has_dir(d));
+        }
+        let mut standard = Self::from_parts(root, files, dirs);
+        standard.tracked = tracked;
+        skipped_untracked.sort();
+        standard.skipped_untracked = skipped_untracked;
         let diagnostic = include_hidden.then(|| Self::from_parts(root, diag_files, diag_dirs));
         Ok((standard, diagnostic))
     }
@@ -299,7 +430,68 @@ impl ScopeFilter {
             files,
             file_set,
             dirs,
+            tracked: None,
+            skipped_untracked: Vec::new(),
         }
+    }
+
+    /// Files that would be in scope but are not tracked by Git, sorted (empty unless built
+    /// with [`ScopeFilter::build_git_scoped`]).
+    pub fn skipped_untracked(&self) -> &[String] {
+        &self.skipped_untracked
+    }
+
+    /// Whether `path` exists and, in a Git-scoped build, is tracked (a directory: holds a
+    /// tracked file). Structure probes of the detector go through these four methods so an
+    /// untracked manifest or directory cannot change the result.
+    fn visible(&self, path: &Path, is_dir: bool) -> bool {
+        let Some(tracked) = &self.tracked else {
+            return true;
+        };
+        match self.rel(path) {
+            Some(rel) if rel.is_empty() => true,
+            Some(rel) if is_dir => tracked.has_dir(&rel),
+            Some(rel) => tracked.has_file(&rel),
+            None => false,
+        }
+    }
+
+    /// `path.exists()` seen through the Git scope.
+    pub fn exists(&self, path: &Path) -> bool {
+        self.is_dir(path) || self.is_file(path)
+    }
+
+    /// `path.is_dir()` seen through the Git scope.
+    pub fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir() && self.visible(path, true)
+    }
+
+    /// `path.is_file()` seen through the Git scope.
+    pub fn is_file(&self, path: &Path) -> bool {
+        path.is_file() && self.visible(path, false)
+    }
+
+    /// Children of `dir` visible through the Git scope, sorted by path; empty when `dir`
+    /// cannot be read.
+    pub fn read_dir(&self, dir: &Path) -> Vec<PathBuf> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| self.exists(p))
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// `fs::read_to_string` that reports an untracked file as missing.
+    pub fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+        if !self.is_file(path) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        std::fs::read_to_string(path)
     }
 
     /// Files in scope below the relative directory `rel_dir` (`""` = every file), as a
@@ -459,5 +651,121 @@ mod tests {
             .contains(&".config/app/settings.toml".to_string()));
         assert!(!filter2.files().contains(&".agents/secret.md".to_string()));
         assert!(!filter2.files().contains(&".git/config".to_string()));
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn git_scope_drops_untracked_files_and_keeps_staged_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "src/lib.rs", "pub fn a() {}\n");
+        write(root, "docs/guide.md", "# Guide\n");
+        git(root, &["init", "-q"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "base"]);
+        write(root, "src/staged.rs", "pub fn s() {}\n");
+        git(root, &["add", "src/staged.rs"]);
+        write(root, "src/draft.rs", "pub fn d() {}\n");
+        write(root, "notes/idea.md", "# idea\n");
+        write(root, "mise.toml", "[tasks.x]\nrun = \"echo\"\n");
+
+        let all = ScopeFilter::build(root, &ScopeConfig::default()).unwrap();
+        assert!(all.files().contains(&"src/draft.rs".to_string()));
+        assert!(all.skipped_untracked().is_empty());
+
+        let scoped = ScopeFilter::build_git_scoped(root, &ScopeConfig::default()).unwrap();
+        assert_eq!(
+            scoped.files(),
+            &["docs/guide.md", "src/lib.rs", "src/staged.rs"].map(String::from)
+        );
+        assert_eq!(
+            scoped.skipped_untracked(),
+            &["mise.toml", "notes/idea.md", "src/draft.rs"].map(String::from)
+        );
+        // Structure probes agree with the listing: an untracked directory or manifest is absent.
+        assert!(!scoped.is_dir(&root.join("notes")));
+        assert!(!scoped.exists(&root.join("mise.toml")));
+        assert!(scoped.is_dir(&root.join("src")));
+        assert!(scoped.read_to_string(&root.join("mise.toml")).is_err());
+        let names: Vec<_> = scoped
+            .read_dir(&root.join("src"))
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["lib.rs", "staged.rs"]);
+    }
+
+    #[test]
+    fn git_scope_does_not_filter_without_git_or_on_unborn_head() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "src/lib.rs", "pub fn a() {}\n");
+        let plain = ScopeFilter::build_git_scoped(root, &ScopeConfig::default()).unwrap();
+        assert_eq!(plain.files(), &["src/lib.rs".to_string()]);
+        git(root, &["init", "-q"]);
+        git(root, &["add", "-A"]);
+        write(root, "src/draft.rs", "pub fn d() {}\n");
+        let unborn = ScopeFilter::build_git_scoped(root, &ScopeConfig::default()).unwrap();
+        assert_eq!(unborn.files().len(), 2, "{:?}", unborn.files());
+        assert!(unborn.skipped_untracked().is_empty());
+    }
+
+    #[test]
+    fn git_scope_of_a_subdirectory_project_sees_only_its_own_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        write(repo, "tools/x.sh", "echo x\n");
+        write(repo, "apps/web/src/index.ts", "export const a = 1;\n");
+        git(repo, &["init", "-q"]);
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", "base"]);
+        write(repo, "apps/web/src/draft.ts", "export const d = 1;\n");
+        let scoped =
+            ScopeFilter::build_git_scoped(&repo.join("apps/web"), &ScopeConfig::default()).unwrap();
+        assert_eq!(scoped.files(), &["src/index.ts".to_string()]);
+        assert_eq!(scoped.skipped_untracked(), &["src/draft.ts".to_string()]);
+    }
+
+    #[test]
+    fn git_scope_ignores_a_repository_that_tracks_nothing_below_the_root() {
+        // A project nested in a foreign repository (`~/.git`): nothing there is tracked, so
+        // the filter would drop everything and `--prune` would erase the base.
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path();
+        write(outer, "other/file.txt", "x\n");
+        git(outer, &["init", "-q"]);
+        git(outer, &["add", "-A"]);
+        git(outer, &["commit", "-q", "-m", "base"]);
+        write(outer, "project/src/lib.rs", "pub fn a() {}\n");
+        let scoped =
+            ScopeFilter::build_git_scoped(&outer.join("project"), &ScopeConfig::default()).unwrap();
+        assert_eq!(scoped.files(), &["src/lib.rs".to_string()]);
     }
 }

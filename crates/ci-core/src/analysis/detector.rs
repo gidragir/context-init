@@ -2,7 +2,7 @@ use crate::analysis::cache::{AnalyzedFileCache, DiskMetricsCache};
 use crate::analysis::generator::sanitize_id;
 use crate::analysis::lang::mdo;
 use crate::analysis::scope::{is_ignored_filename, ScopeFilter};
-use crate::analysis::types::{DiscoveredModule, ProjectAnalysis};
+use crate::analysis::types::{DiscoveredModule, NameSource, ProjectAnalysis};
 use crate::config::{ScopeConfig, DEFAULT_SPLIT_THRESHOLD_TOKENS};
 use crate::storage::{ProjectCommands, ProjectType, SubsystemFile};
 use anyhow::{Context, Result};
@@ -115,6 +115,10 @@ pub struct AnalyzeOptions {
     pub split_threshold_tokens: usize,
     /// `[scope]` restrictions on top of `.gitignore`.
     pub scope: ScopeConfig,
+    /// Look only at files Git tracks (see [`ScopeFilter::build_git_scoped`]). Set by the
+    /// pipelines that build, update or check the knowledge base; live reads (`pack`,
+    /// `search`, `scan`) keep seeing the working tree.
+    pub tracked_only: bool,
 }
 
 impl Default for AnalyzeOptions {
@@ -124,6 +128,7 @@ impl Default for AnalyzeOptions {
             with_rtk: false,
             split_threshold_tokens: DEFAULT_SPLIT_THRESHOLD_TOKENS,
             scope: ScopeConfig::default(),
+            tracked_only: false,
         }
     }
 }
@@ -137,6 +142,7 @@ pub fn analyze_project(root: &Path, deep: bool, with_rtk: bool) -> Result<Projec
             with_rtk,
             split_threshold_tokens: DEFAULT_SPLIT_THRESHOLD_TOKENS,
             scope: ScopeConfig::default(),
+            tracked_only: false,
         },
     )
 }
@@ -159,10 +165,15 @@ pub fn analyze_project_with_cache(
         with_rtk,
         split_threshold_tokens,
         scope,
+        tracked_only,
     } = opts.clone();
     let canonical = fs::canonicalize(root)
         .with_context(|| format!("Не удалось получить канонический путь для {:?}", root))?;
-    let scope_filter = ScopeFilter::build(&canonical, &scope)?;
+    let scope_filter = if tracked_only {
+        ScopeFilter::build_git_scoped(&canonical, &scope)?
+    } else {
+        ScopeFilter::build(&canonical, &scope)?
+    };
     let file_cache = match metrics_cache_dir {
         Some(dir) => {
             AnalyzedFileCache::with_disk(&canonical, DiskMetricsCache::load(dir, &canonical))
@@ -175,11 +186,17 @@ pub fn analyze_project_with_cache(
         cache: &file_cache,
     };
 
-    let (project_type, detected_name, workspace_members) = detect_type_and_name(&canonical);
+    let (project_type, detected_name, workspace_members) =
+        detect_type_and_name(&canonical, &scope_filter);
+    let name_source = if detected_name.is_some() {
+        NameSource::Declared
+    } else {
+        NameSource::Fallback
+    };
     let name = detected_name.unwrap_or_else(|| fallback_project_name(&canonical));
-    let description = extract_description(&canonical, &name);
-    let commands = detect_commands(&canonical, &project_type, with_rtk);
-    let root_entrypoints = detect_root_entrypoints(&canonical);
+    let description = extract_description(&canonical, &scope_filter, &name);
+    let commands = detect_commands(&canonical, &scope_filter, &project_type, with_rtk);
+    let root_entrypoints = detect_root_entrypoints(&canonical, &scope_filter);
     let mut detected_modules = discover_subsystems(
         &ctx,
         &workspace_members,
@@ -207,6 +224,8 @@ pub fn analyze_project_with_cache(
         detected_token_map,
         file_cache: Some(Arc::new(file_cache)),
         name,
+        name_source,
+        skipped_untracked: scope_filter.skipped_untracked().to_vec(),
         root_dir: canonical,
         project_type,
         description,
@@ -253,7 +272,11 @@ pub fn analyze_module_in_place(
     {
         return Ok(None);
     }
-    let scope_filter = ScopeFilter::build(&canonical, &opts.scope)?;
+    let scope_filter = if opts.tracked_only {
+        ScopeFilter::build_git_scoped(&canonical, &opts.scope)?
+    } else {
+        ScopeFilter::build(&canonical, &opts.scope)?
+    };
     if !scope_filter.allows_dir(&dir)
         || scope_filter.files().iter().any(|f| {
             Path::new(f)
@@ -295,7 +318,13 @@ pub fn analyze_module_in_place(
         scope: &scope_filter,
         cache: &file_cache,
     };
-    let (project_type, detected_name, workspace_members) = detect_type_and_name(&canonical);
+    let (project_type, detected_name, workspace_members) =
+        detect_type_and_name(&canonical, &scope_filter);
+    let name_source = if detected_name.is_some() {
+        NameSource::Declared
+    } else {
+        NameSource::Fallback
+    };
     let name = detected_name.unwrap_or_else(|| fallback_project_name(&canonical));
     let child_paths: Vec<PathBuf> = child_dirs
         .iter()
@@ -315,11 +344,13 @@ pub fn analyze_module_in_place(
     Ok(Some(ProjectAnalysis {
         detected_token_map: file_cache.token_map(),
         file_cache: Some(Arc::new(file_cache)),
-        description: extract_description(&canonical, &name),
-        commands: detect_commands(&canonical, &project_type, opts.with_rtk),
-        root_entrypoints: detect_root_entrypoints(&canonical),
+        description: extract_description(&canonical, &scope_filter, &name),
+        commands: detect_commands(&canonical, &scope_filter, &project_type, opts.with_rtk),
+        root_entrypoints: detect_root_entrypoints(&canonical, &scope_filter),
         rules: generate_default_rules(&project_type, opts.with_rtk),
         name,
+        name_source,
+        skipped_untracked: scope_filter.skipped_untracked().to_vec(),
         root_dir: canonical,
         project_type,
         detected_modules: vec![module],
@@ -339,30 +370,33 @@ pub(crate) fn fallback_project_name(root: &Path) -> String {
         .unwrap_or_else(|| "my-project".to_string())
 }
 
-fn detect_type_and_name(root: &Path) -> (ProjectType, Option<String>, Vec<String>) {
+fn detect_type_and_name(
+    root: &Path,
+    scope: &ScopeFilter,
+) -> (ProjectType, Option<String>, Vec<String>) {
     // 1. Rust
-    if root.join("Cargo.toml").exists() {
+    if scope.exists(&root.join("Cargo.toml")) {
         let (name, ws_members) = parse_cargo_toml(&root.join("Cargo.toml"));
         return (ProjectType::Rust, name, ws_members);
     }
 
     // 2. Gradle (Kotlin/Java) - check before package.json so KMP / Android projects classify correctly
-    if let Some((ptype, name, ws_members)) = parse_gradle(root) {
+    if let Some((ptype, name, ws_members)) = parse_gradle(root, scope) {
         return (ptype, name, ws_members);
     }
 
     // 3. Maven (Java)
-    if let Some((ptype, name, ws_members)) = parse_maven(root) {
+    if let Some((ptype, name, ws_members)) = parse_maven(root, scope) {
         return (ptype, name, ws_members);
     }
 
     // 4. BSL platform (BSL/MDO)
-    if let Some((ptype, name, ws_members)) = parse_one_c(root) {
+    if let Some((ptype, name, ws_members)) = parse_one_c(root, scope) {
         return (ptype, name, ws_members);
     }
 
     // 5. TypeScript / JavaScript
-    if root.join("package.json").exists() || root.join("pnpm-workspace.yaml").exists() {
+    if scope.exists(&root.join("package.json")) || scope.exists(&root.join("pnpm-workspace.yaml")) {
         let (name, mut ws_members) = parse_package_json(&root.join("package.json"));
         let pnpm_ws = parse_pnpm_workspace_yaml(&root.join("pnpm-workspace.yaml"));
         for w in pnpm_ws {
@@ -374,25 +408,25 @@ fn detect_type_and_name(root: &Path) -> (ProjectType, Option<String>, Vec<String
     }
 
     // 6. Python
-    if root.join("pyproject.toml").exists()
-        || root.join("requirements.txt").exists()
-        || root.join("Pipfile").exists()
+    if scope.exists(&root.join("pyproject.toml"))
+        || scope.exists(&root.join("requirements.txt"))
+        || scope.exists(&root.join("Pipfile"))
     {
         let name = parse_pyproject_name(&root.join("pyproject.toml"));
         return (ProjectType::Python, name, Vec::new());
     }
 
     // 7. Go
-    if root.join("go.mod").exists() {
+    if scope.exists(&root.join("go.mod")) {
         let name = parse_go_mod_name(&root.join("go.mod"));
         return (ProjectType::Go, name, Vec::new());
     }
 
     // 8. DevOps / IaC
-    if root.join("docker-compose.yml").exists()
-        || root.join("compose.yaml").exists()
-        || root.join("Dockerfile").exists()
-        || root.join("ansible.cfg").exists()
+    if scope.exists(&root.join("docker-compose.yml"))
+        || scope.exists(&root.join("compose.yaml"))
+        || scope.exists(&root.join("Dockerfile"))
+        || scope.exists(&root.join("ansible.cfg"))
     {
         return (ProjectType::DevOps, None, Vec::new());
     }
@@ -400,20 +434,27 @@ fn detect_type_and_name(root: &Path) -> (ProjectType, Option<String>, Vec<String
     (ProjectType::Generic, None, Vec::new())
 }
 
-fn parse_gradle(root: &Path) -> Option<(ProjectType, Option<String>, Vec<String>)> {
+fn parse_gradle(
+    root: &Path,
+    scope: &ScopeFilter,
+) -> Option<(ProjectType, Option<String>, Vec<String>)> {
     let settings_kts = root.join("settings.gradle.kts");
     let settings = root.join("settings.gradle");
     let build_kts = root.join("build.gradle.kts");
     let build = root.join("build.gradle");
 
-    if !settings_kts.exists() && !settings.exists() && !build_kts.exists() && !build.exists() {
+    if !scope.exists(&settings_kts)
+        && !scope.exists(&settings)
+        && !scope.exists(&build_kts)
+        && !scope.exists(&build)
+    {
         return None;
     }
 
     let (name, members) = gradle::parse_gradle_workspace(root);
 
-    let is_kotlin = settings_kts.exists() || build_kts.exists() || {
-        let b = fs::read_to_string(&build).unwrap_or_default();
+    let is_kotlin = scope.exists(&settings_kts) || scope.exists(&build_kts) || {
+        let b = scope.read_to_string(&build).unwrap_or_default();
         b.contains("kotlin")
     };
 
@@ -426,12 +467,15 @@ fn parse_gradle(root: &Path) -> Option<(ProjectType, Option<String>, Vec<String>
     Some((ptype, name, members))
 }
 
-fn parse_maven(root: &Path) -> Option<(ProjectType, Option<String>, Vec<String>)> {
+fn parse_maven(
+    root: &Path,
+    scope: &ScopeFilter,
+) -> Option<(ProjectType, Option<String>, Vec<String>)> {
     let pom = root.join("pom.xml");
-    if !pom.exists() {
+    if !scope.exists(&pom) {
         return None;
     }
-    let name = fs::read_to_string(&pom).ok().and_then(|content| {
+    let name = scope.read_to_string(&pom).ok().and_then(|content| {
         let extract = |tag: &str| -> Option<String> {
             let open = format!("<{tag}>");
             let close = format!("</{tag}>");
@@ -444,12 +488,15 @@ fn parse_maven(root: &Path) -> Option<(ProjectType, Option<String>, Vec<String>)
     Some((ProjectType::Java, name, Vec::new()))
 }
 
-fn parse_one_c(root: &Path) -> Option<(ProjectType, Option<String>, Vec<String>)> {
-    if root.join("Configuration.xml").exists()
-        || root.join("src/cf").exists()
-        || root.join("src/Configuration").exists()
-        || root.join("ibcmd.inf").exists()
-        || root.join("packagedef").exists()
+fn parse_one_c(
+    root: &Path,
+    scope: &ScopeFilter,
+) -> Option<(ProjectType, Option<String>, Vec<String>)> {
+    if scope.exists(&root.join("Configuration.xml"))
+        || scope.exists(&root.join("src/cf"))
+        || scope.exists(&root.join("src/Configuration"))
+        || scope.exists(&root.join("ibcmd.inf"))
+        || scope.exists(&root.join("packagedef"))
     {
         Some((ProjectType::OneC, None, Vec::new()))
     } else {
@@ -673,10 +720,10 @@ fn parse_go_mod_name(path: &Path) -> Option<String> {
     None
 }
 
-fn extract_description(root: &Path, fallback_name: &str) -> String {
+fn extract_description(root: &Path, scope: &ScopeFilter, fallback_name: &str) -> String {
     for readme_name in &["README.md", "readme.md", "README.txt"] {
         let readme_path = root.join(readme_name);
-        if let Ok(content) = fs::read_to_string(readme_path) {
+        if let Ok(content) = scope.read_to_string(&readme_path) {
             let mut in_comment = false;
             for line in content.lines() {
                 let trimmed = line.trim();
@@ -721,7 +768,12 @@ pub fn prefix_with_rtk(cmd: &str) -> String {
 
 pub use crate::tokens::count_tokens;
 
-fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectCommands {
+fn detect_commands(
+    root: &Path,
+    scope: &ScopeFilter,
+    pt: &ProjectType,
+    with_rtk: bool,
+) -> ProjectCommands {
     let mut cmds = ProjectCommands::default();
 
     match pt {
@@ -730,23 +782,24 @@ fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectComm
             cmds.test = Some("cargo test".to_string());
             cmds.lint = Some("cargo clippy".to_string());
             cmds.fmt = Some("cargo fmt --check".to_string());
-            if root.join("src/main.rs").exists() {
+            if scope.exists(&root.join("src/main.rs")) {
                 cmds.run = Some("cargo run".to_string());
             }
         }
         ProjectType::TypeScript => {
-            let pm = if root.join("pnpm-lock.yaml").exists() {
+            let pm = if scope.exists(&root.join("pnpm-lock.yaml")) {
                 "pnpm"
-            } else if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
+            } else if scope.exists(&root.join("bun.lockb")) || scope.exists(&root.join("bun.lock"))
+            {
                 "bun"
-            } else if root.join("yarn.lock").exists() {
+            } else if scope.exists(&root.join("yarn.lock")) {
                 "yarn"
             } else {
                 "npm"
             };
 
             let pkg_path = root.join("package.json");
-            if let Ok(content) = fs::read_to_string(pkg_path) {
+            if let Ok(content) = scope.read_to_string(&pkg_path) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
                     if let Some(scripts) = val.get("scripts").and_then(|s| s.as_object()) {
                         for (k, v) in scripts {
@@ -784,11 +837,12 @@ fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectComm
             }
         }
         ProjectType::Python => {
-            let is_uv = root.join("uv.lock").exists()
-                || fs::read_to_string(root.join("pyproject.toml"))
+            let is_uv = scope.exists(&root.join("uv.lock"))
+                || scope
+                    .read_to_string(&root.join("pyproject.toml"))
                     .map(|c| c.contains("[tool.uv]"))
                     .unwrap_or(false);
-            let is_poetry = root.join("poetry.lock").exists();
+            let is_poetry = scope.exists(&root.join("poetry.lock"));
 
             if is_uv {
                 cmds.build = Some("uv build".to_string());
@@ -815,16 +869,18 @@ fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectComm
             cmds.run = Some("go run .".to_string());
         }
         ProjectType::DevOps => {
-            if root.join("compose.yaml").exists() || root.join("docker-compose.yml").exists() {
+            if scope.exists(&root.join("compose.yaml"))
+                || scope.exists(&root.join("docker-compose.yml"))
+            {
                 cmds.run = Some("docker compose up -d".to_string());
                 cmds.test = Some("docker compose config".to_string());
             }
         }
         ProjectType::Kotlin | ProjectType::Java => {
             let gradlew = root.join("gradlew");
-            let cmd_prefix = if gradlew.exists() {
+            let cmd_prefix = if scope.exists(&gradlew) {
                 "./gradlew"
-            } else if root.join("pom.xml").exists() {
+            } else if scope.exists(&root.join("pom.xml")) {
                 "mvn"
             } else {
                 "gradle"
@@ -844,7 +900,7 @@ fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectComm
             cmds.test = Some("vrunner runtest".to_string());
         }
         ProjectType::Generic => {
-            if root.join("Makefile").exists() {
+            if scope.exists(&root.join("Makefile")) {
                 cmds.build = Some("make build".to_string());
                 cmds.test = Some("make test".to_string());
                 cmds.lint = Some("make lint".to_string());
@@ -852,7 +908,7 @@ fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectComm
         }
     }
 
-    if let Some(mise_tasks) = mise::parse_mise_tasks(root) {
+    if let Some(mise_tasks) = mise::parse_mise_tasks(root, scope) {
         if let Some(build) = mise_tasks.build {
             cmds.build = Some(build);
         }
@@ -887,7 +943,7 @@ fn detect_commands(root: &Path, pt: &ProjectType, with_rtk: bool) -> ProjectComm
     cmds
 }
 
-fn detect_root_entrypoints(root: &Path) -> Vec<String> {
+fn detect_root_entrypoints(root: &Path, scope: &ScopeFilter) -> Vec<String> {
     let candidate_paths = &[
         "src/main.rs",
         "src/lib.rs",
@@ -922,21 +978,21 @@ fn detect_root_entrypoints(root: &Path) -> Vec<String> {
 
     let mut entrypoints = Vec::new();
     for p in candidate_paths {
-        if root.join(p).exists() {
+        if scope.exists(&root.join(p)) {
             entrypoints.push(p.to_string());
         }
     }
 
     // Сканируем src/bin/*.rs если есть
     let bin_dir = root.join("src").join("bin");
-    if bin_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&bin_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.ends_with(".rs") {
-                    entrypoints.push(format!("src/bin/{}", name));
-                }
-            }
+    // Sorted (`read_dir` order is not stable between machines).
+    for entry in scope.read_dir(&bin_dir) {
+        let name = entry
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name.ends_with(".rs") {
+            entrypoints.push(format!("src/bin/{}", name));
         }
     }
 
@@ -973,25 +1029,25 @@ fn discover_subsystems(
                 .trim_end_matches("/*")
                 .trim_end_matches("/**");
             let full_base = root.join(base_dir);
-            if !is_ignored_path(&full_base, root) && full_base.is_dir() {
-                if let Ok(entries) = fs::read_dir(&full_base) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let name = entry.file_name().to_string_lossy().to_string();
-                            if !IGNORED_DIRS.contains(&name.as_str())
-                                && !is_ignored_path(&path, root)
-                                && !dirs_to_inspect.contains(&path)
-                            {
-                                dirs_to_inspect.push(path);
-                            }
+            if !is_ignored_path(&full_base, root) && ctx.scope.is_dir(&full_base) {
+                for path in ctx.scope.read_dir(&full_base) {
+                    if ctx.scope.is_dir(&path) {
+                        let name = file_name_of(&path);
+                        if !IGNORED_DIRS.contains(&name.as_str())
+                            && !is_ignored_path(&path, root)
+                            && !dirs_to_inspect.contains(&path)
+                        {
+                            dirs_to_inspect.push(path);
                         }
                     }
                 }
             }
         } else {
             let full = root.join(trimmed_member);
-            if full.is_dir() && !is_ignored_path(&full, root) && !dirs_to_inspect.contains(&full) {
+            if ctx.scope.is_dir(&full)
+                && !is_ignored_path(&full, root)
+                && !dirs_to_inspect.contains(&full)
+            {
                 dirs_to_inspect.push(full);
             }
         }
@@ -1000,14 +1056,13 @@ fn discover_subsystems(
     // 2. Стандартные папки монорепозиториев и сервисов
     for common_parent in MONOREPO_PARENT_DIRS {
         let parent_dir = root.join(common_parent);
-        if parent_dir.is_dir() {
+        if ctx.scope.is_dir(&parent_dir) {
             let mut has_subdirs = false;
             let mut has_direct_files = false;
-            if let Ok(entries) = fs::read_dir(&parent_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
+            {
+                for path in ctx.scope.read_dir(&parent_dir) {
+                    if ctx.scope.is_dir(&path) {
+                        let name = file_name_of(&path);
                         if !name.starts_with('.')
                             && !IGNORED_DIRS.contains(&name.as_str())
                             && !is_ignored_path(&path, root)
@@ -1018,8 +1073,8 @@ fn discover_subsystems(
                                 dirs_to_inspect.push(path);
                             }
                         }
-                    } else if path.is_file() {
-                        let name = entry.file_name().to_string_lossy().to_string();
+                    } else if ctx.scope.is_file(&path) {
+                        let name = file_name_of(&path);
                         if !name.starts_with('.')
                             && !is_ignored_filename(&name)
                             && !is_ignored_path(&path, root)
@@ -1040,16 +1095,13 @@ fn discover_subsystems(
     // 3. Подпапки в src/ (например, src/api, src/db, src/services)
     let src_dir = root.join("src");
     let mut has_src_subdirs = false;
-    if src_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&src_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if !IGNORED_DIRS.contains(&name.as_str()) && !dirs_to_inspect.contains(&path) {
-                        dirs_to_inspect.push(path);
-                        has_src_subdirs = true;
-                    }
+    if ctx.scope.is_dir(&src_dir) {
+        for path in ctx.scope.read_dir(&src_dir) {
+            if ctx.scope.is_dir(&path) {
+                let name = file_name_of(&path);
+                if !IGNORED_DIRS.contains(&name.as_str()) && !dirs_to_inspect.contains(&path) {
+                    dirs_to_inspect.push(path);
+                    has_src_subdirs = true;
                 }
             }
         }
@@ -1057,12 +1109,11 @@ fn discover_subsystems(
 
     // 4. Если в src/ нет поддиректорий, но есть несколько файлов
     let mut flat_src_modules: Vec<DiscoveredModule> = Vec::new();
-    if !has_src_subdirs && src_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&src_dir) {
+    if !has_src_subdirs && ctx.scope.is_dir(&src_dir) {
+        {
             let mut code_files = Vec::new();
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
+            for path in ctx.scope.read_dir(&src_dir) {
+                if ctx.scope.is_file(&path) {
                     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
                     if CODE_EXTENSIONS.contains(&ext) && ctx.scope.allows_file(&path) {
                         code_files.push(path);
@@ -1134,11 +1185,10 @@ fn discover_subsystems(
     }
 
     // 5. Директории верхнего уровня (scripts, infra, docs, tests, etc.)
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
+    {
+        for path in ctx.scope.read_dir(root) {
+            if ctx.scope.is_dir(&path) {
+                let name = file_name_of(&path);
                 if !IGNORED_DIRS.contains(&name.as_str())
                     && name != "src"
                     && name != "crates"
@@ -1249,7 +1299,7 @@ fn inspect_dir(
 
     let test_cmd = match pt {
         ProjectType::Rust => {
-            if dir.join("Cargo.toml").exists() {
+            if ctx.scope.exists(&dir.join("Cargo.toml")) {
                 let pkg_name = parse_cargo_toml(&dir.join("Cargo.toml"))
                     .0
                     .unwrap_or_else(|| module_name.clone());
@@ -1260,7 +1310,7 @@ fn inspect_dir(
             }
         }
         ProjectType::TypeScript => {
-            if dir.join("package.json").exists() {
+            if ctx.scope.exists(&dir.join("package.json")) {
                 let cmd = format!("pnpm --filter {} test", module_name);
                 Some(if with_rtk { prefix_with_rtk(&cmd) } else { cmd })
             } else {
@@ -1456,18 +1506,13 @@ fn module_entries(
 ) -> Vec<ModuleEntry> {
     let src = dir.join("src");
     let mut sources: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), depth + 1)];
-    if top && src.is_dir() {
+    if top && ctx.scope.is_dir(&src) {
         sources.push((src.clone(), depth + 2));
     }
 
     let mut by_stem: BTreeMap<String, ModuleEntry> = BTreeMap::new();
     for (parent, depth) in sources {
-        let Ok(read) = fs::read_dir(&parent) else {
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for path in paths {
+        for path in ctx.scope.read_dir(&parent) {
             if path == src && top {
                 continue;
             }
@@ -1476,13 +1521,13 @@ fn module_entries(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let mut files = Vec::new();
-            let is_dir = path.is_dir();
+            let is_dir = ctx.scope.is_dir(&path);
             if is_dir {
                 if IGNORED_DIRS.contains(&name.as_str()) || !ctx.scope.allows_dir(&path) {
                     continue;
                 }
                 collect_files_recursive(ctx, &path, &mut files, depth, 12);
-            } else if path.is_file() {
+            } else if ctx.scope.is_file(&path) {
                 files.extend(subsystem_file(ctx, &ctx.rel(&path), &name));
             }
             if files.is_empty() {
@@ -1569,24 +1614,30 @@ const MODULE_MANIFESTS: &[&str] = &[
     "CMakeLists.txt",
 ];
 
-fn is_flat_file_collection(dir: &Path) -> bool {
+/// File name of `path` as a string (empty for paths without one).
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn is_flat_file_collection(scope: &ScopeFilter, dir: &Path) -> bool {
     for m in MODULE_MANIFESTS {
-        if dir.join(m).is_file() {
+        if scope.is_file(&dir.join(m)) {
             return false;
         }
     }
-    if dir.join("src").is_dir() {
+    if scope.is_dir(&dir.join("src")) {
         return false;
     }
-    if dir.with_extension("rs").is_file() {
+    if scope.is_file(&dir.with_extension("rs")) {
         return false;
     }
 
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+    {
+        for path in scope.read_dir(dir) {
+            if scope.is_file(&path) {
+                let name = file_name_of(&path).to_ascii_lowercase();
                 if name == "lib.rs"
                     || name == "mod.rs"
                     || name == "__init__.py"
@@ -1641,7 +1692,7 @@ impl SplitContext<'_> {
             return;
         }
 
-        let is_flat = is_flat_file_collection(dir);
+        let is_flat = is_flat_file_collection(self.ctx.scope, dir);
         let mut order: Vec<usize> = (0..entries.len()).filter(|&i| !entries[i].pinned).collect();
         order.sort_by(|&a, &b| {
             entries[b]
@@ -1918,7 +1969,7 @@ fn extract_symbols_from_files(
         );
         // A same-named file directly in the subsystem dir wins (historical resolution);
         // otherwise `f.path` is already project-relative.
-        let target_rel = if full_path.exists() {
+        let target_rel = if ctx.scope.exists(&full_path) {
             ctx.rel(&full_path)
         } else {
             f.path.clone()

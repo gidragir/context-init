@@ -19,10 +19,7 @@ use ci_core::analysis::workspace::{
 };
 use ci_core::config::ROLE_NONE;
 use ci_core::config::{CliOverrides, Config, StorageMode, StoragePaths};
-use ci_core::git::{
-    check_card_staleness, check_frontmatter_staleness_cached, DiffNameCache, GitBackend,
-    RepoGitSnapshot, SystemGitBackend,
-};
+use ci_core::git::{check_card_staleness, GitBackend, SystemGitBackend};
 use ci_core::openviking::OkfCard;
 use ci_core::search::{Bm25Retriever, Retriever, SearchHit};
 use ci_core::storage::{
@@ -162,80 +159,20 @@ impl ResolvedProject {
             })
     }
 
-    /// Checks if a subsystem card is stale relative to Git using a precomputed snapshot.
-    ///
-    /// Loops over many cards share `diffs` (one `git diff --name-only` per distinct recorded
-    /// commit) and `cards` (each card read once, keyed like [`generator::CardCache`] users).
-    /// `want_diff_stat` runs `git diff --stat` for a stale card; callers that only need the
-    /// flag pass `false`. A missing, unreadable or unparsable card, or a failed check, is
-    /// reported fresh.
-    pub fn check_subsystem_staleness_with_snap(
-        &self,
-        subsystem: &SubsystemInfo,
-        snapshot: &RepoGitSnapshot,
-        backend: &dyn GitBackend,
-        diffs: &mut DiffNameCache,
-        cards: &mut generator::CardCache,
-        want_diff_stat: bool,
-    ) -> (bool, Option<String>) {
-        let Some(path) = self.card_file(subsystem) else {
-            return (false, None);
-        };
-        let key = path.to_string_lossy().into_owned();
-        if !cards.contains_key(&key) {
-            let Ok(content) = fs::read_to_string(&path) else {
-                return (false, None);
-            };
-            cards.insert(key.clone(), content);
-        }
-        let report = OkfCard::parse(&cards[&key]).ok().and_then(|card| {
-            check_frontmatter_staleness_cached(
-                backend,
-                &self.root,
-                snapshot,
-                &card.frontmatter,
-                diffs,
-                want_diff_stat,
-            )
-            .ok()
-        });
-        match report {
-            Some(r) if r.stale => (true, Some(r.diff_stat)),
-            _ => (false, None),
-        }
+    /// `git diff --stat` of the subsystem's directory since the commit its card recorded,
+    /// when Git can tell; shown next to a stale card to say what changed.
+    pub fn stale_diff_stat(&self, subsystem: &SubsystemInfo) -> Option<String> {
+        let path = self.card_file(subsystem)?;
+        let content = fs::read_to_string(path).ok()?;
+        let card = OkfCard::parse(&content).ok()?;
+        let report = check_card_staleness(&SystemGitBackend::new(), &self.root, &card).ok()?;
+        (report.stale && !report.diff_stat.trim().is_empty()).then_some(report.diff_stat)
     }
 
-    /// Checks if a subsystem card is stale relative to Git.
-    pub fn check_subsystem_staleness(&self, subsystem: &SubsystemInfo) -> (bool, Option<String>) {
-        let backend = SystemGitBackend::new();
-        if let Ok(snapshot) = backend.repo_snapshot(&self.root) {
-            self.check_subsystem_staleness_with_snap(
-                subsystem,
-                &snapshot,
-                &backend,
-                &mut DiffNameCache::new(),
-                &mut generator::CardCache::new(),
-                true,
-            )
-        } else {
-            let Some(path) = self.card_file(subsystem) else {
-                return (false, None);
-            };
-
-            let Ok(content) = fs::read_to_string(&path) else {
-                return (false, None);
-            };
-
-            if let Ok(card) = OkfCard::parse(&content) {
-                if let Ok(report) = check_card_staleness(&backend, &self.root, &card) {
-                    if report.stale {
-                        return (true, Some(report.diff_stat));
-                    }
-                }
-            }
-
-            (false, None)
-        }
+    /// Ids of the stale subsystems (see [`pipeline::stale_subsystem_ids`]); a failed
+    /// detection reports nothing stale, as an unreadable card always did.
+    pub fn stale_ids(&self) -> std::collections::BTreeSet<String> {
+        pipeline::stale_subsystem_ids(self).unwrap_or_default()
     }
 }
 
@@ -375,6 +312,7 @@ impl ContextHandler {
             git_stale,
             stale_subsystems,
             format_issues,
+            skipped_untracked: _,
         } = report;
 
         let result = McpCheckResult {
@@ -405,20 +343,12 @@ impl ContextHandler {
         tel: &TelemetryScope,
     ) -> Result<String> {
         let index = project.load_l0_index()?;
-        let git = SystemGitBackend::new();
-        let snapshot = git.repo_snapshot(&project.root).ok();
+        let stale_ids = project.stale_ids();
         let cache = project.metrics_cache();
         let mut any_stale = false;
         let mut summaries = Vec::with_capacity(index.subsystems.len());
-        let (mut diffs, mut cards) = (DiffNameCache::new(), generator::CardCache::new());
         for sub in &index.subsystems {
-            let (is_stale, _) = if let Some(snap) = &snapshot {
-                project.check_subsystem_staleness_with_snap(
-                    sub, snap, &git, &mut diffs, &mut cards, false,
-                )
-            } else {
-                project.check_subsystem_staleness(sub)
-            };
+            let is_stale = stale_ids.contains(&sub.id);
             if is_stale {
                 any_stale = true;
             }
@@ -516,11 +446,13 @@ impl ContextHandler {
             );
         };
 
-        let (mut stale, mut diff_stat) = project.check_subsystem_staleness(sub);
+        let mut stale = project.stale_ids().contains(&sub.id);
+        let mut diff_stat = stale.then(|| project.stale_diff_stat(sub)).flatten();
         if stale && project.config.auto_refresh {
-            // Lazy refresh (D2): re-stamp the stale card; a failure leaves it reported as stale.
-            // A successful refresh stamps the current sources, so staleness is not re-checked.
-            if pipeline::refresh_stale_card(project, sub).is_ok() {
+            // Lazy refresh (D2): apply the deterministic update; a failure leaves the card
+            // reported as stale. Content that is current is never rewritten, so there is
+            // nothing to re-check after a successful refresh.
+            if pipeline::refresh_stale_card(project).is_ok() {
                 (stale, diff_stat) = (false, None);
             }
         }
@@ -648,20 +580,8 @@ impl ContextHandler {
             return Ok(paginated.rendered);
         }
 
-        let git = SystemGitBackend::new();
-        let snapshot = git.repo_snapshot(&project.root).ok();
-        let (mut diffs, mut cards) = (DiffNameCache::new(), generator::CardCache::new());
-        let any_stale = matched_subs.iter().any(|s| {
-            if let Some(snap) = &snapshot {
-                project
-                    .check_subsystem_staleness_with_snap(
-                        s, snap, &git, &mut diffs, &mut cards, false,
-                    )
-                    .0
-            } else {
-                project.check_subsystem_staleness(s).0
-            }
-        });
+        let stale_ids = project.stale_ids();
+        let any_stale = matched_subs.iter().any(|s| stale_ids.contains(&s.id));
 
         let sections = packed_files;
         let hash_parts = [
@@ -931,6 +851,7 @@ impl ContextHandler {
                     with_rtk: false,
                     split_threshold_tokens: 15_000,
                     scope: Default::default(),
+                    tracked_only: true,
                 },
                 Some(&StoragePaths::resolve(Some(p)).cache_dir),
             ) {

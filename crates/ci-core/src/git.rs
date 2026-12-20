@@ -1603,23 +1603,13 @@ pub fn check_frontmatter_staleness_cached(
     } else {
         vec![dir]
     };
-    let source = &frontmatter.source;
-    let recorded_blob_sha = match &source.worktree_sha {
-        Some(sha)
-            if snapshot_paths_tree_sha(backend, repo_root, snapshot, &paths)
-                .is_ok_and(|current| current == *sha) =>
-        {
-            sha
-        }
-        _ => &source.blob_sha,
-    };
     check_subsystem_staleness_cached(
         backend,
         repo_root,
         snapshot,
         &paths,
-        &source.commit_sha,
-        recorded_blob_sha,
+        &frontmatter.source.commit_sha,
+        &frontmatter.source.blob_sha,
         diffs,
         want_diff_stat,
     )

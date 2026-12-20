@@ -24,10 +24,26 @@ pub struct DiscoveredModule {
     pub test_cmd: Option<String>,
 }
 
+/// Where a project name came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NameSource {
+    /// Declared by a manifest (`Cargo.toml`, `package.json`, ...): the same in every checkout.
+    Declared,
+    /// Derived from the directory name: differs between checkouts, so an index that already
+    /// records a name keeps it.
+    #[default]
+    Fallback,
+}
+
 /// Result of analyzing a project root (detector output, generator input).
 #[derive(Debug, Clone)]
 pub struct ProjectAnalysis {
     pub name: String,
+    /// Where `name` came from.
+    pub name_source: NameSource,
+    /// Files in scope that Git does not track and the analysis therefore skipped (empty
+    /// unless the analysis was Git-scoped).
+    pub skipped_untracked: Vec<String>,
     pub root_dir: PathBuf,
     pub project_type: ProjectType,
     pub description: String,

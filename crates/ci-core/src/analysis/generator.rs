@@ -1,14 +1,12 @@
 use crate::analysis::subsystems::GENERATED_SUMMARY_PREFIXES;
+use crate::analysis::types::NameSource;
 use crate::analysis::ProjectAnalysis;
 use crate::config::StorageMode;
-use crate::git::{
-    check_frontmatter_staleness_cached, main_checkout_path, DiffNameCache, GitBackend,
-    RepoGitSnapshot, SystemGitBackend,
-};
+use crate::git::{GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::openviking::{CardFreshness, CardFrontmatter, CardGeneratedBy, CardSource, OkfCard};
 use crate::storage::{
-    now_rfc3339, safe_join, DriftReport, GeneratorStamp, L0Index, ProjectCommands, SubsystemInfo,
-    SummarySource, CURRENT_L0_SCHEMA_VERSION,
+    normalize_line_endings, now_rfc3339, safe_join, DriftReport, GeneratorStamp, L0Index,
+    ProjectCommands, SubsystemInfo, SummarySource, CURRENT_L0_SCHEMA_VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -103,102 +101,50 @@ fn cached_card<'a>(cache: &'a mut CardCache, path: &Path) -> Option<&'a str> {
     cache.get(&key).map(String::as_str)
 }
 
-/// Git state shared by every card of one run: one batched [`RepoGitSnapshot`] (`None` outside
-/// Git or when it could not be built, falling back to per-card Git calls) and the
-/// `git diff --name-only` results per recorded commit.
+/// Git state shared by every card written in one run: one batched [`RepoGitSnapshot`], built
+/// the first time a card actually has to be written (`None` outside Git or when it could not
+/// be built, falling back to per-card Git calls). Reading the knowledge base never needs it.
 struct GitCtx {
-    backend: SystemGitBackend,
-    snapshot: Option<RepoGitSnapshot>,
-    diffs: DiffNameCache,
+    root: std::path::PathBuf,
+    snapshot: std::cell::OnceCell<Option<RepoGitSnapshot>>,
 }
 
 impl GitCtx {
     fn new(root: &Path) -> Self {
-        let backend = SystemGitBackend::new();
-        let snapshot = backend.repo_snapshot(root).ok();
         Self {
-            backend,
-            snapshot,
-            diffs: DiffNameCache::new(),
+            root: root.to_path_buf(),
+            snapshot: std::cell::OnceCell::new(),
         }
     }
 
-    /// `source` of a card for `directory` in the current working tree; `None` outside Git.
+    fn snapshot(&self) -> Option<&RepoGitSnapshot> {
+        self.snapshot
+            .get_or_init(|| SystemGitBackend::new().repo_snapshot(&self.root).ok())
+            .as_ref()
+    }
+
+    /// Provenance `source` of a card for `directory`: the hash of its tracked content (files
+    /// Git does not know never enter it, so drafts cannot change a committed card) and the
+    /// current commit. `None` outside Git or on an unborn `HEAD`.
     fn source(&self, root: &Path, directory: &str) -> Option<CardSource> {
-        match &self.snapshot {
+        match self.snapshot() {
             Some(snap) if snap.is_batched() => {
                 if snap.unborn_head {
                     return None;
                 }
                 let dir = Path::new(directory);
-                let worktree = snap.blob_sha_for(root, dir).ok()??;
-                let tracked = snap.tracked_dir_sha_for(root, dir).ok().flatten();
-                let (blob_sha, worktree_sha) = match tracked {
-                    Some(tracked) if tracked != worktree => (tracked, Some(worktree)),
-                    _ => (worktree, None),
+                let blob_sha = match snap.tracked_dir_sha_for(root, dir).ok().flatten() {
+                    Some(tracked) => tracked,
+                    None => snap.blob_sha_for(root, dir).ok()??,
                 };
                 Some(CardSource {
                     blob_sha,
-                    worktree_sha,
                     commit_sha: snap.head_commit.clone(),
                     ..CardSource::default()
                 })
             }
             _ => git_source(root, directory),
         }
-    }
-
-    /// Same as [`is_git_stale`], reusing the snapshot and the diff cache.
-    fn is_git_stale(&mut self, disk: &str, root: &Path) -> bool {
-        let Some(snap) = &self.snapshot else {
-            return is_git_stale(disk, root);
-        };
-        OkfCard::parse(disk)
-            .ok()
-            .and_then(|card| {
-                check_frontmatter_staleness_cached(
-                    &self.backend,
-                    root,
-                    snap,
-                    &card.frontmatter,
-                    &mut self.diffs,
-                    false,
-                )
-                .ok()
-            })
-            .is_some_and(|report| report.stale)
-    }
-
-    /// Upgrades a clean hand-edited directory card's legacy 40-hex git tree `source.blob_sha`
-    /// to its 64-hex working-tree SHA-256 without touching the card body or `commit_sha`.
-    fn migrate_legacy_dir_blob_sha(&self, disk: &str, root: &Path) -> Option<String> {
-        let snap = self.snapshot.as_ref()?;
-        if !snap.is_batched() || snap.unborn_head {
-            return None;
-        }
-        let mut card = OkfCard::parse(disk).ok()?;
-        let blob = &card.frontmatter.source.blob_sha;
-        if card.frontmatter.source.kind != "git"
-            || blob.len() != 40
-            || !blob.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return None;
-        }
-        let norm_dir = crate::storage::normalize_path(&card.frontmatter.directory);
-        let dir = Path::new(&norm_dir);
-        let is_root = norm_dir.is_empty() || norm_dir == ".";
-        if !(is_root || root.join(dir).is_dir()) {
-            return None;
-        }
-        if snap.native_tree_sha(dir) != Some(blob.as_str()) || !snap.is_dir_clean(dir) {
-            return None;
-        }
-        let new_blob = snap.blob_sha_for(root, dir).ok()??;
-        if new_blob == *blob {
-            return None;
-        }
-        card.frontmatter.source.blob_sha = new_blob;
-        Some(card.to_markdown())
     }
 }
 
@@ -265,25 +211,88 @@ fn render_card_for(
     render_subsystem_card_okf(sub, analysis, source, role, model)
 }
 
-/// Content of the card to write for `sub`: the card on disk when it only differs in
-/// provenance noise and Git agrees it is current, else a fresh render.
-fn card_content(
-    card: &Path,
-    sub: &SubsystemInfo,
-    analysis: &ProjectAnalysis,
-    role: &str,
-    git: &mut GitCtx,
-    cards: &mut CardCache,
-) -> String {
-    let fresh = render_card_for(sub, analysis, role, git);
-    match cached_card(cards, card) {
-        // An equal card is kept only while Git agrees it is current: sources committed
-        // since `commit_sha` need a restamp even when the blob matches.
-        Some(disk) if same_card(disk, &fresh) && !git.is_git_stale(disk, &analysis.root_dir) => {
-            disk.to_string()
-        }
-        _ => fresh,
+/// Header fields (`# Подсистема: <name> (L1)`, the summary and the tags line) of a card body.
+struct CardHeader {
+    name: String,
+    summary: String,
+    tags: Vec<String>,
+}
+
+impl CardHeader {
+    fn parse(body: &str) -> Option<Self> {
+        let rest = body.strip_prefix("# Подсистема: ")?;
+        let (title, rest) = rest.split_once("\n\n")?;
+        let name = title.strip_suffix(" (L1)")?;
+        let (summary, rest) = rest.split_once("\n\n> **Идентификатор:**")?;
+        let tags = rest.split_once("> **Теги:** ")?.1.lines().next()?;
+        Some(Self {
+            name: name.to_string(),
+            summary: summary.to_string(),
+            tags: if tags.is_empty() {
+                Vec::new()
+            } else {
+                tags.split(", ").map(str::to_string).collect()
+            },
+        })
     }
+
+    fn apply(&self, sub: &SubsystemInfo) -> SubsystemInfo {
+        SubsystemInfo {
+            name: self.name.clone(),
+            summary: self.summary.clone(),
+            tags: self.tags.clone(),
+            ..sub.clone()
+        }
+    }
+}
+
+/// Who wrote the L1 card on disk.
+enum Ownership {
+    /// Generator output (or no card yet): refreshed with the rest.
+    Generated,
+    /// Generator output except for the title, summary and tags, which belong to another
+    /// version of the index (two LLM runs merged, a summary applied by another clone): the
+    /// structure is refreshed and these three fields are kept as they are in the card.
+    GeneratedWithHeader(CardHeader),
+    /// Edited by hand or by an agent: never touched.
+    Edited,
+}
+
+/// Classifies the card text `disk` against what the generator renders for each candidate
+/// `(entry, analysis)`: the previous index entry, and the entry after the merge (a run
+/// interrupted after writing the card and before the index leaves the card ahead of it).
+fn classify_card(
+    disk: Option<&str>,
+    candidates: &[(&SubsystemInfo, &ProjectAnalysis)],
+) -> Ownership {
+    let Some(disk) = disk else {
+        return Ownership::Generated;
+    };
+    let body = match OkfCard::parse(disk) {
+        Ok(card) => normalize_line_endings(&card.body),
+        Err(_) => normalize_line_endings(disk.trim()),
+    };
+    let body = body.trim();
+    let render = |sub: &SubsystemInfo, analysis: &ProjectAnalysis| {
+        normalize_line_endings(&render_subsystem_card(sub, analysis))
+            .trim()
+            .to_string()
+    };
+    if candidates
+        .iter()
+        .any(|(sub, analysis)| render(sub, analysis) == body)
+    {
+        return Ownership::Generated;
+    }
+    if let Some(header) = CardHeader::parse(body) {
+        if candidates
+            .iter()
+            .any(|(sub, analysis)| render(&header.apply(sub), analysis) == body)
+        {
+            return Ownership::GeneratedWithHeader(header);
+        }
+    }
+    Ownership::Edited
 }
 
 /// Whether the card at `card` is untouched generator output for `sub` (a missing card counts
@@ -294,8 +303,10 @@ fn card_is_pristine(
     analysis: &ProjectAnalysis,
     cards: &mut CardCache,
 ) -> bool {
-    cached_card(cards, card)
-        .is_none_or(|disk| is_pristine_card(disk, &render_subsystem_card(sub, analysis)))
+    !matches!(
+        classify_card(cached_card(cards, card), &[(sub, analysis)]),
+        Ownership::Edited
+    )
 }
 
 /// Sorted file paths of a subsystem, for detecting a changed file set.
@@ -353,57 +364,31 @@ fn commit_files(files: &[(std::path::PathBuf, String)]) -> Result<()> {
     Ok(())
 }
 
-/// Whether `disk` is the same card as `fresh` apart from provenance noise: body, directory and
-/// source blob must match. Keeps `commit_sha`/`generated_by` stable, so an unchanged tree
-/// rewrites nothing even after HEAD moved.
+/// Whether `disk` is the same card as `fresh`: body (line endings aside), directory and
+/// freshness match. The provenance (`blob_sha`, `commit_sha`, `generated_by`) is not
+/// content: it is rewritten only together with the card.
 fn same_card(disk: &str, fresh: &str) -> bool {
     match (OkfCard::parse(disk), OkfCard::parse(fresh)) {
         (Ok(a), Ok(b)) => {
-            a.body == b.body
+            normalize_line_endings(&a.body) == normalize_line_endings(&b.body)
                 && a.frontmatter.directory == b.frontmatter.directory
-                && a.frontmatter
-                    .source
-                    .records(b.frontmatter.source.generated_sha())
                 && a.frontmatter.freshness == b.frontmatter.freshness
         }
         _ => false,
     }
 }
 
-/// Whether Git reports the card's directory changed since its recorded commit.
-fn is_git_stale(disk: &str, root: &Path) -> bool {
-    OkfCard::parse(disk)
-        .ok()
-        .and_then(|card| {
-            crate::git::check_card_staleness(&SystemGitBackend::new(), root, &card).ok()
-        })
-        .is_some_and(|report| report.stale)
-}
-
-/// Whether the card on disk is untouched generator output for `expected_body` (legacy cards
-/// without frontmatter are compared whole).
-fn is_pristine_card(disk: &str, expected_body: &str) -> bool {
-    match OkfCard::parse(disk) {
-        Ok(card) => card.body == expected_body.trim(),
-        Err(_) => disk.trim() == expected_body.trim(),
+/// Whether `text` differs from the file at `path` (a missing file differs); line endings
+/// do not count, so a CRLF checkout of the knowledge base is as good as the LF original.
+fn file_differs(path: &Path, text: &str) -> bool {
+    match fs::read(path) {
+        Ok(bytes) => {
+            bytes != text.as_bytes()
+                && normalize_line_endings(&String::from_utf8_lossy(&bytes))
+                    != normalize_line_endings(text)
+        }
+        Err(_) => true,
     }
-}
-
-/// Rewrites `source` of an existing OKF card to the current Git state, keeping its body.
-/// Returns whether the file changed. Cards without frontmatter are left alone.
-pub fn restamp_card_source(card_path: &Path, root: &Path, directory: Option<&str>) -> Result<bool> {
-    let disk = fs::read_to_string(card_path)?;
-    let Ok(mut card) = OkfCard::parse(&disk) else {
-        return Ok(false);
-    };
-    let dir = directory
-        .map(str::to_string)
-        .unwrap_or_else(|| card.frontmatter.directory.clone());
-    let Some(source) = GitCtx::new(root).source(root, &dir) else {
-        return Ok(false);
-    };
-    card.frontmatter.source = source;
-    write_if_changed(card_path, &card.to_markdown())
 }
 
 /// Gives the index a stable order: subsystems by id; files, entrypoints, key files and
@@ -624,12 +609,6 @@ pub fn audit_with_cache(
         }
     }
 
-    if !commands_file_matches(&base_dir.join(COMMANDS_REL_PATH), &index.commands) {
-        format_issues.push(format!(
-            "{COMMANDS_REL_PATH}: does not match L0_index.json; run `context-init update` and commit both"
-        ));
-    }
-
     if let Some(stamp) = &index.generator {
         if version_newer(&stamp.version, crate::VERSION) {
             format_issues.push(format!(
@@ -726,7 +705,8 @@ pub fn update_with_options(
     Ok(update_with_report(analysis, new_subsystems, knowledge_dir, agents_md, prune)?.stats)
 }
 
-/// Updates the knowledge base and reports the IDs removed as no longer detected.
+/// Updates the knowledge base and reports the IDs removed as no longer detected: the plan of
+/// [`plan_update`], applied.
 pub fn update_with_report(
     analysis: &ProjectAnalysis,
     new_subsystems: &[SubsystemInfo],
@@ -734,9 +714,7 @@ pub fn update_with_report(
     agents_md: Option<StorageMode>,
     prune: bool,
 ) -> Result<UpdateReport> {
-    let base_dir = knowledge_dir.to_path_buf();
-    let l0_path = base_dir.join("L0_index.json");
-
+    let l0_path = knowledge_dir.join("L0_index.json");
     if !l0_path.exists() {
         // Если базы не было, создаем с нуля
         let opts = GenerateOptions {
@@ -753,87 +731,150 @@ pub fn update_with_report(
             pruned_ids: Vec::new(),
         });
     }
+    let opts = PlanOptions { prune, agents_md };
+    let plan = plan_update(analysis, new_subsystems, knowledge_dir, &opts)?;
+    apply_plan(&plan)?;
+    Ok(plan.report)
+}
 
+/// Knobs of [`plan_update`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlanOptions {
+    /// Drop subsystems that are no longer detected (`update --prune`). `check` plans with
+    /// this on: what `update --prune` would change is exactly what `check` calls drift.
+    pub prune: bool,
+    /// Also plan the navigation section of the repository's `AGENTS.md`.
+    pub agents_md: Option<StorageMode>,
+}
+
+/// What `update` would do, computed without touching the disk: the one answer shared by
+/// `update` (which applies it) and `check` (which reports it as drift when it is not empty).
+#[derive(Debug, Clone)]
+pub struct UpdatePlan {
+    /// The index as it would be written.
+    pub index: L0Index,
+    /// Files whose content would change, line endings aside; the index is last.
+    pub files: Vec<(std::path::PathBuf, String)>,
+    /// Files that would be removed.
+    pub removals: Vec<std::path::PathBuf>,
+    pub report: UpdateReport,
+    /// Existing subsystems whose index entry or generator-owned card would change.
+    pub changed_ids: Vec<String>,
+    /// Detected subsystems the index does not have yet.
+    pub new_ids: Vec<String>,
+    /// Names of the planned files that belong to no subsystem (`cli/commands.md`,
+    /// `L0_index.md`, `AGENTS.md`, ...).
+    pub project_files: Vec<String>,
+}
+
+impl UpdatePlan {
+    /// Whether `update` would write nothing.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.removals.is_empty()
+    }
+}
+
+/// Writes what `plan` says: removals first (a retried run replans them away), then every
+/// file through [`commit_files`], the index last.
+pub fn apply_plan(plan: &UpdatePlan) -> Result<()> {
+    for path in &plan.removals {
+        if path.ends_with(COMMANDS_REL_PATH) {
+            remove_commands_file(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+    commit_files(&plan.files)
+}
+
+/// Computes the update of the knowledge base in `knowledge_dir` from a fresh detection,
+/// merging `new_subsystems` into the recorded index. Pure: reads the disk, writes nothing.
+///
+/// Quiet by design: a file is planned only when its content differs from the disk, so a
+/// source change that renders no differently plans nothing, `updated_at` included. Cards
+/// that are not generator output (hand- or agent-edited) are left alone and never counted
+/// as drift. Summaries follow their provenance: only a `Heuristic` summary is refreshed from
+/// the detector (one that lost its generated prefix is reclassified `Manual` and kept); any
+/// other summary is kept and flagged `needs_review` when the subsystem's file set changed.
+///
+/// Fails when the index was written by a newer generator.
+pub fn plan_update(
+    analysis: &ProjectAnalysis,
+    new_subsystems: &[SubsystemInfo],
+    knowledge_dir: &Path,
+    opts: &PlanOptions,
+) -> Result<UpdatePlan> {
+    let base_dir = knowledge_dir.to_path_buf();
+    let l0_path = base_dir.join("L0_index.json");
     let mut index = L0Index::load_from_file(&l0_path)?;
-    let analysis = &with_settled_name(analysis, &index);
+    if let Some(msg) = newer_generator_message(&index) {
+        anyhow::bail!(msg);
+    }
     index.project = analysis.name.clone();
-    // One Git snapshot and one read per card for the whole run.
-    let mut git = GitCtx::new(&analysis.root_dir);
+    let git = GitCtx::new(&analysis.root_dir);
     let mut cards = CardCache::new();
     let old_entries = persisted_entries(&index)?;
+    let old_subsystems: BTreeMap<String, SubsystemInfo> = index
+        .subsystems
+        .iter()
+        .map(|s| (s.id.clone(), s.clone()))
+        .collect();
     // What the previous run would have rendered: a card still equal to it is untouched
     // generator output and may be refreshed; anything else was edited by hand or by an agent.
     let old_analysis = ProjectAnalysis {
         commands: index.commands.clone(),
         ..analysis.clone()
     };
-    let mut pristine_ids: Vec<String> = Vec::new();
     index.commands = analysis.commands.clone();
     index.entrypoints = analysis.root_entrypoints.clone();
     index.core_rules = analysis.rules.clone();
 
-    let mut added_count = 0;
     let mut new_ids: Vec<String> = Vec::new();
     let mut matched_existing_ids = std::collections::HashSet::new();
-
     for new_sub in new_subsystems {
-        if let Some(existing) = index.subsystems.iter_mut().find(|s| {
-            s.id == new_sub.id
-                || new_sub.id == format!("src_{}", s.id)
-                || s.id == new_sub.id.trim_start_matches("src_")
-                || (s.id == "core"
-                    && (new_sub.id == "src_core"
-                        || new_sub.id == "main"
-                        || new_sub.id == "src_main"))
-        }) {
+        // An exact id wins over the layout aliases (`src_api` for `api`, `main` for `core`).
+        let alias = |s: &SubsystemInfo| {
+            !matched_existing_ids.contains(&s.id)
+                && (new_sub.id == format!("src_{}", s.id)
+                    || s.id == new_sub.id.trim_start_matches("src_")
+                    || (s.id == "core"
+                        && (new_sub.id == "src_core"
+                            || new_sub.id == "main"
+                            || new_sub.id == "src_main")))
+        };
+        let pos = index
+            .subsystems
+            .iter()
+            .position(|s| s.id == new_sub.id)
+            .or_else(|| index.subsystems.iter().position(alias));
+        if let Some(pos) = pos {
+            let existing = &mut index.subsystems[pos];
             matched_existing_ids.insert(existing.id.clone());
-            if let Some(card) = safe_join(&base_dir, &existing.l1_path) {
-                if card_is_pristine(&card, existing, &old_analysis, &mut cards) {
-                    pristine_ids.push(existing.id.clone());
-                }
-            }
             merge_detected(existing, new_sub);
         } else {
             new_ids.push(new_sub.id.clone());
             matched_existing_ids.insert(new_sub.id.clone());
             index.subsystems.push(new_sub.clone());
-            added_count += 1;
         }
     }
 
-    // Split-off modules whose crate is no longer split are gone, cards included.
-    // With prune, preserve absent sources that still exist in the main checkout.
+    // Split-off modules whose crate is no longer split are gone, cards included. A checkout
+    // follows its own sources only: what a sibling worktree has never decides the result.
     let mut superseded = Vec::new();
-    let mut pruned_count = 0;
     let mut pruned_ids = Vec::new();
-    let main_checkout = prune
-        .then(|| main_project_path(&analysis.root_dir))
-        .flatten();
-    let mut main_only_ids = std::collections::HashSet::new();
-    if let Some(root) = main_checkout {
-        for sub in &index.subsystems {
-            if !matched_existing_ids.contains(&sub.id)
-                && !subsystem_source_exists(&analysis.root_dir, sub)?
-                && subsystem_source_exists(&root, sub)?
-            {
-                main_only_ids.insert(sub.id.clone());
-            }
-        }
-    }
     index.subsystems.retain(|s| {
-        let keep = if prune {
-            matched_existing_ids.contains(&s.id) || main_only_ids.contains(&s.id)
+        let keep = if opts.prune {
+            matched_existing_ids.contains(&s.id)
         } else {
             s.parent.is_none() || new_subsystems.iter().any(|n| n.id == s.id)
         };
         if !keep {
             superseded.push(s.l1_path.clone());
-            pruned_count += 1;
             pruned_ids.push(s.id.clone());
         }
         keep
     });
-    let superseded_cards: Vec<_> = superseded
+    let removals_cards: Vec<_> = superseded
         .iter()
         .filter_map(|l1| safe_join(&base_dir, l1))
         .filter(|card| card.exists())
@@ -841,125 +882,155 @@ pub fn update_with_report(
     normalize_index(&mut index);
 
     // Existing subsystems whose index entry changed; those with a changed card join below.
-    let mut updated_ids: std::collections::HashSet<String> = persisted_entries(&index)?
+    let mut changed: std::collections::BTreeSet<String> = persisted_entries(&index)?
         .into_iter()
         .filter(|(id, entry)| old_entries.get(id).is_some_and(|old| old != entry))
         .map(|(id, _)| id)
         .collect();
 
     // Render everything in memory; generator-owned cards only.
-    let mut rendered: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut project_files: Vec<String> = Vec::new();
     for sub in &index.subsystems {
         let Some(card) = safe_join(&base_dir, &sub.l1_path) else {
             continue;
         };
-        let owned = new_ids.contains(&sub.id) || pristine_ids.contains(&sub.id);
-        if owned {
-            let content = card_content(&card, sub, analysis, "update", &mut git, &mut cards);
-            let on_disk = cached_card(&mut cards, &card);
-            if !new_ids.contains(&sub.id) && on_disk != Some(content.as_str()) {
-                updated_ids.insert(sub.id.clone());
+        // Subsystems the detector no longer finds keep their entry and card as they are.
+        if !matched_existing_ids.contains(&sub.id) {
+            continue;
+        }
+        let is_new = new_ids.contains(&sub.id);
+        let ownership = if is_new {
+            Ownership::Generated
+        } else {
+            let mut candidates: Vec<(&SubsystemInfo, &ProjectAnalysis)> = vec![(sub, analysis)];
+            if let Some(old) = old_subsystems.get(&sub.id) {
+                candidates.push((old, &old_analysis));
             }
-            rendered.push((card, content));
-        } else if let Some(disk) = cached_card(&mut cards, &card) {
-            if let Some(migrated) = git.migrate_legacy_dir_blob_sha(disk, &analysis.root_dir) {
-                updated_ids.insert(sub.id.clone());
-                rendered.push((card, migrated));
+            classify_card(cached_card(&mut cards, &card), &candidates)
+        };
+        let shown = match &ownership {
+            Ownership::Edited => continue,
+            Ownership::Generated => sub.clone(),
+            Ownership::GeneratedWithHeader(header) => header.apply(sub),
+        };
+        let role = "update";
+        let model = shown.summary_model.as_deref().unwrap_or("none");
+        let comparable = render_subsystem_card_okf(&shown, analysis, None, role, model);
+        let content = match cached_card(&mut cards, &card) {
+            Some(disk) if same_card(disk, &comparable) => disk.to_string(),
+            _ => render_card_for(&shown, analysis, role, &git),
+        };
+        if file_differs(&card, &content) {
+            if !is_new {
+                changed.insert(sub.id.clone());
             }
+            files.push((card, content));
         }
     }
     let commands_path = base_dir.join(COMMANDS_REL_PATH);
-    let remove_commands = plan_commands_file_update(&commands_path, analysis, &mut rendered);
-    let differs =
-        |path: &Path, content: &str| fs::read(path).ok().as_deref() != Some(content.as_bytes());
-    let l0_md_path = base_dir.join("L0_index.md");
-    let changed = !superseded_cards.is_empty()
-        || remove_commands
-        || pruned_count > 0
-        || differs(&l0_path, &render_l0_json(&index)?)
-        || differs(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))
-        || rendered.iter().any(|(p, c)| differs(p, c));
+    let mut removals = removals_cards;
+    if analysis.commands.is_empty() {
+        if commands_path.exists() {
+            removals.push(commands_path.clone());
+            project_files.push(COMMANDS_REL_PATH.to_string());
+        }
+    } else {
+        let text = render_commands_markdown(analysis);
+        if file_differs(&commands_path, &text) {
+            files.push((commands_path, text));
+            project_files.push(COMMANDS_REL_PATH.to_string());
+        }
+    }
+    if let Some(mode) = opts.agents_md {
+        let path = analysis.root_dir.join("AGENTS.md");
+        let text = render_root_agents_md(&analysis.root_dir, &analysis.name, mode);
+        if file_differs(&path, &text) {
+            files.push((path, text));
+            project_files.push("AGENTS.md".to_string());
+        }
+    }
 
-    if changed {
+    // The index and its markdown twin. `updated_at` and the generator stamp move only with
+    // a change of the index itself: repairing a card or `commands.md` leaves them alone.
+    let l0_md_path = base_dir.join("L0_index.md");
+    let index_differs = file_differs(&l0_path, &render_l0_json(&index)?)
+        || file_differs(&l0_md_path, &render_l0_markdown(&index, &index.updated_at));
+    if index_differs {
         index.updated_at = chrono_like_date();
         index.generator = Some(GeneratorStamp::current());
-        for (path, content) in &rendered {
-            write_if_changed(path, content)?;
+        if file_differs(&l0_md_path, &render_l0_markdown(&index, &index.updated_at)) {
+            files.push((l0_md_path, render_l0_markdown(&index, &index.updated_at)));
+            project_files.push("L0_index.md".to_string());
         }
-        if remove_commands {
-            remove_commands_file(&commands_path);
-        }
-        for card in &superseded_cards {
-            let _ = fs::remove_file(card);
-        }
-        write_if_changed(&l0_path, &render_l0_json(&index)?)?;
-        write_if_changed(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))?;
+        files.push((l0_path, render_l0_json(&index)?));
+        project_files.push("L0_index.json".to_string());
     }
 
-    if let Some(mode) = agents_md {
-        update_or_create_root_agents_md(&analysis.root_dir, &analysis.name, mode)?;
-    }
-
-    Ok(UpdateReport {
-        stats: UpdateStats {
-            added: added_count,
-            updated: updated_ids.len(),
-            pruned: pruned_count,
+    let pruned = pruned_ids.len();
+    Ok(UpdatePlan {
+        report: UpdateReport {
+            stats: UpdateStats {
+                added: new_ids.len(),
+                updated: changed.len(),
+                pruned,
+            },
+            pruned_ids,
         },
-        pruned_ids,
+        changed_ids: changed.into_iter().collect(),
+        new_ids,
+        project_files,
+        files,
+        removals,
+        index,
     })
 }
 
-/// `analysis` under the project's settled name, so that a clone in a directory with another
-/// name renders the same files. A name declared in a manifest always wins. A name taken from
-/// the directory wins only when it is also the repository name in the Git remote (which
-/// repairs an index created in an oddly named directory); otherwise the name recorded in the
-/// index does.
-fn with_settled_name(analysis: &ProjectAnalysis, index: &L0Index) -> ProjectAnalysis {
-    let mut analysis = analysis.clone();
-    let from_directory =
-        analysis.name == crate::analysis::detector::fallback_project_name(&analysis.root_dir);
-    if from_directory && !index.project.is_empty() && index.project != analysis.name {
-        let url = SystemGitBackend::new().remote_url(&analysis.root_dir);
-        let is_repo_name = url.ok().flatten().is_some_and(|url| {
-            let url = url.trim().trim_end_matches('/');
-            let url = url.strip_suffix(".git").unwrap_or(url);
-            url.rsplit(['/', ':', '\\']).next() == Some(analysis.name.as_str())
-        });
-        if !is_repo_name {
-            analysis.name = index.project.clone();
-        }
-    }
-    analysis
-}
-
-/// Locate the corresponding project even when analysis starts below the repository root.
-fn main_project_path(project: &Path) -> Option<std::path::PathBuf> {
-    let project = project.canonicalize().ok()?;
-    let root = project
-        .ancestors()
-        .find(|path| path.join(".git").exists())?;
-    let relative = project.strip_prefix(root).ok()?;
-    main_checkout_path(root).map(|main| main.join(relative))
-}
-
-fn subsystem_source_exists(root: &Path, sub: &SubsystemInfo) -> Result<bool> {
-    for relative in sub
-        .files
-        .iter()
-        .map(|file| file.path.as_str())
-        .chain(sub.key_files.iter().map(String::as_str))
+/// Name `analysis` should carry in a project whose index recorded `recorded`: a name declared
+/// by a manifest always wins; a name derived from the directory is replaced by the recorded
+/// one, so a clone in a directory with another name renders the same files. Call before the
+/// subsystems are built: heuristic summaries embed the name.
+pub fn settle_name(analysis: &mut ProjectAnalysis, recorded: &str) {
+    if analysis.name_source == NameSource::Declared
+        || recorded.is_empty()
+        || analysis.name == recorded
     {
-        if let Some(path) = safe_join(root, relative) {
-            if path
-                .try_exists()
-                .with_context(|| format!("Cannot inspect source {}", path.display()))?
-            {
-                return Ok(true);
-            }
-        }
+        return;
     }
-    Ok(false)
+    let derived = format!("Проект {}", analysis.name);
+    if analysis.description == derived {
+        analysis.description = format!("Проект {recorded}");
+    }
+    analysis.name = recorded.to_string();
+}
+
+/// Whether the index was written with `rtk`-prefixed commands: `Some(true)` if any recorded
+/// command, test command or rule carries the prefix, `Some(false)` if commands are recorded
+/// without it, `None` when the index records no command at all.
+pub fn recorded_rtk(index: &L0Index) -> Option<bool> {
+    let c = &index.commands;
+    let commands: Vec<&str> = [&c.build, &c.test, &c.lint, &c.fmt, &c.run]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(c.custom.values().map(String::as_str))
+        .chain(
+            index
+                .subsystems
+                .iter()
+                .filter_map(|s| s.test_command.as_deref()),
+        )
+        .collect();
+    if commands.is_empty() {
+        return None;
+    }
+    Some(commands.iter().any(|cmd| cmd.starts_with("rtk ")))
+}
+
+/// Whether the index looks like it was built with `--deep`: a plain detection records at
+/// most 10 symbols per subsystem, a deep one up to 30.
+pub fn recorded_deep(index: &L0Index) -> bool {
+    index.subsystems.iter().any(|s| s.key_symbols.len() > 10)
 }
 
 /// Index entries by id as they are persisted: in-memory-only fields do not count.
@@ -999,77 +1070,6 @@ fn merge_detected(existing: &mut SubsystemInfo, new_sub: &SubsystemInfo) {
     existing.test_command = new_sub.test_command.clone();
     existing.tokens = new_sub.tokens;
     existing.parent = new_sub.parent.clone();
-}
-
-/// [`update`] restricted to one subsystem: merges `fresh` into the index entry with the same
-/// id exactly like `update` does, re-renders its L1 card when it is untouched generator
-/// output, and refreshes the project-level fields (commands, entrypoints, rules) with
-/// `cli/commands.md`, `L0_index.json` and `L0_index.md`. Other subsystems and their cards
-/// are left alone. Returns `Ok(false)`, writing nothing, when the index has no such entry
-/// (or is missing): the caller must run a full `update` instead.
-pub fn update_subsystem(
-    analysis: &ProjectAnalysis,
-    fresh: &SubsystemInfo,
-    knowledge_dir: &Path,
-) -> Result<bool> {
-    let l0_path = knowledge_dir.join("L0_index.json");
-    if !l0_path.is_file() {
-        return Ok(false);
-    }
-    let mut index = L0Index::load_from_file(&l0_path)?;
-    let Some(pos) = index.subsystems.iter().position(|s| s.id == fresh.id) else {
-        return Ok(false);
-    };
-    let analysis = &with_settled_name(analysis, &index);
-    index.project = analysis.name.clone();
-    let old_analysis = ProjectAnalysis {
-        commands: index.commands.clone(),
-        ..analysis.clone()
-    };
-    let mut cards = CardCache::new();
-    let card = safe_join(knowledge_dir, &index.subsystems[pos].l1_path);
-    let pristine = card
-        .as_deref()
-        .is_some_and(|c| card_is_pristine(c, &index.subsystems[pos], &old_analysis, &mut cards));
-    index.commands = analysis.commands.clone();
-    index.entrypoints = analysis.root_entrypoints.clone();
-    index.core_rules = analysis.rules.clone();
-    merge_detected(&mut index.subsystems[pos], fresh);
-    normalize_index(&mut index);
-
-    let mut rendered: Vec<(std::path::PathBuf, String)> = Vec::new();
-    if let (true, Some(card)) = (pristine, card) {
-        let sub = index
-            .subsystems
-            .iter()
-            .find(|s| s.id == fresh.id)
-            .context("subsystem vanished from the index")?;
-        let mut git = GitCtx::new(&analysis.root_dir);
-        let content = card_content(&card, sub, analysis, "update", &mut git, &mut cards);
-        rendered.push((card, content));
-    }
-    let commands_path = knowledge_dir.join(COMMANDS_REL_PATH);
-    let remove_commands = plan_commands_file_update(&commands_path, analysis, &mut rendered);
-    let differs =
-        |path: &Path, content: &str| fs::read(path).ok().as_deref() != Some(content.as_bytes());
-    let l0_md_path = knowledge_dir.join("L0_index.md");
-    let changed = remove_commands
-        || differs(&l0_path, &render_l0_json(&index)?)
-        || differs(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))
-        || rendered.iter().any(|(p, c)| differs(p, c));
-    if changed {
-        index.updated_at = chrono_like_date();
-        index.generator = Some(GeneratorStamp::current());
-        for (path, content) in &rendered {
-            write_if_changed(path, content)?;
-        }
-        if remove_commands {
-            remove_commands_file(&commands_path);
-        }
-        write_if_changed(&l0_path, &render_l0_json(&index)?)?;
-        write_if_changed(&l0_md_path, &render_l0_markdown(&index, &index.updated_at))?;
-    }
-    Ok(true)
 }
 
 /// New summary for one subsystem, merged by [`apply_summaries`].
@@ -1118,7 +1118,6 @@ pub fn apply_summaries(
         );
     }
     // Cards were rendered with the commands recorded in the index, not today's analysis.
-    let analysis = &with_settled_name(analysis, &index);
     let card_analysis = ProjectAnalysis {
         commands: index.commands.clone(),
         ..analysis.clone()
@@ -1313,36 +1312,6 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
 }
 
 const COMMANDS_REL_PATH: &str = "cli/commands.md";
-
-fn plan_commands_file_update(
-    commands_path: &Path,
-    analysis: &ProjectAnalysis,
-    rendered: &mut Vec<(std::path::PathBuf, String)>,
-) -> bool {
-    if analysis.commands.is_empty() {
-        return commands_path.exists();
-    }
-    rendered.push((
-        commands_path.to_path_buf(),
-        render_commands_markdown(analysis),
-    ));
-    false
-}
-
-/// Whether `cli/commands.md` lists exactly `commands`, as recorded in the index next to it.
-/// Judged against the index and not a fresh analysis, so the verdict does not depend on the
-/// machine (`rtk` prefix). The header is skipped: it repeats index fields `update` keeps.
-fn commands_file_matches(commands_path: &Path, commands: &ProjectCommands) -> bool {
-    let disk = fs::read_to_string(commands_path).ok();
-    if commands.is_empty() {
-        return disk.is_none();
-    }
-    disk.is_some_and(|text| {
-        let text = crate::storage::normalize_line_endings(&text);
-        let tables = text.find("\n## ").map_or("", |at| &text[at..]);
-        tables.trim_end() == render_command_tables(commands).trim_end()
-    })
-}
 
 fn remove_commands_file(commands_path: &Path) {
     let _ = fs::remove_file(commands_path);
@@ -1662,6 +1631,8 @@ mod tests {
             rules: Vec::new(),
             detected_token_map: Default::default(),
             file_cache: None,
+            name_source: Default::default(),
+            skipped_untracked: Vec::new(),
             root_entrypoints: Vec::new(),
             commands: crate::storage::ProjectCommands::default(),
             detected_modules: Vec::new(),
@@ -1743,6 +1714,8 @@ mod tests {
             rules: Vec::new(),
             detected_token_map: Default::default(),
             file_cache: None,
+            name_source: Default::default(),
+            skipped_untracked: Vec::new(),
             root_entrypoints: Vec::new(),
             commands: commands.clone(),
             detected_modules: Vec::new(),
@@ -1801,6 +1774,8 @@ mod tests {
             rules: Vec::new(),
             detected_token_map: Default::default(),
             file_cache: None,
+            name_source: Default::default(),
+            skipped_untracked: Vec::new(),
             root_entrypoints: Vec::new(),
             commands: crate::storage::ProjectCommands::default(),
             detected_modules: Vec::new(),
@@ -2045,6 +2020,7 @@ mod tests {
                 with_rtk: false,
                 split_threshold_tokens: threshold,
                 scope: Default::default(),
+                tracked_only: false,
             },
         )
         .unwrap()
@@ -2335,34 +2311,20 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_git_ctx_matches_legacy_source_shas_and_staleness() {
+    fn snapshot_git_ctx_matches_per_path_git_source() {
         let root = git_repo("snapctx");
         let kd = root.join(".context-init/knowledge");
         let (analysis, subs) = deterministic(&root);
         generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        // Dirty one source so staleness differs between subsystems.
-        let first = subs[0]
-            .files
-            .first()
-            .map(|f| f.path.clone())
-            .expect("subsystem with files");
-        let mut text = fs::read_to_string(root.join(&first)).unwrap();
-        text.push_str("\n// dirty\n");
-        fs::write(root.join(&first), text).unwrap();
+        // A draft nobody tracks must not enter the recorded hash.
+        fs::write(root.join("src/api/draft.txt"), "draft\n").unwrap();
 
-        let mut ctx = GitCtx::new(&root);
-        assert!(ctx.snapshot.is_some());
+        let ctx = GitCtx::new(&root);
         for sub in &subs {
             let dir = subsystem_directory(sub);
             assert_eq!(ctx.source(&root, &dir), git_source(&root, &dir), "{dir}");
-            let disk = fs::read_to_string(kd.join(&sub.l1_path)).unwrap();
-            assert_eq!(
-                ctx.is_git_stale(&disk, &root),
-                is_git_stale(&disk, &root),
-                "{}",
-                sub.id
-            );
         }
+        assert!(ctx.snapshot().is_some());
 
         let mut cache = CardCache::new();
         audit_with_cache(&analysis, &kd, &mut cache).unwrap();
@@ -2412,30 +2374,35 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// `edit -> update -> commit -> update` leaves nothing for `check` to report and writes
+    /// nothing the second time.
     #[test]
     fn one_edit_commit_update_cycle_leaves_cards_fresh() {
-        use crate::git::{check_card_staleness, SystemGitBackend};
         let root = git_repo("fresh_cycle");
         let kd = root.join(".context-init/knowledge");
         let (analysis, subs) = deterministic(&root);
         generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
         fs::write(
             root.join("src/api/mod.rs"),
-            "pub fn run_api() -> u32 {\n    41\n}\n",
+            "pub fn run_api() -> u32 {\n    41\n}\npub fn added_api() {}\n",
         )
         .unwrap();
-        // `update` on the dirty tree first (blob already describes the edit), then commit.
         let (analysis, subs) = deterministic(&root);
+        assert!(
+            !plan(&analysis, &subs, &kd).is_empty(),
+            "a new symbol is drift"
+        );
         update(&analysis, &subs, &kd, None).unwrap();
+        assert!(plan(&analysis, &subs, &kd).is_empty());
         git(&root, &["commit", "-q", "-am", "edit api"]);
+        let before = snapshot(&kd, &[]);
         let (analysis, subs) = deterministic(&root);
+        assert!(plan(&analysis, &subs, &kd).is_empty());
         update(&analysis, &subs, &kd, None).unwrap();
-        for sub in &subs {
-            let text = fs::read_to_string(kd.join(&sub.l1_path)).unwrap();
-            let card = crate::openviking::OkfCard::parse(&text).unwrap();
-            let report = check_card_staleness(&SystemGitBackend::new(), &root, &card).unwrap();
-            assert!(!report.stale, "{} stale after update: {report:?}", sub.id);
-        }
+        assert!(
+            before == snapshot(&kd, &[]),
+            "update after the commit wrote"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2662,14 +2629,14 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A rebase or shallow clone leaves cards pointing at a commit this repository no longer
+    /// has: the provenance is not content, so nothing is drift and nothing is rewritten.
     #[test]
-    fn update_restamps_cards_whose_recorded_commit_vanished() {
-        use crate::git::{check_card_staleness, SystemGitBackend};
+    fn cards_whose_recorded_commit_vanished_are_left_alone() {
         let root = git_repo("vanished_commit");
         let kd = root.join(".context-init/knowledge");
         let (analysis, subs) = deterministic(&root);
         generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        // A rebase or shallow clone leaves cards pointing at a commit this repo no longer has.
         for sub in &subs {
             let path = kd.join(&sub.l1_path);
             let text = fs::read_to_string(&path).unwrap();
@@ -2677,13 +2644,10 @@ mod tests {
             let cut = text.replace(&card.frontmatter.source.commit_sha, &"deadbeef".repeat(5));
             fs::write(&path, cut).unwrap();
         }
+        let before = snapshot(&kd, &[]);
+        assert!(plan(&analysis, &subs, &kd).is_empty());
         update(&analysis, &subs, &kd, None).unwrap();
-        for sub in &subs {
-            let text = fs::read_to_string(kd.join(&sub.l1_path)).unwrap();
-            let card = crate::openviking::OkfCard::parse(&text).unwrap();
-            let report = check_card_staleness(&SystemGitBackend::new(), &root, &card).unwrap();
-            assert!(!report.stale, "{} stale: {report:?}", sub.id);
-        }
+        assert!(before == snapshot(&kd, &[]), "update rewrote cards");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2787,122 +2751,8 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    fn stamp_40hex_hand_edited_card(
-        root: &Path,
-        kd: &Path,
-        sub: &SubsystemInfo,
-    ) -> std::path::PathBuf {
-        let card_path = kd.join(&sub.l1_path);
-        let text = fs::read_to_string(&card_path).unwrap();
-        let mut card = crate::openviking::OkfCard::parse(&text).unwrap();
-        let dir = card.frontmatter.directory.clone();
-        let spec = if dir == "." {
-            "HEAD^{tree}".to_string()
-        } else {
-            format!("HEAD:{dir}")
-        };
-        let native_sha = git_out(root, &["rev-parse", &spec]);
-        assert_eq!(native_sha.len(), 40);
-        card.frontmatter.source.blob_sha = native_sha;
-        card.body = format!("# Подсистема: {}\n\nCustom human notes.\n", sub.name);
-        fs::write(&card_path, card.to_markdown()).unwrap();
-        card_path
-    }
-
-    #[test]
-    fn update_migrates_clean_hand_edited_40hex_dir_card_without_touching_body() {
-        use crate::git::{check_card_staleness, SystemGitBackend};
-        let root = quiet_root("migrate_clean_40hex");
-        fs::write(root.join("src/api/extra.rs"), "pub fn extra() {}\n").unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "init"]);
-        let kd = root.join(".context-init/knowledge");
-        let (analysis, subs) = deterministic(&root);
-        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "kb"]);
-
-        let target = subs
-            .iter()
-            .find(|s| subsystem_directory(s) == "src/api")
-            .unwrap();
-        let card_path = stamp_40hex_hand_edited_card(&root, &kd, target);
-        let original_commit =
-            crate::openviking::OkfCard::parse(&fs::read_to_string(&card_path).unwrap())
-                .unwrap()
-                .frontmatter
-                .source
-                .commit_sha;
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "legacy 40hex card"]);
-
-        let (analysis, subs) = deterministic(&root);
-        update(&analysis, &subs, &kd, None).unwrap();
-
-        let migrated_text = fs::read_to_string(&card_path).unwrap();
-        let migrated = crate::openviking::OkfCard::parse(&migrated_text).unwrap();
-        assert!(
-            migrated.body.contains("Custom human notes."),
-            "{}",
-            migrated.body
-        );
-        assert_eq!(migrated.frontmatter.source.blob_sha.len(), 64);
-        assert_eq!(migrated.frontmatter.source.commit_sha, original_commit);
-        let report = check_card_staleness(&SystemGitBackend::new(), &root, &migrated).unwrap();
-        assert!(!report.stale, "{report:?}");
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn update_does_not_migrate_dirty_hand_edited_40hex_dir_card() {
-        use crate::git::{check_card_staleness, SystemGitBackend};
-        let root = quiet_root("migrate_dirty_40hex");
-        fs::write(root.join("src/api/extra.rs"), "pub fn extra() {}\n").unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "init"]);
-        let kd = root.join(".context-init/knowledge");
-        let (analysis, subs) = deterministic(&root);
-        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "kb"]);
-
-        let target = subs
-            .iter()
-            .find(|s| subsystem_directory(s) == "src/api")
-            .unwrap();
-        let card_path = stamp_40hex_hand_edited_card(&root, &kd, target);
-        let old_sha = crate::openviking::OkfCard::parse(&fs::read_to_string(&card_path).unwrap())
-            .unwrap()
-            .frontmatter
-            .source
-            .blob_sha;
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "legacy 40hex card"]);
-
-        // Dirty a source file inside the tracked directory before running `update`.
-        fs::write(
-            root.join("src/api/mod.rs"),
-            "pub fn run_api() -> u32 {\n    99\n}\n",
-        )
-        .unwrap();
-
-        let (analysis, subs) = deterministic(&root);
-        update(&analysis, &subs, &kd, None).unwrap();
-
-        let after =
-            crate::openviking::OkfCard::parse(&fs::read_to_string(&card_path).unwrap()).unwrap();
-        assert_eq!(after.frontmatter.source.blob_sha, old_sha);
-        assert_eq!(after.frontmatter.source.blob_sha.len(), 40);
-        let report = check_card_staleness(&SystemGitBackend::new(), &root, &after).unwrap();
-        assert!(report.stale, "{report:?}");
-        let _ = fs::remove_dir_all(&root);
-    }
-
     #[test]
     fn update_idempotent_on_root_subsystem_even_when_agents_md_changes() {
-        use crate::git::{check_card_staleness, SystemGitBackend};
         let root = std::env::temp_dir().join(format!(
             "test_root_idemp_{}_{}",
             std::process::id(),
@@ -2940,14 +2790,7 @@ mod tests {
         let (analysis, subs) = deterministic(&root);
         update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
         assert_eq!(git_out(&root, &["status", "--porcelain"]), "");
-        for sub in &subs {
-            let card = crate::openviking::OkfCard::parse(
-                &fs::read_to_string(kd.join(&sub.l1_path)).unwrap(),
-            )
-            .unwrap();
-            let report = check_card_staleness(&SystemGitBackend::new(), &root, &card).unwrap();
-            assert!(!report.stale, "{} stale: {report:?}", sub.id);
-        }
+        assert!(plan(&analysis, &subs, &kd).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3064,35 +2907,6 @@ mod tests {
     }
 
     #[test]
-    fn update_subsystem_skips_and_removes_empty_commands_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir_all(root.join("scripts")).unwrap();
-        fs::write(root.join("scripts/hello.sh"), "#!/bin/sh\necho hi\n").unwrap();
-        fs::write(
-            root.join("mise.toml"),
-            "[tasks.test]\nrun = \"sh scripts/hello.sh\"\n",
-        )
-        .unwrap();
-
-        let kd = root.join(".context-init/knowledge");
-        let (analysis, subs) = deterministic(root);
-        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        assert!(kd.join("cli/commands.md").exists());
-
-        fs::remove_file(root.join("mise.toml")).unwrap();
-        let (analysis, subs) = deterministic(root);
-        let sub = subs.first().expect("subsystem must exist");
-        assert!(update_subsystem(&analysis, sub, &kd).unwrap());
-        assert!(!kd.join("cli/commands.md").exists());
-        assert!(!kd.join("cli").exists());
-
-        // Subsequent update_subsystem with no commands keeps cli/commands.md absent.
-        assert!(update_subsystem(&analysis, sub, &kd).unwrap());
-        assert!(!kd.join("cli/commands.md").exists());
-    }
-
-    #[test]
     fn generate_and_update_do_not_emit_placeholder_adr() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -3153,37 +2967,46 @@ mod tests {
         (root, kd)
     }
 
-    /// Ids of the subsystems whose card Git reports stale.
+    /// What `update --prune` would change, as `check` reports it: the subsystems whose entry
+    /// or card changes, and the new ones.
     fn stale_ids(root: &Path, kd: &Path) -> Vec<String> {
-        let index = L0Index::load_from_file(&kd.join("L0_index.json")).unwrap();
-        index
-            .subsystems
-            .iter()
-            .filter(|s| is_git_stale(&fs::read_to_string(kd.join(&s.l1_path)).unwrap(), root))
-            .map(|s| s.id.clone())
-            .collect()
+        let (analysis, subs) = deterministic(root);
+        let plan = plan(&analysis, &subs, kd);
+        let mut ids = plan.changed_ids;
+        ids.extend(plan.new_ids);
+        ids
     }
 
-    /// Reverting only `cli/commands.md` after `update` (as agents used to) must not pass
-    /// `check`: otherwise every later `update` shows the same diff again.
+    fn plan(analysis: &ProjectAnalysis, subs: &[SubsystemInfo], kd: &Path) -> UpdatePlan {
+        let opts = PlanOptions {
+            prune: true,
+            ..PlanOptions::default()
+        };
+        plan_update(analysis, subs, kd, &opts).unwrap()
+    }
+
+    /// Reverting only `cli/commands.md` after `update` (as agents used to) is drift, and
+    /// `update` repairs it: otherwise every later `update` shows the same diff again.
     #[test]
-    fn audit_reports_commands_file_that_disagrees_with_the_index() {
+    fn plan_reports_commands_file_that_disagrees_with_the_index() {
         let (root, kd) = committed_kb("commands_drift");
         let commands = kd.join("cli/commands.md");
         let (analysis, subs) = deterministic(&root);
-        assert!(audit(&analysis, &kd).unwrap().format_issues.is_empty());
+        assert!(plan(&analysis, &subs, &kd).is_empty());
 
         let text = fs::read_to_string(&commands).unwrap();
         let reverted: Vec<&str> = text.lines().filter(|l| !l.contains("nightly")).collect();
         fs::write(&commands, reverted.join("\n")).unwrap();
-        let issues = audit(&analysis, &kd).unwrap().format_issues;
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        assert!(issues[0].starts_with("cli/commands.md:"), "{issues:?}");
+        let drift = plan(&analysis, &subs, &kd);
+        assert_eq!(drift.project_files, vec!["cli/commands.md"], "{drift:?}");
         fs::remove_file(&commands).unwrap();
-        assert_eq!(audit(&analysis, &kd).unwrap().format_issues.len(), 1);
+        assert_eq!(
+            plan(&analysis, &subs, &kd).project_files,
+            vec!["cli/commands.md"]
+        );
 
         update(&analysis, &subs, &kd, None).unwrap();
-        assert!(audit(&analysis, &kd).unwrap().format_issues.is_empty());
+        assert!(plan(&analysis, &subs, &kd).is_empty());
         assert_eq!(git_out(&root, &["status", "--porcelain"]), "");
         let _ = fs::remove_dir_all(&root);
     }
@@ -3195,9 +3018,10 @@ mod tests {
         assert!(subs.len() > 1);
         assert_eq!(update(&analysis, &subs, &kd, None).unwrap(), (0, 0));
 
+        // A body edit renders no differently; a new public symbol does.
         fs::write(
             root.join("src/api/mod.rs"),
-            "pub fn run_api() -> u32 {\n    3\n}\n",
+            "pub fn run_api() -> u32 {\n    3\n}\npub fn extra_api() {}\n",
         )
         .unwrap();
         let (analysis, subs) = deterministic(&root);
@@ -3285,45 +3109,226 @@ mod tests {
             ],
         );
         let kd = clone.join(".context-init/knowledge");
-        let (analysis, subs) = deterministic(&clone);
+        let (analysis, _) = deterministic(&clone);
         assert_eq!(analysis.name, "demo-clone");
+        // The pipeline settles the name before the subsystems are built.
+        let mut analysis = analysis;
+        settle_name(
+            &mut analysis,
+            &L0Index::load_from_file(&kd.join("L0_index.json"))
+                .unwrap()
+                .project,
+        );
+        assert_eq!(analysis.name, "demo");
+        let subs = crate::analysis::subsystems::build_deterministic(&analysis);
         update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
-        assert_eq!(git_out(&clone, &["status", "--porcelain"]), "");
-        assert!(update_subsystem(&analysis, &subs[0], &kd).unwrap());
         assert_eq!(git_out(&clone, &["status", "--porcelain"]), "");
     }
 
-    /// An index created in an oddly named directory is repaired where the directory carries
-    /// the repository name, or as soon as a manifest declares a name.
+    /// A name declared by a manifest wins over the recorded one; a name taken from the
+    /// directory never does. The remote is not consulted.
     #[test]
-    fn update_repairs_a_recorded_name_that_is_not_the_repository_name() {
+    fn declared_name_wins_and_directory_name_never_does() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("demo");
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/a.md"), "# A\n").unwrap();
         git(&root, &["init", "-q"]);
-        let kd = root.join(".context-init/knowledge");
-        let (analysis, subs) = deterministic(&root);
-        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
-        let l0 = kd.join("L0_index.json");
-        let mut index = L0Index::load_from_file(&l0).unwrap();
-        index.project = "20-chore-branch".to_string();
-        fs::write(&l0, render_l0_json(&index).unwrap()).unwrap();
+        git(
+            &root,
+            &["remote", "add", "origin", "git@example.com:team/demo.git"],
+        );
+        let (mut analysis, _) = deterministic(&root);
+        assert_eq!(analysis.name_source, NameSource::Fallback);
+        settle_name(&mut analysis, "recorded-name");
+        assert_eq!(analysis.name, "recorded-name");
+        assert_eq!(analysis.description, "Проект recorded-name");
+        settle_name(&mut analysis, "");
+        assert_eq!(
+            analysis.name, "recorded-name",
+            "an empty record changes nothing"
+        );
 
-        let updated_name = || {
-            let (analysis, subs) = deterministic(&root);
-            update(&analysis, &subs, &kd, None).unwrap();
-            L0Index::load_from_file(&l0).unwrap().project
-        };
-        assert_eq!(updated_name(), "20-chore-branch", "nothing to trust more");
-        let url = "git@example.com:team/demo.git";
-        git(&root, &["remote", "add", "origin", url]);
-        assert_eq!(updated_name(), "demo");
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"declared\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
-        assert_eq!(updated_name(), "declared");
+        let (mut analysis, _) = deterministic(&root);
+        assert_eq!(analysis.name_source, NameSource::Declared);
+        settle_name(&mut analysis, "recorded-name");
+        assert_eq!(analysis.name, "declared");
+    }
+
+    /// Planning reads the disk and writes nothing.
+    #[test]
+    fn plan_update_writes_nothing() {
+        let root = quiet_root("plan_pure");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        fs::write(
+            root.join("src/api/mod.rs"),
+            "pub fn run_api() -> u32 {\n    1\n}\npub fn added() {}\n",
+        )
+        .unwrap();
+        let before = snapshot(&kd, &[]);
+        let (analysis, subs) = deterministic(&root);
+        let drift = plan(&analysis, &subs, &kd);
+        assert!(!drift.is_empty());
+        assert_eq!(drift.changed_ids, vec!["src_api"]);
+        assert!(before == snapshot(&kd, &[]), "planning wrote");
+        apply_plan(&drift).unwrap();
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two LLM runs merged in Git leave a card whose title, summary and tags are not the
+    /// index's. That is generator output, not a hand edit: its structure must stay
+    /// refreshable (the real `agents` and `scripts` cards of `ai-dotfiles` were frozen
+    /// forever), and the fields that disagree are kept as the card has them.
+    #[test]
+    fn card_with_header_from_another_summary_is_still_refreshed() {
+        let root = quiet_root("header_card");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let l0 = kd.join("L0_index.json");
+        let mut index = L0Index::load_from_file(&l0).unwrap();
+        let entry = index
+            .subsystems
+            .iter_mut()
+            .find(|s| s.id == "src_api")
+            .unwrap();
+        entry.summary = "Сводка из другого запуска.".to_string();
+        entry.tags = vec!["other".to_string(), "run".to_string()];
+        entry.summary_source = SummarySource::Llm;
+        entry.summary_model = Some("local".to_string());
+        fs::write(&l0, render_l0_json(&index).unwrap()).unwrap();
+        fs::write(
+            kd.join("L0_index.md"),
+            render_l0_markdown(&index, &index.updated_at),
+        )
+        .unwrap();
+        let card = kd.join("subsystems/src_api.md");
+        let before = fs::read_to_string(&card).unwrap();
+
+        // Nothing changed in the sources: the disagreement alone is not drift.
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+
+        fs::write(
+            root.join("src/api/mod.rs"),
+            "pub fn run_api() -> u32 {\n    1\n}\npub fn added() {}\n",
+        )
+        .unwrap();
+        let (analysis, subs) = deterministic(&root);
+        assert_eq!(plan(&analysis, &subs, &kd).changed_ids, vec!["src_api"]);
+        update(&analysis, &subs, &kd, None).unwrap();
+        let after = fs::read_to_string(&card).unwrap();
+        assert_ne!(before, after);
+        assert!(after.contains("added"), "{after}");
+        assert!(
+            after.contains(
+                &before
+                    .lines()
+                    .find(|l| l.contains("Теги"))
+                    .unwrap()
+                    .to_string()
+            ),
+            "the card keeps its own tags: {after}"
+        );
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A hand-edited card is kept and is never drift: `update` could not fix it.
+    #[test]
+    fn hand_edited_card_is_never_drift() {
+        let root = quiet_root("hand_drift");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let card = kd.join("subsystems/src_api.md");
+        let mut text = fs::read_to_string(&card).unwrap();
+        text.push_str("\n## Notes\nhand-written\n");
+        fs::write(&card, &text).unwrap();
+        fs::write(
+            root.join("src/api/mod.rs"),
+            "pub fn run_api() -> u32 {\n    1\n}\npub fn added() {}\n",
+        )
+        .unwrap();
+        let (analysis, subs) = deterministic(&root);
+        // The index entry follows the sources, the card stays.
+        update(&analysis, &subs, &kd, None).unwrap();
+        assert_eq!(fs::read_to_string(&card).unwrap(), text);
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A run interrupted after the card and before the index leaves the card ahead of the
+    /// index; the next run still owns it.
+    #[test]
+    fn card_written_ahead_of_the_index_is_still_owned() {
+        let root = quiet_root("ahead_card");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let old_index = fs::read(kd.join("L0_index.json")).unwrap();
+        fs::write(
+            root.join("src/api/mod.rs"),
+            "pub fn run_api() -> u32 {\n    1\n}\npub fn added() {}\n",
+        )
+        .unwrap();
+        let (analysis, subs) = deterministic(&root);
+        update(&analysis, &subs, &kd, None).unwrap();
+        let card = kd.join("subsystems/src_api.md");
+        let written = fs::read(&card).unwrap();
+        // Roll the index back: the card is now ahead of it.
+        fs::write(kd.join("L0_index.json"), old_index).unwrap();
+        update(&analysis, &subs, &kd, None).unwrap();
+        assert_eq!(fs::read(&card).unwrap(), written);
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An exact id wins over the layout aliases (`src_api` for `api`).
+    #[test]
+    fn exact_id_wins_over_a_layout_alias() {
+        let root = quiet_root("alias_order");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let mut index = L0Index::load_from_file(&kd.join("L0_index.json")).unwrap();
+        let mut plain = index
+            .subsystems
+            .iter()
+            .find(|s| s.id == "src_api")
+            .unwrap()
+            .clone();
+        plain.id = "api".to_string();
+        plain.l1_path = "subsystems/api.md".to_string();
+        index.subsystems.push(plain);
+        fs::write(kd.join("L0_index.json"), render_l0_json(&index).unwrap()).unwrap();
+        let (analysis, subs) = deterministic(&root);
+        let drift = plan(&analysis, &subs, &kd);
+        // `src_api` still matches itself; the stray `api` is not a detected module.
+        assert!(drift.new_ids.is_empty(), "{drift:?}");
+        assert_eq!(drift.report.pruned_ids, vec!["api"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rtk_form_and_depth_are_read_from_the_index() {
+        let mut index = L0Index::default();
+        assert_eq!(recorded_rtk(&index), None);
+        assert!(!recorded_deep(&index));
+        index.commands.test = Some("cargo test".to_string());
+        assert_eq!(recorded_rtk(&index), Some(false));
+        index.commands.custom.insert("x".into(), "rtk echo".into());
+        assert_eq!(recorded_rtk(&index), Some(true));
+        let mut sub = named_sub("a", "s");
+        sub.key_symbols = (0..11).map(|i| format!("fn f{i}()")).collect();
+        index.subsystems.push(sub);
+        assert!(recorded_deep(&index));
     }
 }
