@@ -24,6 +24,7 @@ pub fn run(global: &GlobalArgs, args: &CheckArgs) -> Result<ExitCode> {
     let project = global.load_project(&args.path, None)?;
     let report = pipeline::run_check(&project)?;
     let has_drift = report.has_drift;
+    output::untracked_notice(&report.skipped_untracked);
 
     if global.compact {
         println!("{}", report.compact_line());

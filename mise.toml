@@ -23,6 +23,18 @@ run = "cargo fmt --all"
 description = "Knowledge-base drift check of this repository"
 run = "cargo run --quiet -- check . --exit-code --compact"
 
+[tasks."context:update"]
+description = "Regenerate the knowledge base and AGENTS.md with the binary built from this tree; commit everything it changes"
+run = "cargo run --quiet -- update . --compact --prune"
+
+[tasks."check:fast"]
+description = "Formatting and clippy, without tests"
+run = ["cargo fmt --all --check", "mise run lint"]
+
+[tasks.ship]
+description = "Pre-PR gate: fast checks, tests, knowledge base refresh, drift check"
+run = ["mise run check:fast", "mise run test", "mise run context:update", "mise run check"]
+
 [tasks.install]
 description = "Build release binary and install it to ~/.local/bin atomically"
 run = "mkdir -p ~/.local/bin && cargo build --release --bin context-init && install -m755 target/release/context-init ~/.local/bin/.context-init.new && mv ~/.local/bin/.context-init.new ~/.local/bin/context-init"

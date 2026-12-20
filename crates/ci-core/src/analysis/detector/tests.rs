@@ -19,6 +19,11 @@ fn discover_in(
     discover_subsystems(&ctx, workspace_members, pt, deep, with_rtk, split_threshold)
 }
 
+fn open_scope(root: &Path) -> crate::analysis::scope::ScopeFilter {
+    crate::analysis::scope::ScopeFilter::build(root, &crate::config::ScopeConfig::default())
+        .unwrap()
+}
+
 #[test]
 fn test_parse_cargo_workspace() {
     let toml_sample = r#"
@@ -585,6 +590,7 @@ fn analyze_with_threshold(root: &Path, threshold: usize) -> ProjectAnalysis {
             with_rtk: false,
             split_threshold_tokens: threshold,
             scope: Default::default(),
+            tracked_only: false,
         },
     )
     .expect("Analysis should succeed")
@@ -1100,7 +1106,7 @@ fn test_detect_root_entrypoints_gradle_maven() {
     std::fs::write(dir.path().join("build.gradle.kts"), "").unwrap();
     std::fs::write(dir.path().join("settings.gradle.kts"), "").unwrap();
     std::fs::write(dir.path().join("pom.xml"), "").unwrap();
-    let entrypoints = super::detect_root_entrypoints(dir.path());
+    let entrypoints = super::detect_root_entrypoints(dir.path(), &open_scope(dir.path()));
     assert!(entrypoints.contains(&"build.gradle.kts".to_string()));
     assert!(entrypoints.contains(&"settings.gradle.kts".to_string()));
     assert!(entrypoints.contains(&"pom.xml".to_string()));
@@ -1124,7 +1130,8 @@ run = "./gradlew :app-desktop:run"
 depends = ["build", "test"]
 "#;
     std::fs::write(dir.path().join("mise.toml"), toml).unwrap();
-    let tasks = super::mise::parse_mise_tasks(dir.path()).expect("mise tasks must be parsed");
+    let tasks = super::mise::parse_mise_tasks(dir.path(), &open_scope(dir.path()))
+        .expect("mise tasks must be parsed");
     assert_eq!(tasks.build.as_deref(), Some("mise run build"));
     assert_eq!(tasks.test.as_deref(), Some("mise run test"));
     assert_eq!(
@@ -1157,7 +1164,8 @@ run = "cargo run --example dev"
 run = "cargo build --release"
 "#;
     std::fs::write(dir.path().join("mise.toml"), toml).unwrap();
-    let tasks = super::mise::parse_mise_tasks(dir.path()).expect("mise tasks must be parsed");
+    let tasks = super::mise::parse_mise_tasks(dir.path(), &open_scope(dir.path()))
+        .expect("mise tasks must be parsed");
     // build is None because no build task
     assert_eq!(tasks.build, None);
     // test falls back to check
@@ -1195,15 +1203,15 @@ run = "cargo build --release"
 fn test_parse_mise_tasks_missing_or_no_tasks() {
     let dir = tempfile::tempdir().unwrap();
     // No mise.toml exists
-    assert!(super::mise::parse_mise_tasks(dir.path()).is_none());
+    assert!(super::mise::parse_mise_tasks(dir.path(), &open_scope(dir.path())).is_none());
 
     // mise.toml without [tasks]
     std::fs::write(dir.path().join("mise.toml"), "[tools]\nnode = '20'\n").unwrap();
-    assert!(super::mise::parse_mise_tasks(dir.path()).is_none());
+    assert!(super::mise::parse_mise_tasks(dir.path(), &open_scope(dir.path())).is_none());
 
     // mise.toml with empty [tasks]
     std::fs::write(dir.path().join("mise.toml"), "[tasks]\n").unwrap();
-    assert!(super::mise::parse_mise_tasks(dir.path()).is_none());
+    assert!(super::mise::parse_mise_tasks(dir.path(), &open_scope(dir.path())).is_none());
 }
 
 #[test]
@@ -1222,7 +1230,12 @@ run = "./gradlew extraTask"
     std::fs::write(dir.path().join("mise.toml"), toml).unwrap();
 
     // With rtk
-    let cmds = super::detect_commands(dir.path(), &ProjectType::Rust, true);
+    let cmds = super::detect_commands(
+        dir.path(),
+        &open_scope(dir.path()),
+        &ProjectType::Rust,
+        true,
+    );
     assert_eq!(cmds.build.as_deref(), Some("rtk mise run build"));
     assert_eq!(cmds.test.as_deref(), Some("rtk mise run test"));
     // Language default for Rust lint and fmt preserved, but prefixed with rtk
@@ -1237,7 +1250,12 @@ run = "./gradlew extraTask"
     assert!(!cmds.custom.contains_key("runner"));
 
     // Without rtk
-    let cmds_no_rtk = super::detect_commands(dir.path(), &ProjectType::Rust, false);
+    let cmds_no_rtk = super::detect_commands(
+        dir.path(),
+        &open_scope(dir.path()),
+        &ProjectType::Rust,
+        false,
+    );
     assert_eq!(cmds_no_rtk.build.as_deref(), Some("mise run build"));
     assert_eq!(cmds_no_rtk.test.as_deref(), Some("mise run test"));
     assert_eq!(cmds_no_rtk.lint.as_deref(), Some("cargo clippy"));
@@ -1349,7 +1367,8 @@ include(":features:auth", ":features:billing")
     )
     .unwrap();
 
-    let (ptype, name, ws_members) = super::parse_gradle(dir.path()).unwrap();
+    let (ptype, name, ws_members) =
+        super::parse_gradle(dir.path(), &open_scope(dir.path())).unwrap();
     assert_eq!(ptype, ProjectType::Kotlin);
     assert_eq!(name.as_deref(), Some("parent-guard-test"));
     assert!(ws_members.contains(&"features/auth".to_string()));
@@ -1609,6 +1628,7 @@ fn detector_respects_scope_without_thread_local_across_threads() {
             include: vec![format!("crates/{krate}/**")],
             ..Default::default()
         },
+        tracked_only: false,
     };
     let barrier = std::sync::Barrier::new(2);
     let (a, b) = std::thread::scope(|s| {
@@ -1667,6 +1687,7 @@ fn analyze_with_disk_cache_matches_uncached_and_stays_outside_repo() {
         with_rtk: false,
         split_threshold_tokens: 500,
         scope: Default::default(),
+        tracked_only: false,
     };
     let plain = analyze_project_with(&root, &opts).unwrap();
     let cold = analyze_project_with_cache(&root, &opts, Some(cache_dir.path())).unwrap();

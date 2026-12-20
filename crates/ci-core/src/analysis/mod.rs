@@ -64,6 +64,8 @@ mod tests {
             rules: Vec::new(),
             detected_token_map: Default::default(),
             file_cache: None,
+            name_source: Default::default(),
+            skipped_untracked: Vec::new(),
         }
     }
 

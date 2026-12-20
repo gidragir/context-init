@@ -53,3 +53,23 @@ pub fn analysis_summary(analysis: &ProjectAnalysis) {
 pub fn notice(msg: &str) {
     eprintln!("{} {msg}", "note:".yellow().bold());
 }
+
+/// One line naming up to three untracked files the run left out, and what to do about it.
+/// Silent when there are none.
+pub fn untracked_notice(skipped: &[String]) {
+    if skipped.is_empty() {
+        return;
+    }
+    let shown: Vec<&str> = skipped.iter().take(3).map(String::as_str).collect();
+    let more = skipped.len() - shown.len();
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    notice(&format!(
+        "{} file(s) not tracked by Git are left out: {}{tail}; `git add` your own files and rerun",
+        skipped.len(),
+        shown.join(", ")
+    ));
+}

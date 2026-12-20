@@ -1,5 +1,5 @@
+use crate::analysis::scope::ScopeFilter;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -24,16 +24,16 @@ impl MiseTasks {
     }
 }
 
-pub fn parse_mise_tasks(root: &Path) -> Option<MiseTasks> {
-    let mise_path = if root.join("mise.toml").exists() {
+pub fn parse_mise_tasks(root: &Path, scope: &ScopeFilter) -> Option<MiseTasks> {
+    let mise_path = if scope.exists(&root.join("mise.toml")) {
         root.join("mise.toml")
-    } else if root.join(".mise.toml").exists() {
+    } else if scope.exists(&root.join(".mise.toml")) {
         root.join(".mise.toml")
     } else {
         return None;
     };
 
-    let content = fs::read_to_string(&mise_path).ok()?;
+    let content = scope.read_to_string(&mise_path).ok()?;
     let value: toml::Value = toml::from_str(&content).ok()?;
     let tasks_table = value.get("tasks")?.as_table()?;
 

@@ -88,6 +88,8 @@ rtk context-init update . --compact
 rtk context-init update . --prune --compact
 ```
 
+Новые файлы своего коммита добавь через `git add` до `update`: неотслеживаемые файлы (`??`) база игнорирует (чужие черновики не вызывают дрейф; если файлы пропущены, `update` и `check` назовут до трёх из них). База обновляется только при изменении отображаемого содержимого — правки тел функций и комментариев её не меняют. Всё, что изменил `update`, коммить целиком: `check` и `update` используют один план.
+
 ### 4. Упаковка контекста подсистемы (`pack`)
 ```bash
 # Компактный AST-сжатый пакет (style compact по умолчанию) с бюджетом строк:
@@ -109,29 +111,6 @@ rtk context-init pack <subsystem_id> --compress --max-lines 200 --cursor "cur_..
 rtk context-init init . --deep --with-rtk --compact
 ```
 
-### 6. Регламент выпуска релиза
+### 6. Выпуск релиза (репозиторий context-init)
 
-1. **Бамп версии в `Cargo.toml`:**
-   - Обновить `[workspace.package].version` и версии внутренних зависимостей `ci-core`, `ci-llm`, `ci-mcp`.
-   - Обновить тесты `smoke_version_*` в `crates/ci-*/src/lib.rs`.
-   - Если менялись или объединялись подсистемы, актуализировать `SEARCH_GOLD` в `tests/regression_benchmark.rs`.
-2. **Форматирование, линтинг и тесты:**
-   ```bash
-   rtk cargo fmt --all -- --check
-   rtk cargo clippy --workspace --all-targets -- -D warnings
-   rtk cargo test --workspace
-   ```
-3. **Синхронизация базы знаний (устранение `git_stale`):**
-   ```bash
-   rtk cargo run -- update . --prune --compact
-   rtk git add -A && rtk git commit -m "chore(release): vX.Y.Z"
-   rtk cargo run -- init . --force --compact
-   rtk git add -A && rtk git commit -m "chore(kb): sync knowledge base with release vX.Y.Z"
-   rtk cargo run -- check . --compact --exit-code
-   ```
-4. **Установка и тегирование:**
-   ```bash
-   mise run install
-   rtk git tag -a vX.Y.Z -m "Release vX.Y.Z"
-   rtk git push origin main --tags
-   ```
+Версии, `CHANGELOG.md`, тег и публикацию делает release-plz: релиз — это слияние его PR `chore: release vX.Y.Z`. После слияния в основном checkout: `rtk mise run install` и перезапуск MCP-сервера.

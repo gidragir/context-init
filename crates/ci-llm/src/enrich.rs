@@ -194,6 +194,8 @@ mod tests {
     fn analysis() -> ProjectAnalysis {
         ProjectAnalysis {
             name: "demo".to_string(),
+            name_source: Default::default(),
+            skipped_untracked: Vec::new(),
             root_dir: PathBuf::from("/tmp/demo"),
             project_type: ProjectType::Rust,
             description: String::new(),

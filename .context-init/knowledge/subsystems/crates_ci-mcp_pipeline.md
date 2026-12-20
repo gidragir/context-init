@@ -2,8 +2,8 @@
 directory: crates/ci-mcp/src/pipeline.rs
 source:
   kind: git
-  blob_sha: 0ec0f5296c70879cefd1c89e7ddceac611bb1ebe
-  commit_sha: e538a5fc65904f43acfd9399b500b7d9e1afad21
+  blob_sha: 240db91d28e9327eb2620dc24b6033562048ebea
+  commit_sha: 987bb92d1a081b7b2ad5f46feb599f5a861d0e77
 generated_by:
   component: context-init
   role: update
@@ -34,12 +34,12 @@ pub struct PipelineOptions<'a>
 pub struct PipelineOutcome
 pub fn run_init(project: &ResolvedProject, router: &RoleRouter, opts: &PipelineOptions, ) -> Result<PipelineOutcome>
 pub fn run_update(project: &ResolvedProject, router: &RoleRouter, opts: &PipelineOptions, ) -> Result<PipelineOutcome>
+pub struct ProjectPlan
+pub fn plan_project(project: &ResolvedProject, existing: &L0Index, deep: bool, prune: bool, agents_md: Option<StorageMode>, ) -> Result<ProjectPlan>
 pub struct FullDriftReport
 pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport>
+pub fn stale_subsystem_ids(project: &ResolvedProject) -> Result<BTreeSet<String>>
 pub fn validate_model_override(config: &Config, model_override: Option<&str>) -> Result<()>
-pub enum RefreshKind
-pub fn refresh_stale_card(project: &ResolvedProject, sub: &SubsystemInfo) -> Result<RefreshKind>
-pub fn storage_mismatch_hint(project: &ResolvedProject) -> Option<String>
 ```
 
 ## 🧪 Запуск и тестирование

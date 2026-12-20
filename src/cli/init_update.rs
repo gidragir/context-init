@@ -167,6 +167,7 @@ pub fn run_init(global: &GlobalArgs, args: &InitArgs) -> Result<ExitCode> {
     if let Some(msg) = cli_outcome_message(&out.enrich) {
         output::notice(&msg);
     }
+    output::untracked_notice(&out.skipped_untracked);
 
     let verb = if args.dry_run {
         "would initialize"
@@ -228,6 +229,7 @@ pub fn run_update(global: &GlobalArgs, args: &UpdateArgs) -> Result<ExitCode> {
     if let Some(msg) = cli_outcome_message(&out.enrich) {
         output::notice(&msg);
     }
+    output::untracked_notice(&out.skipped_untracked);
     if global.compact {
         println!(
             "OK: updated {} added, {} refreshed, {} pruned{} in {}",

@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Working-Tree Content Hash as Source of Truth for Card Freshness
+
+> Superseded by [0002-content-defined-card-freshness.md](0002-content-defined-card-freshness.md).
 
 When a developer edits source files, runs `context-init update`, and commits both the sources and `.context-init/knowledge/` in a single commit, the card's `source.commit_sha` inevitably records the parent commit (`HEAD` before the commit). We decided to compute directory `source.blob_sha` as a deterministic SHA-256 hash of working-tree `(path, blob_sha)` entries built over `RepoGitSnapshot` (scoped by `repo_prefix`, with `--untracked-files=all`, excluding `.context-init/` and root `AGENTS.md` for `.`), and to short-circuit `check_subsystem_staleness_cached` to `stale = false` (`changed_files = []`, skipping `git diff`) whenever `recorded_commit_sha` is a non-empty valid hex SHA and non-empty `recorded_blob_sha == current_blob_sha`. This keeps `edit → update → check`, `edit → update → commit → update/check`, new untracked directories, and `rebase`/`amend` workflows clean without fragile index manipulation.
 

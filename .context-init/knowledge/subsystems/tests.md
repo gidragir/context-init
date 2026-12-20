@@ -2,22 +2,22 @@
 directory: tests
 source:
   kind: git
-  blob_sha: 29f00cf8c3fd69b48eba48188435528052cf852a51e7ab6c0df3e0b19a699cbf
-  commit_sha: f38df912b7c4f4dda9cc0191928dadfd0eb8c94f
+  blob_sha: 09a734f4fece33a1778b628799fa7ea65cb913c4f51fdc156f1d34a1687a46a7
+  commit_sha: 987bb92d1a081b7b2ad5f46feb599f5a861d0e77
 generated_by:
   component: context-init
-  role: update
-  model: none
+  role: llm
+  model: local
 freshness:
-  total_entries: 2
-  sampled_entries: 2
+  total_entries: 3
+  sampled_entries: 3
   unsampled_entries: 0
   pending_child_changes: 0
 ---
 
-# Подсистема: Tests (L1)
+# Подсистема: Тесты (L1)
 
-Тесты проекта
+Модуль тестирования для CLI-утилиты на Rust, включающий файлы tests/cli.rs, tests/kb_stability.rs и tests/regression_benchmark.rs. Эти тесты обеспечивают проверку функциональности и стабильности утилиты.
 
 > **Идентификатор:** `tests`
 > **Теги:** Rust (Cargo), tests, tests
@@ -27,6 +27,7 @@ freshness:
 | Файл | Статус |
 | :--- | :--- |
 | `tests/cli.rs` | Исходный код |
+| `tests/kb_stability.rs` | Исходный код |
 | `tests/regression_benchmark.rs` | Исходный код |
 
 ## 🧪 Запуск и тестирование
