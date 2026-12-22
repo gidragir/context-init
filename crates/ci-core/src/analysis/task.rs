@@ -4,6 +4,7 @@
 
 use crate::analysis::detector::count_tokens;
 use crate::analysis::lang::{self, mdo, mdo::MdoObject};
+use crate::analysis::REPO_KNOWLEDGE_DIR;
 use crate::git::GitBackend;
 use crate::storage::L0Index;
 use anyhow::{bail, Result};
@@ -21,6 +22,12 @@ pub struct TaskDigestRequest<'a> {
 
 /// Cap on commits listed in an L1 digest.
 const MAX_COMMITS: usize = 20;
+
+/// Whether `path` is a file of a knowledge base, of this project or a nested one.
+fn is_knowledge_file(path: &str) -> bool {
+    path.split_once(REPO_KNOWLEDGE_DIR)
+        .is_some_and(|(dir, file)| (dir.is_empty() || dir.ends_with('/')) && file.starts_with('/'))
+}
 
 fn ext_of(path: &str) -> String {
     Path::new(path)
@@ -197,7 +204,12 @@ pub fn build_task_digest(
     let base = git
         .merge_base(root, base_ref, "HEAD")
         .unwrap_or_else(|_| base_ref.to_string());
-    let changed = git.diff_name_only(root, &base, &head).unwrap_or_default();
+    // Generated files follow the sources: a reviewer needs to know that they changed, not which.
+    let (generated, changed): (Vec<String>, Vec<String>) = git
+        .diff_name_only(root, &base, &head)
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|path| is_knowledge_file(path));
     let show = |rev: &str, path: &str| git.file_at(root, rev, path).ok().flatten();
 
     if let Some(target) = req.target {
@@ -249,10 +261,17 @@ pub fn build_task_digest(
         out.push_str("_Not a Git repository (or no commits yet): no diff available._\n\n");
     }
     out.push_str(&format!(
-        "# Task Context Digest\n\n- **Base Ref:** `{base_ref}` (merge-base `{}`)\n- **HEAD:** `{head}`\n- **Modified Files:** {}\n\n",
+        "# Task Context Digest\n\n- **Base Ref:** `{base_ref}` (merge-base `{}`)\n- **HEAD:** `{head}`\n- **Modified Files:** {}\n",
         base.chars().take(12).collect::<String>(),
         changed.len()
     ));
+    if !generated.is_empty() {
+        out.push_str(&format!(
+            "- **Knowledge Base:** {} generated file(s) changed, not listed\n",
+            generated.len()
+        ));
+    }
+    out.push('\n');
     let commits = git
         .log_oneline(root, &base, &head, MAX_COMMITS)
         .unwrap_or_default();
@@ -389,6 +408,43 @@ mod tests {
             &["commit", "-q", "-m", "feat: rework orders and spec"],
         );
         root
+    }
+
+    #[test]
+    fn task_digest_counts_knowledge_base_files_instead_of_listing_them() {
+        let root = repo();
+        let digest = || {
+            let req = TaskDigestRequest {
+                paths: &[],
+                base_ref: Some("main"),
+                target: None,
+                max_tokens: 2000,
+            };
+            build_task_digest(&root, &SystemGitBackend::new(), None, &req).unwrap()
+        };
+        let before = digest();
+        assert!(!before.contains("Knowledge Base"), "{before}");
+        for rel in [
+            ".context-init/knowledge/L0_index.json",
+            ".context-init/knowledge/subsystems/orders.md",
+            "apps/web/.context-init/knowledge/L0_index.md",
+        ] {
+            write(&root, rel, "generated\n");
+        }
+        write(&root, "docs/.context-init/knowledge-notes.md", "by hand\n");
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "chore: refresh"]);
+        let after = digest();
+        assert!(!after.contains(".context-init/knowledge/"), "{after}");
+        for needle in [
+            "**Modified Files:** 4",
+            "**Knowledge Base:** 3 generated file(s) changed, not listed",
+            "docs/.context-init/knowledge-notes.md",
+            "docs/spec.md",
+        ] {
+            assert!(after.contains(needle), "{needle} missing in:\n{after}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
