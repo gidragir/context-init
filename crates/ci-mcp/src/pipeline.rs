@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ci_core::analysis::generator::{self, GenerateOptions, PlanOptions, UpdatePlan};
+use ci_core::analysis::recover::{conflicted_cards, ConflictedBase};
 use ci_core::analysis::subsystems::build_deterministic;
 use ci_core::analysis::{detector, ProjectAnalysis};
 use ci_core::config::{Config, RtkMode, StorageMode, ROLE_NONE};
@@ -43,6 +44,8 @@ pub struct PipelineOutcome {
     /// Knowledge dir that was written (or would be, for dry runs).
     pub knowledge_dir: PathBuf,
     pub enrich: EnrichOutcome,
+    /// `update` recovered the base from a merge conflict: what it did, one line each.
+    pub recovery: Vec<String>,
     /// Subsystems added (`update`) or created (`init`).
     pub added: usize,
     /// Existing subsystems refreshed (`update` only).
@@ -90,6 +93,7 @@ pub fn run_init(
         pruned: 0,
         pruned_ids: Vec::new(),
         nothing_to_enrich: false,
+        recovery: Vec::new(),
         skipped_untracked: analysis.skipped_untracked.clone(),
         analysis,
         subsystems,
@@ -105,6 +109,7 @@ pub fn run_update(
     opts: &PipelineOptions,
 ) -> Result<PipelineOutcome> {
     validate_model_override(&project.config, opts.model_override)?;
+    let recovery = recover_from_conflict(project, opts.deep)?;
     let existing = project.load_l0_index().unwrap_or_default();
     let agents_md = opts.with_agents_md.then_some(project.storage);
     let ProjectPlan {
@@ -146,7 +151,28 @@ pub fn run_update(
         pruned: report.stats.pruned,
         pruned_ids: report.pruned_ids,
         nothing_to_enrich,
+        recovery,
     })
+}
+
+/// Turns a base with conflict markers into a readable one that the regular update can start
+/// from (see [`recover`]). Returns the lines to show; empty when there was no conflict.
+fn recover_from_conflict(project: &ResolvedProject, deep: bool) -> Result<Vec<String>> {
+    let Some(base) = ConflictedBase::read(&project.root, &project.knowledge_dir)? else {
+        return Ok(Vec::new());
+    };
+    if let Some(msg) = generator::newer_generator_message(&base.index) {
+        anyhow::bail!(msg);
+    }
+    let deep = deep || generator::recorded_deep(&base.index);
+    let analysis = detect_for(project, deep, &base.index)?;
+    let detected = build_deterministic(&analysis);
+    let mut lines = vec![
+        "recovered the knowledge base from a merge conflict; `git add` it with the resolved sources"
+            .to_string(),
+    ];
+    lines.extend(base.resolve(&analysis, &detected)?);
+    Ok(lines)
 }
 
 /// A detection together with the update it implies.
@@ -310,8 +336,20 @@ pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport> {
                 .map(|f| format!("{f}: out of date; run `context-init update` and commit it")),
         )
         .collect();
+    // Edited by hand in both merged branches: `update` leaves such a card to a person.
+    let conflicts: Vec<String> = conflicted_cards(&project.knowledge_dir)
+        .iter()
+        .map(|card| {
+            let id = card
+                .trim_start_matches("subsystems/")
+                .trim_end_matches(".md");
+            format!("{id}: unresolved merge conflict in {card}")
+        })
+        .collect();
+    let has_drift = !plan.is_empty() || !conflicts.is_empty();
+    let format_issues = [conflicts, format_issues].concat();
     Ok(FullDriftReport {
-        has_drift: !plan.is_empty(),
+        has_drift,
         missing_in_fs,
         untracked_in_knowledge,
         up_to_date_count,

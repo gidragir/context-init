@@ -935,6 +935,9 @@ impl ContextHandler {
         if let Some(hint) = hint {
             text.push_str(&format!("\n{hint}"));
         }
+        for line in &out.recovery {
+            text.push_str(&format!("\n{line}"));
+        }
         if out.nothing_to_enrich {
             text.push_str("\nОбогащение не требуется: изменений нет.");
         }

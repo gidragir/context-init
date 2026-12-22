@@ -7,6 +7,7 @@ pub mod file_kind;
 pub mod generator;
 pub mod lang;
 pub mod pack;
+pub mod recover;
 pub mod scan;
 pub mod scope;
 pub mod subsystems;

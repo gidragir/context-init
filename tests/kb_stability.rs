@@ -868,3 +868,296 @@ fn deep_base_is_stable_under_plain_update() {
     let (ok, out) = check_ok(&sb, main, false);
     assert!(ok, "{out}");
 }
+
+// --- recovery from merge conflicts ---
+
+const INDEX: &str = ".context-init/knowledge/L0_index.json";
+const ALPHA_CARD: &str = ".context-init/knowledge/subsystems/crates_alpha.md";
+
+/// Runs a Git command that is expected to stop on a conflict.
+fn git_conflicts(sb: &Sandbox, cwd: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", sb.root.join("home"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_EDITOR", "true")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "git {args:?} did not conflict");
+}
+
+fn marked_files(project: &Path) -> Vec<String> {
+    snapshot(project)
+        .into_iter()
+        .filter(|(_, bytes)| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> "))
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn update_ok(sb: &Sandbox, place: &Place) -> String {
+    let out = sb.tool(&place.project, &["update", "--prune", "--compact"], false);
+    assert!(out.status.success(), "{}", text(&out));
+    text(&out)
+}
+
+/// Commits `change` together with the refreshed knowledge base on a new branch off `main`.
+fn branch(sb: &Sandbox, place: &Place, name: &str, change: impl Fn(&Path)) {
+    sb.git(&place.repo, &["switch", "-q", "-c", name, "main"]);
+    change(&place.repo);
+    sb.git(&place.repo, &["add", "-A"]);
+    update_ok(sb, place);
+    sb.git(&place.repo, &["add", "-A"]);
+    sb.git(&place.repo, &["commit", "-q", "-m", name]);
+}
+
+fn index_of(project: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(project.join(INDEX)).unwrap()).unwrap()
+}
+
+fn subsystem<'a>(index: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
+    index["subsystems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+}
+
+/// Describes subsystem `id` as `source` would, in the index only (like a hand edit).
+fn describe(project: &Path, id: &str, summary: &str, source: &str) {
+    let mut index = index_of(project);
+    let sub = index["subsystems"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == id)
+        .unwrap();
+    sub["summary"] = summary.into();
+    sub["summary_source"] = source.into();
+    let text = format!("{}\n", serde_json::to_string_pretty(&index).unwrap());
+    fs::write(project.join(INDEX), text).unwrap();
+}
+
+/// After the recovery nothing is left to do: no markers, no drift, a quiet second run, and
+/// the same after the commit.
+fn assert_recovered(sb: &Sandbox, place: &Place) {
+    assert_eq!(marked_files(&place.project), Vec::<String>::new());
+    let (ok, out) = check_ok(sb, place, false);
+    assert!(ok, "{out}");
+    let recovered = snapshot(&place.project);
+    sb.git(&place.repo, &["add", "-A"]);
+    update_ok(sb, place);
+    assert_eq!(
+        diff_of(&recovered, &snapshot(&place.project)),
+        Vec::<String>::new()
+    );
+}
+
+fn two_branches_in_one_subsystem(tag: &str) -> (Sandbox, Vec<Place>) {
+    let sb = Sandbox::new(tag);
+    let places = build_places(&sb, &cargo_workspace(), false);
+    branch(&sb, &places[0], "one", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n")
+    });
+    branch(&sb, &places[0], "two", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n")
+    });
+    (sb, places)
+}
+
+#[test]
+fn update_recovers_the_base_from_a_merge_conflict() {
+    let (sb, places) = two_branches_in_one_subsystem("merge");
+    let main = &places[0];
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    assert!(marked_files(&main.project).contains(&INDEX.to_string()));
+
+    for args in [
+        vec!["check", "--compact"],
+        vec!["pack", "crates_alpha", "--toc"],
+        vec!["search", "alpha"],
+    ] {
+        let out = sb.tool(&main.project, &args, false);
+        assert!(!out.status.success(), "{args:?}: {}", text(&out));
+        let out = text(&out);
+        assert!(out.contains("merge conflict"), "{args:?}: {out}");
+        assert!(
+            out.contains("context-init update --prune"),
+            "{args:?}: {out}"
+        );
+    }
+
+    let out = update_ok(&sb, main);
+    assert!(out.contains("merge conflict"), "{out}");
+    assert_recovered(&sb, main);
+    let index = fs::read_to_string(main.project.join(INDEX)).unwrap();
+    assert!(index.contains("alpha/src/one.rs") && index.contains("alpha/src/two.rs"));
+    sb.git(&main.repo, &["commit", "-q", "-m", "merge"]);
+    let (ok, out) = check_ok(&sb, main, false);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn update_recovers_the_base_during_a_rebase_in_a_worktree() {
+    let (sb, places) = two_branches_in_one_subsystem("rebase");
+    let wt = &places[1];
+    sb.git(&places[0].repo, &["switch", "-q", "main"]);
+    sb.git(&wt.repo, &["switch", "-q", "two"]);
+    git_conflicts(&sb, &wt.repo, &["rebase", "one"]);
+    update_ok(&sb, wt);
+    assert_recovered(&sb, wt);
+    sb.git(
+        &wt.repo,
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    );
+    let (ok, out) = check_ok(&sb, wt, false);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn recovery_handles_a_subsystem_deleted_in_one_branch() {
+    let sb = Sandbox::new("merge_delete");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    branch(&sb, main, "gone", |r| {
+        fs::remove_dir_all(r.join("crates/beta")).unwrap();
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+    });
+    branch(&sb, main, "kept", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n")
+    });
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "gone"]);
+    update_ok(&sb, main);
+    assert_recovered(&sb, main);
+    assert!(subsystem(&index_of(&main.project), "crates_beta").is_none());
+    assert!(!main
+        .project
+        .join(".context-init/knowledge/subsystems/crates_beta.md")
+        .exists());
+}
+
+#[test]
+fn recovery_keeps_the_descriptions_of_both_branches() {
+    let sb = Sandbox::new("merge_summaries");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    // `one` describes beta by hand and alpha by a model, `two` describes alpha by hand.
+    branch(&sb, main, "one", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+        describe(r, "crates_beta", "Beta by hand.", "manual");
+        describe(r, "crates_alpha", "Alpha by a model.", "llm");
+    });
+    branch(&sb, main, "two", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n");
+        describe(r, "crates_alpha", "Alpha by hand.", "manual");
+    });
+    for (from, into) in [("one", "two"), ("two", "one")] {
+        sb.git(&main.repo, &["switch", "-q", into]);
+        git_conflicts(&sb, &main.repo, &["merge", "--no-edit", from]);
+        update_ok(&sb, main);
+        assert_recovered(&sb, main);
+        let index = index_of(&main.project);
+        for (id, summary) in [
+            ("crates_beta", "Beta by hand."),
+            ("crates_alpha", "Alpha by hand."),
+        ] {
+            let sub = subsystem(&index, id).unwrap();
+            assert_eq!(sub["summary"], summary, "{from} into {into}");
+            assert_eq!(sub["summary_source"], "manual", "{from} into {into}");
+        }
+        sb.git(&main.repo, &["merge", "--abort"]);
+    }
+}
+
+#[test]
+fn recovery_keeps_hand_edited_cards() {
+    let sb = Sandbox::new("merge_cards");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    let edit = |r: &Path, note: &str| append(r, ALPHA_CARD, note);
+    branch(&sb, main, "generated", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n")
+    });
+    branch(&sb, main, "edited", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n");
+        replace_in(
+            r,
+            ALPHA_CARD,
+            "| `crates/alpha/src/lib.rs`",
+            "| see lib.rs `crates/alpha/src/lib.rs`",
+        );
+        edit(r, "\nNote of the first author.\n");
+    });
+    branch(&sb, main, "edited2", |r| {
+        write_file(r, "crates/alpha/src/three.rs", "pub fn three() {}\n");
+        edit(r, "\nNote of the second author.\n");
+    });
+
+    // One side edited the card: its text wins from either direction.
+    sb.git(&main.repo, &["switch", "-q", "generated"]);
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "edited"]);
+    update_ok(&sb, main);
+    assert_recovered(&sb, main);
+    let card = fs::read_to_string(main.project.join(ALPHA_CARD)).unwrap();
+    assert!(card.contains("Note of the first author."), "{card}");
+    sb.git(&main.repo, &["reset", "-q", "--hard"]);
+
+    // Both sides did: the text is left to a person, and `check` keeps saying so.
+    sb.git(&main.repo, &["switch", "-q", "edited"]);
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "edited2"]);
+    let out = update_ok(&sb, main);
+    assert!(out.contains("crates_alpha.md"), "{out}");
+    assert_eq!(marked_files(&main.project), vec![ALPHA_CARD.to_string()]);
+    let (ok, out) = check_ok(&sb, main, false);
+    assert!(
+        !ok && out.contains("crates_alpha: unresolved merge conflict"),
+        "{out}"
+    );
+}
+
+#[test]
+fn recovery_waits_for_the_sources_and_leaves_a_damaged_index_alone() {
+    let sb = Sandbox::new("merge_refuse");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n");
+            replace_in(r, "crates/alpha/src/lib.rs", "BODY_V1", name);
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    let before = snapshot(&main.project);
+    let out = sb.tool(&main.project, &["update", "--prune", "--compact"], false);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("crates/alpha/src/lib.rs"),
+        "{}",
+        text(&out)
+    );
+    assert!(diff_of(&before, &snapshot(&main.project)).is_empty());
+    // Resolved in the file is enough; `git add` may come later.
+    write_file(
+        &main.repo,
+        "crates/alpha/src/lib.rs",
+        "pub mod inner;\npub fn run() {}\n",
+    );
+    update_ok(&sb, main);
+    assert_recovered(&sb, main);
+
+    sb.git(&main.repo, &["reset", "-q", "--hard"]);
+    fs::write(main.project.join(INDEX), "{ \"schema_version\": 4, oops\n").unwrap();
+    let before = snapshot(&main.project);
+    let out = sb.tool(&main.project, &["update", "--prune", "--compact"], false);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(diff_of(&before, &snapshot(&main.project)).is_empty());
+}

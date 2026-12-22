@@ -309,6 +309,18 @@ fn card_is_pristine(
     )
 }
 
+/// Whether the card text is generator output for `sub` (title, summary and tags aside).
+pub(crate) fn card_text_is_generated(
+    text: &str,
+    sub: &SubsystemInfo,
+    analysis: &ProjectAnalysis,
+) -> bool {
+    !matches!(
+        classify_card(Some(text), &[(sub, analysis)]),
+        Ownership::Edited
+    )
+}
+
 /// Sorted file paths of a subsystem, for detecting a changed file set.
 fn file_paths(sub: &SubsystemInfo) -> Vec<&str> {
     let mut paths: Vec<&str> = sub.files.iter().map(|f| f.path.as_str()).collect();
@@ -321,7 +333,7 @@ fn file_paths(sub: &SubsystemInfo) -> Vec<&str> {
 /// of them are written are they renamed over their targets, in order. A failure while
 /// writing the temporaries leaves every target untouched; temporaries are always removed.
 /// Put the file that commits the change (the index) last.
-fn commit_files(files: &[(std::path::PathBuf, String)]) -> Result<()> {
+pub(crate) fn commit_files(files: &[(std::path::PathBuf, String)]) -> Result<()> {
     let pending: Vec<_> = files
         .iter()
         .filter(|(p, c)| fs::read(p).ok().as_deref() != Some(c.as_bytes()))
@@ -651,7 +663,7 @@ fn version_components(v: &str) -> Vec<u64> {
 }
 
 /// Whether `candidate` is a strictly newer version than `running` (per-component compare).
-fn version_newer(candidate: &str, running: &str) -> bool {
+pub(crate) fn version_newer(candidate: &str, running: &str) -> bool {
     let (mut a, mut b) = (version_components(candidate), version_components(running));
     let n = a.len().max(b.len());
     a.resize(n, 0);
