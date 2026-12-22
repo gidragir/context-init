@@ -11,6 +11,7 @@ use ci_core::analysis::generator::{self, SummaryUpdate};
 use ci_core::analysis::pack::{
     pack_subsystem_with, CompressOptions, PackMode, PackRequest, PackStyle, PackedSubsystems,
 };
+use ci_core::analysis::recover::card_in_conflict;
 use ci_core::analysis::resolve_knowledge_dir;
 use ci_core::analysis::scan::{render_scan_markdown, scan_project_with, ScanOptions};
 use ci_core::analysis::task::{build_task_digest, TaskDigestRequest};
@@ -22,6 +23,7 @@ use ci_core::config::{CliOverrides, Config, StorageMode, StoragePaths};
 use ci_core::git::{check_card_staleness, GitBackend, SystemGitBackend};
 use ci_core::openviking::OkfCard;
 use ci_core::search::{Bm25Retriever, Retriever, SearchHit};
+use ci_core::storage::MERGE_CONFLICT_HINT;
 use ci_core::storage::{
     compute_project_id, safe_join, subsystem_card_path, subsystem_tokens, L0Index, SubsystemInfo,
 };
@@ -492,6 +494,9 @@ impl ContextHandler {
             }
             card
         };
+        if card_in_conflict(&project.root, &project.knowledge_dir, &sub.id) {
+            card_content = format!("> {MERGE_CONFLICT_HINT}\n\n{card_content}");
+        }
 
         if stale {
             if let Some(diff) = diff_stat {

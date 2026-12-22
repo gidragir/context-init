@@ -19,6 +19,9 @@ use ci_llm::{PromptTemplateRegistry, RoleName, RoleRouter};
 
 use crate::handlers::ResolvedProject;
 
+/// An `AGENTS.md` that `update` leaves to a person, as `check` and `update` name it.
+const AGENTS_MD_CONFLICT: &str = "AGENTS.md: unresolved merge conflict; resolve it by hand, then run `context-init update --prune`";
+
 /// Options shared by [`run_init`] and [`run_update`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PipelineOptions<'a> {
@@ -44,7 +47,7 @@ pub struct PipelineOutcome {
     /// Knowledge dir that was written (or would be, for dry runs).
     pub knowledge_dir: PathBuf,
     pub enrich: EnrichOutcome,
-    /// `update` recovered the base from a merge conflict: what it did, one line each.
+    /// What `update` did about merge conflicts and what it left to a person, one line each.
     pub recovery: Vec<String>,
     /// Subsystems added (`update`) or created (`init`).
     pub added: usize,
@@ -109,7 +112,25 @@ pub fn run_update(
     opts: &PipelineOptions,
 ) -> Result<PipelineOutcome> {
     validate_model_override(&project.config, opts.model_override)?;
-    let recovery = recover_from_conflict(project, opts.deep)?;
+    let mut recovery = recover_from_conflict(project, opts.deep)?;
+    match update_base(project, router, opts) {
+        Ok(mut out) => {
+            recovery.append(&mut out.recovery);
+            out.recovery = recovery;
+            Ok(out)
+        }
+        // The next run finds a healthy base and cannot tell what was dropped: say it now.
+        Err(err) if !recovery.is_empty() => Err(err.context(recovery.join("\n"))),
+        Err(err) => Err(err),
+    }
+}
+
+/// The update proper, of a base without conflict markers in its index.
+fn update_base(
+    project: &ResolvedProject,
+    router: &RoleRouter,
+    opts: &PipelineOptions,
+) -> Result<PipelineOutcome> {
     let existing = project.load_l0_index().unwrap_or_default();
     let agents_md = opts.with_agents_md.then_some(project.storage);
     let ProjectPlan {
@@ -127,6 +148,11 @@ pub fn run_update(
         Some(&existing),
     );
     let knowledge_dir = project.knowledge_dir.clone();
+    let recovery = plan
+        .agents_md_conflict
+        .then(|| AGENTS_MD_CONFLICT.to_string())
+        .into_iter()
+        .collect();
     let report = if knowledge_dir.join("L0_index.json").is_file() {
         generator::apply_plan(&plan)?;
         plan.report
@@ -239,6 +265,7 @@ fn empty_plan(index: &L0Index) -> UpdatePlan {
         changed_ids: Vec::new(),
         new_ids: Vec::new(),
         project_files: Vec::new(),
+        agents_md_conflict: false,
     }
 }
 
@@ -336,12 +363,15 @@ pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport> {
         )
         .collect();
     // Edited by hand in both merged branches: `update` leaves such a card to a person.
-    let conflicts: Vec<String> = conflicted_cards(&project.root, &project.knowledge_dir)
+    let mut conflicts: Vec<String> = conflicted_cards(&project.root, &project.knowledge_dir)
         .iter()
         .map(|id| {
             format!("{id}: unresolved merge conflict in subsystems/{id}.md; run `context-init update --prune`, and resolve by hand the cards it names")
         })
         .collect();
+    if plan.agents_md_conflict {
+        conflicts.push(AGENTS_MD_CONFLICT.to_string());
+    }
     let has_drift = !plan.is_empty() || !conflicts.is_empty();
     let format_issues = [conflicts, format_issues].concat();
     Ok(FullDriftReport {

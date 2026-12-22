@@ -1575,3 +1575,108 @@ fn a_failed_card_removal_still_reports_what_was_dropped() {
     assert!(!out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("Beta of one."), "{}", text(&out));
 }
+
+const AGENTS_CONFLICT: &str = "AGENTS.md: unresolved merge conflict; resolve it by hand";
+const INTRO: &str = "Данный проект настроен для автономной работы ассистентов.";
+const SECTION_END: &str = "Перечень подсистем здесь не дублируется";
+
+/// Merges two branches, each with its own `change` to `AGENTS.md`, without running the tool
+/// on them: it would restore the section.
+fn agents_md_merge(tag: &str, change: impl Fn(&Path, &str)) -> (Sandbox, Vec<Place>) {
+    let sb = Sandbox::new(tag);
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let repo = &places[0].repo;
+    for name in ["one", "two"] {
+        sb.git(repo, &["switch", "-q", "-c", name, "main"]);
+        change(repo, name);
+        sb.git(repo, &["commit", "-q", "-am", name]);
+    }
+    git_conflicts(&sb, repo, &["merge", "--no-edit", "one"]);
+    (sb, places)
+}
+
+/// The conflict reaches outside the generated section, so it stays as it is and is named.
+fn assert_agents_md_left_to_a_person(sb: &Sandbox, place: &Place) {
+    let path = place.project.join("AGENTS.md");
+    let before = fs::read_to_string(&path).unwrap();
+    let out = update_ok(sb, place);
+    assert!(out.contains(AGENTS_CONFLICT), "{out}");
+    assert!(!out.contains("recovered the knowledge base"), "{out}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let (ok, out) = check_ok(sb, place, false);
+    assert!(!ok && out.contains(AGENTS_CONFLICT), "{out}");
+}
+
+#[test]
+fn update_leaves_an_agents_md_conflict_around_the_section_heading() {
+    let (sb, places) = agents_md_merge("agents_heading", |r, name| {
+        replace_in(r, "AGENTS.md", INTRO, &format!("Intro of {name}."));
+        replace_in(r, "AGENTS.md", "(OpenViking L0-L2)", &format!("({name})"));
+    });
+    assert_agents_md_left_to_a_person(&sb, &places[0]);
+}
+
+#[test]
+fn update_leaves_an_agents_md_conflict_running_past_the_section() {
+    let (sb, places) = agents_md_merge("agents_end", |r, name| {
+        replace_in(r, "AGENTS.md", SECTION_END, &format!("Список {name}"));
+        append(r, "AGENTS.md", &format!("\n## Notes of {name}\n"));
+    });
+    assert_agents_md_left_to_a_person(&sb, &places[0]);
+}
+
+#[test]
+fn update_resolves_an_agents_md_conflict_inside_the_section() {
+    let (sb, places) = agents_md_merge("agents_inside", |r, name| {
+        replace_in(r, "AGENTS.md", SECTION_END, &format!("Список {name}"));
+    });
+    let main = &places[0];
+    let (ok, out) = check_ok(&sb, main, false);
+    assert!(!ok, "{out}");
+    let out = update_ok(&sb, main);
+    assert!(!out.contains(AGENTS_CONFLICT), "{out}");
+    assert_recovered(&sb, main);
+}
+
+#[test]
+fn committed_marker_text_in_agents_md_is_not_a_conflict() {
+    let sb = Sandbox::new("agents_text");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    // Balanced, then not: neither is something the generator tore.
+    for text in [
+        "\n## Conflicts\n\n<<<<<<< ours\n=======\n>>>>>>> theirs\n",
+        "\n<<<<<<< a line quoted alone\n",
+    ] {
+        append(&main.repo, "AGENTS.md", text);
+        sb.git(&main.repo, &["commit", "-q", "-am", "explain conflicts"]);
+        let before = snapshot(&main.project);
+        let (ok, out) = check_ok(&sb, main, false);
+        assert!(ok, "{out}");
+        let out = update_ok(&sb, main);
+        assert!(!out.contains("merge conflict"), "{out}");
+        assert_eq!(snapshot(&main.project), before);
+    }
+}
+
+#[test]
+fn a_failure_after_the_recovery_still_reports_what_was_dropped() {
+    let sb = Sandbox::new("merge_late_failure");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n");
+            describe(r, "crates_alpha", &format!("Alpha of {name}."), "manual");
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    // A non-empty directory in place of the file: only the write after the recovery fails.
+    let commands = main.project.join(".context-init/knowledge/cli/commands.md");
+    fs::remove_file(&commands).unwrap();
+    write_file(&commands, "keep", "");
+    let out = sb.tool(&main.project, &["update", "--prune", "--compact"], false);
+    let out_text = text(&out);
+    assert!(!out.status.success(), "{out_text}");
+    assert!(out_text.contains("Alpha of one."), "{out_text}");
+}

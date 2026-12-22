@@ -31,7 +31,8 @@ struct Sides {
 struct MergeSource {
     git: SystemGitBackend,
     root: PathBuf,
-    /// Path of the knowledge base inside the repository, with a trailing slash.
+    /// Path of the knowledge base inside the repository, with a trailing slash; empty when
+    /// only files of the repository are looked up.
     kb_prefix: String,
     /// `(ancestor, incoming)` commits of the operation in progress; the ancestor may be
     /// unknown (unrelated histories).
@@ -42,9 +43,16 @@ struct MergeSource {
 
 impl MergeSource {
     fn open(root: &Path, knowledge_dir: &Path, snapshot: &RepoGitSnapshot) -> Option<Self> {
-        let git = SystemGitBackend::new();
         let rel = knowledge_dir.strip_prefix(root).ok()?;
         let rel = crate::storage::normalize_path(rel);
+        let mut source = Self::of_repository(root, snapshot);
+        source.kb_prefix = format!("{}{rel}/", snapshot.repo_prefix);
+        Some(source)
+    }
+
+    /// A source without a knowledge base: central storage keeps it outside the repository.
+    fn of_repository(root: &Path, snapshot: &RepoGitSnapshot) -> Self {
+        let git = SystemGitBackend::new();
         let top = root
             .ancestors()
             .find(|dir| dir.join(".git").exists())
@@ -65,10 +73,10 @@ impl MergeSource {
                 .or_else(|| commit("REBASE_HEAD").filter(|_| rebasing))?;
             Some((Some(format!("{theirs}^")), theirs))
         });
-        Some(Self {
+        Self {
             git,
             root: root.to_path_buf(),
-            kb_prefix: format!("{}{rel}/", snapshot.repo_prefix),
+            kb_prefix: String::new(),
             revs,
             unmerged: snapshot
                 .status_entries
@@ -76,12 +84,16 @@ impl MergeSource {
                 .filter(|e| e.is_unmerged())
                 .map(|e| e.path.clone())
                 .collect(),
-        })
+        }
+    }
+
+    /// File `path` of the repository in `rev`.
+    fn file_at(&self, rev: &str, path: &str) -> Option<String> {
+        self.git.file_at(&self.root, rev, path).ok().flatten()
     }
 
     fn at(&self, rev: &str, rel: &str) -> Option<String> {
-        let path = format!("{}{rel}", self.kb_prefix);
-        self.git.file_at(&self.root, rev, &path).ok().flatten()
+        self.file_at(rev, &format!("{}{rel}", self.kb_prefix))
     }
 
     /// Versions of the knowledge base file `rel`: the unmerged stages of the Git index, or
@@ -103,10 +115,15 @@ impl MergeSource {
         })
     }
 
-    /// Whether file `rel` was committed with marker text in `rev`.
-    fn marked_at(&self, rev: &str, rel: &str) -> bool {
-        self.at(rev, rel)
+    /// Whether file `path` of the repository was committed with marker text in `rev`.
+    fn marked_at(&self, rev: &str, path: &str) -> bool {
+        self.file_at(rev, path)
             .is_some_and(|text| has_conflict_markers(&text))
+    }
+
+    /// Whether the index was committed with marker text in `rev`.
+    fn index_marked_at(&self, rev: &str) -> bool {
+        self.marked_at(rev, &format!("{}L0_index.json", self.kb_prefix))
     }
 
     /// Versions of card `rel` to merge, when Git has both. Once the base itself has been
@@ -114,11 +131,11 @@ impl MergeSource {
     fn card_sides(&self, rel: &str) -> Option<Sides> {
         let sides = self.sides(rel)?;
         let (ours, theirs) = (sides.ours.as_deref()?, sides.theirs.as_deref()?);
-        let base_committed_marked = self.marked_at("HEAD", "L0_index.json")
+        let base_committed_marked = self.index_marked_at("HEAD")
             || self
                 .revs
                 .as_ref()
-                .is_some_and(|(_, rev)| self.marked_at(rev, "L0_index.json"));
+                .is_some_and(|(_, rev)| self.index_marked_at(rev));
         let unusable =
             base_committed_marked && [ours, theirs].into_iter().any(has_conflict_markers);
         (!unusable).then_some(sides)
@@ -126,21 +143,28 @@ impl MergeSource {
 
     /// Whether the marker text in card `rel` is a conflict rather than what was committed.
     fn card_in_conflict(&self, rel: &str, index_marked: bool) -> bool {
-        if self.unmerged.contains(&format!("{}{rel}", self.kb_prefix)) {
+        // The whole conflicted base was committed: what `HEAD` holds is the conflict itself.
+        if index_marked && self.index_marked_at("HEAD") {
             return true;
         }
-        if !index_marked && self.revs.is_none() {
+        self.file_in_conflict(&format!("{}{rel}", self.kb_prefix), index_marked)
+    }
+
+    /// Whether the marker text in file `path` of the repository is a conflict: the file is
+    /// unmerged, or there is a merge to speak of (an operation in progress, or `merging`
+    /// known from elsewhere) and neither side of it was committed with that text.
+    fn file_in_conflict(&self, path: &str, merging: bool) -> bool {
+        if self.unmerged.contains(path) {
+            return true;
+        }
+        if !merging && self.revs.is_none() {
             return false;
         }
-        // The whole conflicted base was committed: what `HEAD` holds is the conflict itself.
-        if index_marked && self.marked_at("HEAD", "L0_index.json") {
-            return true;
-        }
-        !self.marked_at("HEAD", rel)
+        !self.marked_at("HEAD", path)
             && !self
                 .revs
                 .as_ref()
-                .is_some_and(|(_, theirs)| self.marked_at(theirs, rel))
+                .is_some_and(|(_, theirs)| self.marked_at(theirs, path))
     }
 }
 
@@ -415,6 +439,16 @@ pub fn conflicted_cards(root: &Path, knowledge_dir: &Path) -> Vec<String> {
         retain_conflicted(&mut ids, source.as_ref(), index_marked);
     }
     ids
+}
+
+/// Whether the marker text in file `rel` of the project at `root` is an unresolved merge
+/// conflict; never outside Git.
+pub(crate) fn project_file_in_conflict(root: &Path, rel: &str) -> bool {
+    let Ok(snapshot) = SystemGitBackend::new().repo_snapshot(root) else {
+        return false;
+    };
+    let path = format!("{}{rel}", snapshot.repo_prefix);
+    MergeSource::of_repository(root, &snapshot).file_in_conflict(&path, false)
 }
 
 /// Whether the card of subsystem `id` has an unresolved merge conflict.
