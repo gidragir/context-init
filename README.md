@@ -43,20 +43,20 @@ cargo install --path . --root ~/.local
 # Инициализация текущего проекта (база знаний пишется в .context-init/knowledge/ и коммитится):
 context-init init .
 
-# С глубоким извлечением сигнатур публичных функций, типов и структур:
+# С извлечением сигнатур функций, типов и структур из исходников (LLM не вызывается):
 context-init init . --deep
 
 # Режим предварительного просмотра без записи на диск:
 context-init init . --dry-run
 
-# С описанием подсистем через любую LLM из конфига (алиас из [models]):
+# С описанием подсистем через любую LLM из конфига (алиас — имя таблицы [models.<alias>]):
 context-init init . --model local
 
 # Отдельная модель для конкретной роли (повторяемый флаг):
 context-init init . --role init=local,none
 ```
 
-Модели задаются в `~/.config/context-init/config.toml` (или `<repo>/.context-init.toml`):
+Модели задаются в `~/.config/context-init/config.toml` (или `<repo>/.context-init.toml`); `context-init config init` записывает такой файл с комментариями. `local` — алиас на ваш выбор: по таблице `[models.<alias>]` на модель, на это имя ссылаются `[roles]`, `--model` и `--role`. Модель должна быть скачана в ollama (`ollama pull qwen2.5:14b-ctx64k`):
 
 ```toml
 [models.local]
@@ -112,7 +112,7 @@ context-init check --exit-code --compact .
 ```bash
 context-init update .
 
-# С глубоким парсингом сигнатур и BPE токенометрией:
+# С извлечением сигнатур из исходников (--deep не вызывает LLM):
 context-init update --deep .
 ```
 

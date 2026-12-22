@@ -1254,16 +1254,28 @@ impl Config {
 /// Generates the standard documented TOML configuration template (`config init`).
 pub fn generate_template_toml() -> String {
     r#"# context-init configuration file
-language = "ru"
-max_response_tokens = 4000
-split_threshold_tokens = 15000
+# Precedence, highest first: CLI flags, --config <FILE>, CONTEXT_INIT_* env variables,
+# <repo>/.context-init.toml, global config.toml, built-in defaults.
+language = "ru"                 # language of generated summaries and cards
+max_response_tokens = 4000      # upper bound on the size of an MCP reply
+split_threshold_tokens = 15000  # larger modules are split into subsystems; 0 disables
+# true: `update`, `check` and MCP also maintain the AGENTS.md section
+# (`init` writes it unless --no-agents-md).
 touch_agents_md = false
-auto_refresh = false
+auto_refresh = false            # true: MCP refreshes a Git-stale card instead of only reporting it
 
 [integrations]
-rtk = "auto"
+rtk = "auto"  # prefix generated commands with `rtk`: auto | on | off
 mise = true
 
+# `local` is an alias you choose: add one [models.<alias>] table per model and use the alias
+# in [roles], `--model <alias>` or `--role <role>=<alias>`.
+# kind: ollama | command | agent (openai_compat, anthropic, gemini, sampling: not implemented yet).
+#   ollama:  `endpoint` and `model` are required; pull the model first (`ollama pull <model>`).
+#   command: `command = ["claude", "-p"]` is required; the prompt goes to stdin or replaces
+#            {prompt} in an argument; the optional `model` replaces {model}.
+#   agent:   no other field; an AI agent calling over MCP gets the prompt as a work package.
+# Optional: `timeout_ms`, `max_input_tokens` (a larger request is not sent to this model).
 [models.local]
 kind = "ollama"
 model = "qwen2.5:14b-ctx64k"
@@ -1271,6 +1283,10 @@ endpoint = "http://127.0.0.1:11434"
 timeout_ms = 60000
 max_input_tokens = 32000
 
+# Each role tries its chain in order, moving on when a model fails.
+# "none" means deterministic output, without an LLM.
+# `init --deep` and `update --deep` are unrelated to models: they only extract
+# signatures from the sources.
 [roles]
 init = ["local", "none"]
 update = ["local", "none"]
@@ -1278,7 +1294,7 @@ task = ["local", "none"]
 search = ["none"]
 
 [telemetry]
-enabled = false
+enabled = false  # opt-in usage telemetry
 "#
     .to_string()
 }

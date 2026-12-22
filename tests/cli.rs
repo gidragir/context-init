@@ -601,6 +601,58 @@ fn cli_config_validate_exit_codes() {
 }
 
 #[test]
+fn cli_help_documents_model_aliases_and_deep() {
+    const MODELS: [&str; 3] = ["[models.", "config init", "`none` for no LLM"];
+    const DEEP: &str = "no LLM is involved";
+    const EXAMPLE: [&str; 3] = [
+        "[models.local]",
+        "[roles]",
+        "context-init init . --model local",
+    ];
+    let cases: [(&[&str], Vec<&str>); 4] = [
+        (&["--help"], [&MODELS[..], &EXAMPLE].concat()),
+        (&["init", "--help"], [&MODELS[..], &[DEEP]].concat()),
+        (&["update", "--help"], [&MODELS[..], &[DEEP]].concat()),
+        (
+            &["config", "init", "--help"],
+            [&MODELS[..], &EXAMPLE].concat(),
+        ),
+    ];
+    let sb = Sandbox::new("help_models");
+    let mut config_init_help = String::new();
+    for (args, needles) in cases {
+        let out = sb.run(args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let raw = stdout(&out);
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in needles {
+            assert!(text.contains(needle), "{args:?} misses {needle}: {text}");
+        }
+        if args.first() == Some(&"config") {
+            config_init_help = raw;
+        }
+    }
+
+    assert!(sb.run(&["config", "init", "--project"]).status.success());
+    let written = fs::read_to_string(sb.project().join(".context-init.toml")).unwrap();
+    assert!(written.contains("# `local` is an alias"), "{written}");
+
+    let (_, example) = config_init_help.split_once("Example:").unwrap();
+    let toml_lines: Vec<&str> = example
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('[') || l.contains(" = "))
+        .collect();
+    assert!(!toml_lines.is_empty(), "{config_init_help}");
+    for line in toml_lines {
+        assert!(
+            written.lines().any(|l| l.trim() == line),
+            "the template lacks the example line {line}"
+        );
+    }
+}
+
+#[test]
 fn cli_config_init_refuses_overwrite_without_force() {
     let sb = Sandbox::new("cfg_init");
     assert!(sb.run(&["config", "init"]).status.success());

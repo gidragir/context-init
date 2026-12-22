@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use ci_core::config::{Config, StoragePaths};
 
-use super::GlobalArgs;
+use super::{GlobalArgs, OLLAMA_EXAMPLE};
 
 #[derive(Args, Debug, Clone)]
 pub struct ConfigArgs {
@@ -19,6 +19,7 @@ pub struct ConfigArgs {
 #[derive(Subcommand, Debug, Clone)]
 pub enum ConfigCommand {
     /// Write a documented config template (global by default)
+    #[command(after_help = OLLAMA_EXAMPLE)]
     Init {
         /// Write `<repo>/.context-init.toml` instead of the global config
         #[arg(long)]
