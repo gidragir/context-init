@@ -135,7 +135,12 @@ context-init pack detector --repomix
 
 # Упаковка всех подсистем проекта:
 context-init pack all -o full_context.xml
+
+# Выбранные файлы подсистемы:
+context-init pack detector --files <file> --no-compress
 ```
+
+`--files` в stdout без бюджета (`--max-lines`/`--max-tokens`) выдаётся страницами по 400 строк: длинный вывод команд агентские оболочки обрезают посередине. Следующая страница — та же команда плюс `--cursor` из последней строки. Всё сразу — `--max-lines 0` или `-o <file>`; перенаправление `> file` тоже даёт только одну страницу.
 
 ### 5. Интеграция с RTK (Rust Token Killer)
 
