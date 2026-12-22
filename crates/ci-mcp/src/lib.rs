@@ -239,12 +239,14 @@ mod tests {
         server.add_root(dir_b.clone()).await;
         let r1 = server
             .resolve_project_root(Some(&dir_a.to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         assert_eq!(r1, fs::canonicalize(&dir_a).unwrap());
 
         let r1_proj = server
             .resolve_project_root(None, Some(&dir_a.to_string_lossy()))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(r1_proj, fs::canonicalize(&dir_a).unwrap());
 
         // Step 1b: Upward search from a nested subdirectory resolves to project root
@@ -252,16 +254,17 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         let r1_up = server
             .resolve_project_root(Some(&nested.to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         assert_eq!(r1_up, fs::canonicalize(&dir_a).unwrap());
 
         // Step 2: Registered MCP client root wins when argument is None
-        let r2 = server.resolve_project_root(None, None).await;
+        let r2 = server.resolve_project_root(None, None).await.unwrap();
         assert_eq!(r2, fs::canonicalize(&dir_b).unwrap());
 
         // Step 3: Default root wins when no roots are registered and no argument is given
         server.set_roots(Vec::new()).await;
-        let r3 = server.resolve_project_root(None, None).await;
+        let r3 = server.resolve_project_root(None, None).await.unwrap();
         assert_eq!(r3, fs::canonicalize(&dir_c).unwrap());
     }
 
@@ -323,6 +326,17 @@ mod tests {
         }
         assert_eq!(fs::read(&index).unwrap(), recorded);
         assert!(!gone.exists());
+
+        let unknown = server
+            .resolve_context(None, Some("no-such-repository"))
+            .await
+            .err()
+            .expect("unknown repository");
+        assert!(
+            unknown.message.contains(": no-such-repository"),
+            "{}",
+            unknown.message
+        );
 
         // No path at all still means the server's own project.
         let own = server.resolve_context(None, None).await.unwrap();
@@ -510,11 +524,12 @@ mod tests {
         fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
         let server = ContextInitServer::new(Some(other.path().to_path_buf()));
         server.set_roots(vec![tmp.path().to_path_buf()]).await;
-        let resolved = server.resolve_project_root(None, None).await;
+        let resolved = server.resolve_project_root(None, None).await.unwrap();
         assert_eq!(resolved, fs::canonicalize(tmp.path()).unwrap());
         let explicit = server
             .resolve_project_root(Some(&other.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         assert_eq!(explicit, fs::canonicalize(other.path()).unwrap());
     }
 
@@ -1427,7 +1442,8 @@ mod tests {
         server.add_root(tmp.path().to_path_buf()).await;
         let root = server
             .resolve_project_root(None, Some("billing-service"))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(
             root,
             fs::canonicalize(tmp.path().join("billing-service")).unwrap()
@@ -1538,7 +1554,10 @@ mod tests {
             git(r, &["init", "-q"]);
         }
         let server = ContextInitServer::new(Some(repo_a.clone()));
-        let resolved = server.resolve_project_root(None, Some("repo_b")).await;
+        let resolved = server
+            .resolve_project_root(None, Some("repo_b"))
+            .await
+            .unwrap();
         assert_eq!(resolved, fs::canonicalize(&repo_b).unwrap());
     }
 

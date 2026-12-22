@@ -127,13 +127,13 @@ impl ContextInitServer {
     /// 2. MCP client roots from `roots/list` (if registered)
     /// 3. Server `default_root` or process current working directory (`cwd`)
     ///
-    /// A nonexistent absolute path is returned as it is, never replaced by another tree;
-    /// [`Self::resolve_context`] rejects it.
+    /// Fails when the argument names a path or a repository that does not exist (a removed
+    /// worktree, a typo): an answer about another tree would look like the one asked for.
     pub async fn resolve_project_root(
         &self,
         arg_path: Option<&str>,
         arg_project: Option<&str>,
-    ) -> PathBuf {
+    ) -> Result<PathBuf, rmcp::ErrorData> {
         let candidate_arg = arg_project
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -141,18 +141,19 @@ impl ContextInitServer {
 
         if let Some(target) = candidate_arg {
             let p = PathBuf::from(target);
+            let missing =
+                |what: &str| rmcp::ErrorData::invalid_params(format!("{what}: {target}"), None);
             if p.is_absolute() {
-                if p.exists() {
-                    if let Some(root) = find_project_root_upward(&p) {
-                        return root;
-                    }
-                    return normalize_existing_path(&p);
+                if !p.exists() {
+                    return Err(missing("path does not exist"));
                 }
-                return p;
+                return Ok(
+                    find_project_root_upward(&p).unwrap_or_else(|| normalize_existing_path(&p))
+                );
             } else {
                 // 1. Try child_repo (which checks roots, default_root, sibling to default_root, and workspace_roots)
                 if let Some(child) = self.child_repo(target).await {
-                    return child;
+                    return Ok(child);
                 }
 
                 // 2. Try cwd.join(p) only if it actually exists
@@ -160,9 +161,9 @@ impl ContextInitServer {
                 let cwd_cand = cwd.join(&p);
                 if cwd_cand.exists() {
                     if let Some(root) = find_project_root_upward(&cwd_cand) {
-                        return root;
+                        return Ok(root);
                     }
-                    return normalize_existing_path(&cwd_cand);
+                    return Ok(normalize_existing_path(&cwd_cand));
                 }
 
                 // 3. Try sibling of cwd
@@ -170,9 +171,9 @@ impl ContextInitServer {
                     let sib = parent.join(&p);
                     if sib.exists() {
                         if let Some(root) = find_project_root_upward(&sib) {
-                            return root;
+                            return Ok(root);
                         }
-                        return normalize_existing_path(&sib);
+                        return Ok(normalize_existing_path(&sib));
                     }
                 }
 
@@ -181,13 +182,13 @@ impl ContextInitServer {
                     let cand = ws.join(&p);
                     if cand.exists() {
                         if let Some(root) = find_project_root_upward(&cand) {
-                            return root;
+                            return Ok(root);
                         }
-                        return normalize_existing_path(&cand);
+                        return Ok(normalize_existing_path(&cand));
                     }
                 }
 
-                return cwd_cand;
+                return Err(missing("no such path or repository"));
             }
         }
 
@@ -195,25 +196,25 @@ impl ContextInitServer {
         let registered_roots = self.roots.read().await;
         if let Some(first_root) = registered_roots.first() {
             if let Some(root) = find_project_root_upward(first_root) {
-                return root;
+                return Ok(root);
             }
-            return first_root.clone();
+            return Ok(first_root.clone());
         }
         drop(registered_roots);
 
         // Cascade Step 3: Default root or current working directory
         if let Some(ref def) = self.default_root {
             if let Some(root) = find_project_root_upward(def) {
-                return root;
+                return Ok(root);
             }
-            return def.clone();
+            return Ok(def.clone());
         }
 
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         if let Some(root) = find_project_root_upward(&cwd) {
-            return root;
+            return Ok(root);
         }
-        normalize_existing_path(&cwd)
+        Ok(normalize_existing_path(&cwd))
     }
 
     /// `<workspace>/<name>` for a bare repository name, looked up under the registered roots,
@@ -312,21 +313,14 @@ impl ContextInitServer {
         reply.text
     }
 
-    /// Resolves the full `ResolvedProject` context for the requested arguments. Fails when
-    /// they name an absolute path that does not exist (a removed worktree, a typo): an answer
-    /// about another tree would look like the one asked for.
+    /// Resolves the full `ResolvedProject` context for the requested arguments; fails like
+    /// [`Self::resolve_project_root`].
     pub async fn resolve_context(
         &self,
         arg_path: Option<&str>,
         arg_project: Option<&str>,
     ) -> Result<ResolvedProject, rmcp::ErrorData> {
-        let root = self.resolve_project_root(arg_path, arg_project).await;
-        if root.is_absolute() && !root.exists() {
-            return Err(rmcp::ErrorData::invalid_params(
-                format!("path does not exist: {}", root.display()),
-                None,
-            ));
-        }
+        let root = self.resolve_project_root(arg_path, arg_project).await?;
         Ok(ResolvedProject::load(root.clone()).unwrap_or_else(|e| {
             // stderr only: stdout carries the MCP protocol.
             eprintln!(
