@@ -385,6 +385,29 @@ fn extract_cursor(text: &str) -> Option<String> {
     Some(text[start..start + end].to_string())
 }
 
+/// Follows the `--cursor` hints of `args` to the end, checking the line limit of every page.
+fn follow_pages(sb: &Sandbox, args: &[&str], max_lines: usize) -> Vec<String> {
+    let mut cursor: Option<String> = None;
+    let mut pages = Vec::new();
+    loop {
+        let mut page_args = args.to_vec();
+        if let Some(c) = &cursor {
+            page_args.extend(["--cursor", c.as_str()]);
+        }
+        let out = sb.run(&page_args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let text = stdout(&out);
+        let lines = text.lines().count();
+        assert!(lines <= max_lines, "{args:?}: {lines} lines:\n{text}");
+        cursor = extract_cursor(&text);
+        pages.push(text);
+        if cursor.is_none() {
+            return pages;
+        }
+        assert!(pages.len() < 60, "pagination does not terminate");
+    }
+}
+
 fn fence_count(text: &str) -> usize {
     text.lines()
         .filter(|l| l.trim_start().starts_with("```"))
@@ -406,29 +429,9 @@ fn cli_pack_max_lines_closes_code_fence_within_budget() {
         "--max-lines",
         "25",
     ];
-    let mut cursor: Option<String> = None;
-    let mut pages = Vec::new();
-    loop {
-        let mut args: Vec<&str> = base.to_vec();
-        if let Some(c) = &cursor {
-            args.push("--cursor");
-            args.push(c);
-        }
-        let out = sb.run(&args);
-        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-        let text = stdout(&out);
-        assert!(
-            text.lines().count() <= 25,
-            "{} lines:\n{text}",
-            text.lines().count()
-        );
-        assert_eq!(fence_count(&text) % 2, 0, "unbalanced fences:\n{text}");
-        pages.push(text.clone());
-        cursor = extract_cursor(&text);
-        if cursor.is_none() {
-            break;
-        }
-        assert!(pages.len() < 60, "pagination does not terminate");
+    let pages = follow_pages(&sb, &base, 25);
+    for text in &pages {
+        assert_eq!(fence_count(text) % 2, 0, "unbalanced fences:\n{text}");
     }
     assert!(pages.len() >= 2, "expected several pages");
     assert!(pages[0].contains("--cursor \"cur_"), "{}", pages[0]);
@@ -507,6 +510,124 @@ fn cli_pack_max_lines_degrades_full_to_compact_and_toc() {
     let full = sb.run(&["pack", "all", ".", "--style", "markdown", "--no-compress"]);
     assert!(stdout(&full).contains("m24_f3"));
     assert!(!stdout(&full).contains("[auto-"));
+}
+
+/// Fixture with one file long enough for three default pages, compressed or not.
+fn write_long_fixture(sb: &Sandbox) {
+    write_budget_fixture(sb);
+    let long: String = (0..1000)
+        .map(|i| format!("pub fn item{i}() -> u32 {{ {i} }}\n"))
+        .collect();
+    fs::create_dir_all(sb.project().join("src/long")).unwrap();
+    fs::write(sb.project().join("src/long/mod.rs"), long).unwrap();
+    let main = sb.project().join("src/main.rs");
+    let src = fs::read_to_string(&main).unwrap();
+    fs::write(main, format!("mod long;\n{src}")).unwrap();
+}
+
+fn run_ok(sb: &Sandbox, args: &[&str]) -> String {
+    let out = sb.run(args);
+    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    stdout(&out)
+}
+
+#[test]
+fn cli_pack_files_without_budget_comes_in_pages() {
+    let sb = Sandbox::new("pack_files_pages");
+    write_long_fixture(&sb);
+    run_ok(&sb, &["init", ".", "--compact"]);
+    let base = ["pack", "all", ".", "--files", "src/long/mod.rs"];
+
+    let styles: [&[&str]; 3] = [&["--no-compress"], &[], &["--style", "markdown"]];
+    for extra in styles {
+        let args = [&base[..], extra].concat();
+        let whole = run_ok(&sb, &[&args[..], &["--max-lines", "0"]].concat());
+        assert!(whole.lines().count() > 800, "{extra:?}: fixture too short");
+        assert!(extract_cursor(&whole).is_none(), "{extra:?}");
+        assert!(whole.contains("item999"), "{extra:?}");
+
+        let mut pages = follow_pages(&sb, &args, 400);
+        let last = pages.len() - 1;
+        for page in &mut pages[..last] {
+            let hint = page.trim_end().rfind('\n').map_or(0, |i| i + 1);
+            assert!(
+                page[hint..].contains("--cursor \"cur_"),
+                "{extra:?}: {page}"
+            );
+            page.truncate(hint);
+        }
+        assert!(pages.len() >= 3, "{extra:?}: {} pages", pages.len());
+        assert!(!pages[0].starts_with("[auto-"), "{extra:?}: {}", pages[0]);
+        // Markdown pages close and reopen the code fence, so only the others concatenate.
+        if !extra.contains(&"markdown") {
+            assert_eq!(pages.concat(), whole, "{extra:?}");
+        }
+        let all = pages.concat();
+        for i in [0, 399, 400, 799, 999] {
+            let name = format!("item{i}(");
+            assert_eq!(all.matches(&name).count(), 1, "{extra:?}: {name}");
+        }
+    }
+
+    // `-o` writes everything at once.
+    let whole = run_ok(&sb, &[&base[..], &["--max-lines", "0"]].concat());
+    run_ok(&sb, &[&base[..], &["-o", "out.txt"]].concat());
+    let file = fs::read_to_string(sb.project().join("out.txt")).unwrap();
+    assert_eq!(file, whole);
+
+    // An explicit budget still degrades the level of detail.
+    let small = run_ok(&sb, &[&base[..], &["--max-lines", "40"]].concat());
+    assert!(
+        small.starts_with("[auto-toc") || small.starts_with("[auto-compressed"),
+        "{small}"
+    );
+
+    // Without `--files` there is no default limit.
+    let all = run_ok(&sb, &["pack", "all", ".", "--no-compress"]);
+    assert!(all.lines().count() > 400);
+    assert!(extract_cursor(&all).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_pack_files_repomix_fallback_comes_in_pages() {
+    let sb = Sandbox::new("pack_files_repomix");
+    write_long_fixture(&sb);
+    run_ok(&sb, &["init", ".", "--compact"]);
+    let base = ["pack", "all", ".", "--files", "src/long/mod.rs"];
+
+    // A failing repomix falls back to the built-in packer, paged like any other run;
+    // a successful one is left alone.
+    let bin = sb.dir.join("repomix-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("repomix");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let repomix = [&base[..], &["--repomix", "--no-compress"]].concat();
+    for code in [1, 0] {
+        fs::write(
+            &script,
+            format!("#!/bin/sh\n[ {code} = 0 ] && echo fake\nexit {code}\n"),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = sb.run_with_path(&repomix, &path);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let text = stdout(&out);
+        if code == 0 {
+            assert_eq!(text, "fake\n");
+        } else {
+            let lines = text.lines().count();
+            assert!(lines <= 400, "repomix fallback: {lines} lines");
+            assert!(extract_cursor(&text).is_some(), "{text}");
+        }
+    }
 }
 
 #[test]

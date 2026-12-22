@@ -23,6 +23,9 @@ use super::{telemetry_scope, GlobalArgs};
 const AUTO_COMPACT_PREFIX: &str = "[auto-compressed: exceeded budget -> compact]";
 /// Prefix of a page degraded to the table of contents.
 const AUTO_TOC_PREFIX: &str = "[auto-toc: drill down via --files <f> --no-compress]";
+/// Lines per page of `--files` when no budget is given: agent harnesses cut long command
+/// output in the middle, a page ends with a hint how to continue.
+const DEFAULT_FILES_MAX_LINES: usize = 400;
 
 #[derive(Args, Debug, Clone)]
 pub struct PackArgs {
@@ -70,7 +73,8 @@ pub struct PackArgs {
     /// Keep test code in the compact style
     #[arg(long)]
     pub include_tests: bool,
-    /// Output line budget: degrade full -> compact -> toc, then paginate
+    /// Output line budget: degrade full -> compact -> toc, then paginate. `--files` printed to
+    /// stdout is paginated by 400 lines by default; 0 lifts the limit
     #[arg(long)]
     pub max_lines: Option<usize>,
     /// Output token budget: degrade full -> compact -> toc, then paginate
@@ -306,8 +310,8 @@ pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
         );
     }
 
-    let budget = CliBudget {
-        max_lines: args.max_lines,
+    let mut budget = CliBudget {
+        max_lines: args.max_lines.filter(|n| *n > 0),
         max_tokens: args.max_tokens,
         cursor: args.cursor.as_deref(),
     };
@@ -334,8 +338,18 @@ pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
         eprintln!("repomix failed; falling back to the built-in packer");
     }
 
+    // Decided after repomix, so that the built-in fallback is paged too.
+    let default_pages = !args.files.is_empty()
+        && args.output.is_none()
+        && args.max_lines.is_none()
+        && args.max_tokens.is_none();
+    if default_pages {
+        budget.max_lines = Some(DEFAULT_FILES_MAX_LINES);
+    }
+
     let content = if budget.is_active() {
-        let levels = ladder(style, mode, options, args);
+        // Default pages never lower the level of detail: the caller named the files.
+        let levels = ladder(style, mode, options, args, !default_pages);
         let mode_name = format!("{mode:?}");
         let style_name = format!("{style:?}");
         let mut query: Vec<&str> = vec![&args.subsystem_id, &style_name, &mode_name];
@@ -409,12 +423,14 @@ fn render_budget_level(
 /// Ladder rungs for the requested style/mode.
 ///
 /// An explicit full mode (`--no-compress` / `--mode full`) asks for bodies, so it is never
-/// degraded and goes straight to pagination; `toc` is the last rung.
+/// degraded and goes straight to pagination, as does any run with `degrade` off; `toc` is the
+/// last rung.
 fn ladder(
     style: PackStyle,
     mode: PackMode,
     options: CompressOptions,
     args: &PackArgs,
+    degrade: bool,
 ) -> Vec<BudgetLevel> {
     let mut levels = vec![BudgetLevel {
         style,
@@ -422,7 +438,7 @@ fn ladder(
         options,
         prefix: None,
     }];
-    if mode != PackMode::Compressed {
+    if !degrade || mode != PackMode::Compressed {
         return levels;
     }
     if style != PackStyle::Compact {

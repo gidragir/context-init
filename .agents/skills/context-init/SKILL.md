@@ -106,6 +106,8 @@ rtk context-init pack <subsystem_id> --files <file> --no-compress --max-lines 20
 rtk context-init pack <subsystem_id> --compress --max-lines 200 --cursor "cur_..."
 ```
 
+`--files` в stdout без бюджета (`--max-lines`/`--max-tokens`) выдаётся страницами по 400 строк, уровень детализации не понижается. Следующая страница — та же команда плюс `--cursor` из последней строки. Всё сразу — `--max-lines 0` или `-o <file>`; перенаправление `> file` тоже даёт только одну страницу.
+
 ### 5. Первичная инициализация (`init`)
 ```bash
 rtk context-init init . --deep --with-rtk --compact
