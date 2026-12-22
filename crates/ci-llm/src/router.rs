@@ -3,11 +3,11 @@
 
 use crate::decorators::TelemetryDecorator;
 use crate::provider::{
-    estimate_request_tokens, inspect_execution_error, LlmProvider, LlmRequest, LlmResponse,
-    RoleName,
+    estimate_request_tokens, execution_error_of, LlmExecutionError, LlmProvider, LlmRequest,
+    LlmResponse, RoleName,
 };
 use crate::providers::ProviderRegistry;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use ci_core::config::{Config, ROLE_NONE};
 use ci_core::telemetry::{LlmSignal, TelemetryEvent, TelemetrySignal, TelemetrySink};
 use schemars::JsonSchema;
@@ -171,6 +171,8 @@ impl RoleRouter {
         let mut last_failed_info: Option<(String, String, usize)> = None;
         let mut accumulated_retries = 0u32;
         let mut accumulated_schema_errors = 0usize;
+        // How the latest alias failed, for the error reported when the whole chain does.
+        let mut last_failure = LlmExecutionError::default();
 
         for (idx, alias) in chain.iter().enumerate() {
             let trimmed_alias = alias.trim();
@@ -243,6 +245,10 @@ impl RoleRouter {
                         ));
                     }
                 }
+                last_failure = LlmExecutionError {
+                    tokens_in,
+                    ..LlmExecutionError::default()
+                };
                 errors.push(err_msg);
                 continue;
             };
@@ -294,19 +300,12 @@ impl RoleRouter {
                     return Ok(RoleExecutionOutcome::Completed(resp));
                 }
                 Err(err) => {
-                    let (retries, schema_err, tokens_in) =
-                        if let Some(meta) = inspect_execution_error(&err) {
-                            (meta.retries, meta.schema_error, meta.tokens_in)
-                        } else {
-                            let msg_lower = err.to_string().to_ascii_lowercase();
-                            let is_schema =
-                                msg_lower.contains("schema") || msg_lower.contains("invalid json");
-                            (0, is_schema, estimate_request_tokens(req))
-                        };
+                    last_failure = execution_error_of(&err, req);
+                    let tokens_in = last_failure.tokens_in;
 
-                    accumulated_retries = accumulated_retries.saturating_add(retries);
-                    accumulated_schema_errors =
-                        accumulated_schema_errors.saturating_add(usize::from(schema_err));
+                    accumulated_retries = accumulated_retries.saturating_add(last_failure.retries);
+                    accumulated_schema_errors = accumulated_schema_errors
+                        .saturating_add(usize::from(last_failure.schema_error));
 
                     last_failed_info = Some((
                         trimmed_alias.to_string(),
@@ -338,12 +337,17 @@ impl RoleRouter {
             }
         }
 
-        bail!(
-            "All model aliases in role '{}' chain {:?} failed: {}",
-            req.role,
-            chain,
-            errors.join(" | ")
-        )
+        Err(anyhow::Error::new(LlmExecutionError {
+            message: format!(
+                "All model aliases in role '{}' chain {:?} failed: {}",
+                req.role,
+                chain,
+                errors.join(" | ")
+            ),
+            retries: accumulated_retries,
+            schema_error: accumulated_schema_errors > 0,
+            ..last_failure
+        }))
     }
 
     /// Convenience wrapper around `execute` that returns `Ok(None)` when the role resolves to

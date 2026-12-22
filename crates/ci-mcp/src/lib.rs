@@ -944,6 +944,36 @@ mod tests {
         assert_eq!(heuristic.summary_model.as_deref(), Some("mock"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn llm_failure_reply_names_ids_and_reason() {
+        let tmp = TempDirGuard::new("llm_left_without");
+        isolate_config_dirs(&tmp);
+        write_fixture(tmp.path());
+        write_command_model_config(tmp.path(), "init", &json!("not summaries"));
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        let reply = server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        let resolved = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await;
+        let index = resolved.load_l0_index().unwrap();
+        let ids: Vec<&str> = index.subsystems.iter().map(|s| s.id.as_str()).collect();
+        let listed = format!("(error): {}.", ids.join(", "));
+        assert!(reply.contains(&listed), "{listed} not in {reply}");
+
+        fs::create_dir_all(tmp.path().join("src/extra")).unwrap();
+        fs::write(tmp.path().join("src/extra/mod.rs"), "pub fn extra() {}\n").unwrap();
+        write_command_model_config(tmp.path(), "update", &json!(null));
+        fs::write(tmp.path().join("llm_reply.json"), " \n").unwrap();
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        let reply = run_context_update(&server, tmp.path()).await;
+        assert!(reply.contains("(empty): "), "{reply}");
+        assert!(reply.contains("extra"), "{reply}");
+    }
+
     #[tokio::test]
     async fn llm_update_leaves_unchanged_heuristic_summaries() {
         let tmp = TempDirGuard::new("llm_keeps_heuristic");

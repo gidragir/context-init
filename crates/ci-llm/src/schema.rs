@@ -133,6 +133,7 @@ pub fn parse_and_validate_json(
                 schema_error: true,
                 timed_out: false,
                 budget_exceeded: false,
+                empty_reply: raw.trim().is_empty(),
                 tokens_in,
             }));
         }
@@ -146,6 +147,7 @@ pub fn parse_and_validate_json(
                 schema_error: true,
                 timed_out: false,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in,
             }));
         }

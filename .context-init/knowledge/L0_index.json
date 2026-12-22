@@ -3,7 +3,7 @@
   "schema_version": 4,
   "project": "context-init",
   "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
-  "updated_at": "2026-12-20",
+  "updated_at": "2026-12-22",
   "project_type": "Rust (Cargo)",
   "entrypoints": [
     "src/main.rs",
@@ -862,6 +862,7 @@
       ],
       "key_symbols": [
         "pub enum EnrichOutcome",
+        "pub enum FailureReason",
         "pub fn enrich_subsystems(router: &RoleRouter, prompts: &PromptTemplateRegistry, role: RoleName, analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], model_override: Option<&str>, ) -> EnrichOutcome",
         "pub fn cli_outcome_message(outcome: &EnrichOutcome) -> Option<String>"
       ],
@@ -1720,7 +1721,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.6.0",
-    "build": "987bb92-dirty"
+    "version": "0.7.0",
+    "build": "ead4e9c-dirty"
   }
 }
