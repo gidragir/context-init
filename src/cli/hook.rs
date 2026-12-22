@@ -7,7 +7,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ci_core::analysis::REPO_KNOWLEDGE_DIR;
+use ci_core::analysis::{repo_knowledge_subpath, REPO_KNOWLEDGE_DIR};
 use ci_core::config::{CliOverrides, Config, StorageMode, StoragePaths};
 use ci_core::storage::{normalize_path_str, validate_subsystem_id, L0Index};
 use ci_mcp::ResolvedProject;
@@ -390,7 +390,7 @@ fn check_known_knowledge_path(
     }
 
     for p in &paths {
-        if let Some(rel) = extract_repo_knowledge_subpath(p) {
+        if let Some(rel) = repo_knowledge_subpath(p) {
             return Some(extract_card_subsystem(rel));
         }
     }
@@ -417,20 +417,6 @@ fn check_known_knowledge_path(
     }
 
     None
-}
-
-fn extract_repo_knowledge_subpath(norm: &str) -> Option<&str> {
-    if norm == REPO_KNOWLEDGE_DIR {
-        return Some("");
-    }
-    if let Some(rest) = norm.strip_prefix(".context-init/knowledge/") {
-        return Some(rest);
-    }
-    if norm.ends_with("/.context-init/knowledge") {
-        return Some("");
-    }
-    norm.split_once("/.context-init/knowledge/")
-        .map(|(_, rest)| rest)
 }
 
 fn strip_dir_prefix<'a>(path: &'a str, dir: &str) -> Option<&'a str> {

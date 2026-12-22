@@ -24,6 +24,22 @@ pub use types::{DiscoveredModule, McpCheckResult, ProjectAnalysis};
 /// Repo-mode knowledge dir, relative to the project root.
 pub const REPO_KNOWLEDGE_DIR: &str = ".context-init/knowledge";
 
+/// Path inside a repo-mode knowledge base (`""` for the directory itself) when the normalized
+/// path `norm` belongs to one, of this project or of a nested one.
+pub fn repo_knowledge_subpath(norm: &str) -> Option<&str> {
+    if norm == REPO_KNOWLEDGE_DIR {
+        return Some("");
+    }
+    if let Some(rest) = norm.strip_prefix(".context-init/knowledge/") {
+        return Some(rest);
+    }
+    if norm.ends_with("/.context-init/knowledge") {
+        return Some("");
+    }
+    norm.split_once("/.context-init/knowledge/")
+        .map(|(_, rest)| rest)
+}
+
 /// Resolves the active knowledge dir from the configured storage mode only; the files on
 /// disk are never consulted.
 pub fn resolve_knowledge_dir(root: &Path, mode: StorageMode, central_kb: &Path) -> PathBuf {
