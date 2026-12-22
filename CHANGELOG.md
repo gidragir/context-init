@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0](https://github.com/gidragir/context-init/compare/v0.7.0...v0.8.0) - 2026-12-22
+
+### Added
+
+- *(config)* show value origin and warn on disabled llm ([#76](https://github.com/gidragir/context-init/pull/76))
+- *(pack)* cap files output with cursor by default ([#72](https://github.com/gidragir/context-init/pull/72))
+- *(task)* collapse knowledge base files in task digest ([#69](https://github.com/gidragir/context-init/pull/69))
+
+### Fixed
+
+- *(mcp)* reject nonexistent absolute project path ([#70](https://github.com/gidragir/context-init/pull/70))
+
+### Other
+
+- *(cli)* document model aliases and the deep flag in help ([#73](https://github.com/gidragir/context-init/pull/73))
+- *(workflows)* fail pull requests on knowledge base drift ([#71](https://github.com/gidragir/context-init/pull/71))
+
 ## [0.7.0](https://github.com/gidragir/context-init/compare/v0.6.0...v0.7.0) - 2026-12-20
 
 ### Fixed
