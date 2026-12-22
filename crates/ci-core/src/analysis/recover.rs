@@ -8,7 +8,7 @@
 //! [`ConflictedBase::resolve`] settles the cards; the regular `update` then rebuilds the rest.
 
 use crate::analysis::generator::{card_text_is_generated, commit_files, version_newer};
-use crate::analysis::subsystems::build_deterministic;
+use crate::analysis::subsystems::{build_deterministic, GENERATED_SUMMARY_PREFIXES};
 use crate::analysis::ProjectAnalysis;
 use crate::git::{resolve_git_dir, GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::storage::{has_conflict_markers, L0Index, SubsystemInfo, SummarySource};
@@ -365,26 +365,31 @@ impl ConflictedBase {
                 (Some(a), Some(b)) if old == Some(a) => Some(b.clone()),
                 (Some(a), Some(b)) => {
                     self.both.insert(id.to_string());
-                    let (merged, lost) = merge_description(old, a, b);
-                    if lost {
-                        self.notes.push(format!(
-                            "both branches described `{id}` by hand; kept the current branch's text, the other one was: {}",
-                            b.summary
-                        ));
-                    }
-                    Some(merged)
+                    Some(merge_entry(old, a, b, &mut self.notes))
                 }
-                // Deleted on one side: gone, unless the other side worked on it. What the
-                // sources no longer have is then dropped by `--prune`.
-                (Some(one), None) | (None, Some(one)) => (old != Some(one)).then(|| one.clone()),
-                (None, None) => None,
+                // Deleted on one side: kept, as the resolved sources may still have it.
+                // Otherwise `update --prune` drops it right after.
+                (one, other) => one.or(other).cloned(),
             };
             subsystems.extend(merged);
         }
         self.index.subsystems = subsystems;
-        if base.is_some_and(|b| b.description == ours.description) {
-            self.index.description = theirs.description.clone();
-        }
+        let (current, incoming) = (&ours.description, &theirs.description);
+        self.index.description = three_way(base.map(|b| &b.description), current, incoming)
+            .unwrap_or_else(|| {
+                let (kept, side, dropped) = if current.is_empty() {
+                    (incoming, "the incoming one", current)
+                } else {
+                    (current, "the current branch's", incoming)
+                };
+                if !dropped.is_empty() {
+                    self.notes.push(format!(
+                        "both branches changed the description of the project; kept {side}, dropped: {dropped}"
+                    ));
+                }
+                kept
+            })
+            .clone();
         // The newer stamp decides whether this binary may write the base at all.
         let version = |i: &L0Index| i.generator.as_ref().map(|g| g.version.clone());
         if let Some(newer) = version(theirs) {
@@ -472,48 +477,121 @@ impl ConflictedBase {
     }
 }
 
-/// Merges the description (name, summary, tags and their provenance) of an entry both sides
-/// changed; the technical fields follow the sources anyway. The second value tells that a
-/// hand-written description of `b` was dropped.
-fn merge_description(
+/// The value both sides agree on, or the one only one side changed since the known ancestor
+/// `base`; `None` when they conflict.
+fn three_way<T: PartialEq>(base: Option<T>, ours: T, theirs: T) -> Option<T> {
+    if ours == theirs || base.as_ref() == Some(&theirs) {
+        Some(ours)
+    } else if base.as_ref() == Some(&ours) {
+        Some(theirs)
+    } else {
+        None
+    }
+}
+
+/// A summary with its provenance.
+#[derive(Clone, Copy, PartialEq)]
+struct Summary<'a> {
+    text: &'a str,
+    source: SummarySource,
+    model: Option<&'a str>,
+}
+
+impl<'a> Summary<'a> {
+    fn of(sub: &'a SubsystemInfo) -> Self {
+        let hand_edited = sub.summary_source == SummarySource::Heuristic
+            && !GENERATED_SUMMARY_PREFIXES
+                .iter()
+                .any(|p| sub.summary.starts_with(p));
+        Self {
+            text: &sub.summary,
+            source: if hand_edited {
+                SummarySource::Manual
+            } else {
+                sub.summary_source
+            },
+            model: sub.summary_model.as_deref(),
+        }
+    }
+}
+
+/// Merges an entry both sides changed: name, summary with its provenance and tags field by
+/// field against the ancestor `old`; the technical fields follow the sources anyway. Every
+/// written text that is dropped goes to `notes`.
+fn merge_entry(
     old: Option<&SubsystemInfo>,
     a: &SubsystemInfo,
     b: &SubsystemInfo,
-) -> (SubsystemInfo, bool) {
-    let same = |x: &SubsystemInfo, y: &SubsystemInfo| {
-        x.name == y.name
-            && x.summary == y.summary
-            && x.tags == y.tags
-            && x.summary_source == y.summary_source
-            && x.summary_model == y.summary_model
-    };
-    let rank = |s: &SubsystemInfo| match s.summary_source {
-        SummarySource::Heuristic => 0,
-        SummarySource::Llm => 1,
-        SummarySource::Agent => 2,
-        SummarySource::Manual => 3,
-    };
-    let take_b = if same(a, b) || old.is_some_and(|o| same(o, b)) {
-        false
-    } else if old.is_some_and(|o| same(o, a)) {
-        true
+    notes: &mut Vec<String>,
+) -> SubsystemInfo {
+    let (ours, theirs) = (Summary::of(a), Summary::of(b));
+    let merged_summary = if ours.text == theirs.text && ours.source != theirs.source {
+        None
     } else {
-        rank(b) > rank(a)
+        three_way(old.map(Summary::of), ours, theirs)
     };
-    let lost = !take_b
-        && !same(a, b)
-        && !old.is_some_and(|o| same(o, b))
-        && b.summary_source == SummarySource::Manual;
-    let mut merged = a.clone();
-    if take_b {
-        merged.name = b.name.clone();
-        merged.summary = b.summary.clone();
-        merged.tags = b.tags.clone();
-        merged.summary_source = b.summary_source;
-        merged.summary_model = b.summary_model.clone();
-        merged.needs_review = b.needs_review;
+    // In a conflict the higher source wins, a tie goes to the current branch.
+    let summary = merged_summary.unwrap_or(if theirs.source > ours.source {
+        theirs
+    } else {
+        ours
+    });
+    let incoming_won = summary != ours;
+    let kept = |incoming: bool| {
+        if incoming {
+            "the incoming one"
+        } else {
+            "the current branch's"
+        }
+    };
+    let id = &a.id;
+    if merged_summary.is_none() {
+        let dropped = if incoming_won { ours } else { theirs };
+        if dropped.text != summary.text && dropped.source != SummarySource::Heuristic {
+            notes.push(format!(
+                "both branches changed the summary of `{id}`; kept {}, dropped ({}): {}",
+                kept(incoming_won),
+                format!("{:?}", dropped.source).to_lowercase(),
+                dropped.text
+            ));
+        }
     }
-    (merged, lost)
+
+    let name = three_way(old.map(|o| &o.name), &a.name, &b.name).unwrap_or_else(|| {
+        let (name, dropped, source) = if incoming_won {
+            (&b.name, &a.name, ours.source)
+        } else {
+            (&a.name, &b.name, theirs.source)
+        };
+        if source != SummarySource::Heuristic {
+            notes.push(format!(
+                "both branches changed the name of `{id}`; kept {}, dropped: {dropped}",
+                kept(incoming_won)
+            ));
+        }
+        name
+    });
+
+    // A set merge: what either side removed since the ancestor goes, the rest stays.
+    let removed = |tag: &String, side: &SubsystemInfo| {
+        old.is_some_and(|o| o.tags.contains(tag)) && !side.tags.contains(tag)
+    };
+    let mut tags: Vec<String> = a.tags.iter().filter(|t| !removed(t, b)).cloned().collect();
+    for tag in &b.tags {
+        if !a.tags.contains(tag) && !removed(tag, a) {
+            tags.push(tag.clone());
+        }
+    }
+
+    let mut merged = a.clone();
+    merged.name = name.clone();
+    merged.summary = summary.text.to_string();
+    merged.summary_source = summary.source;
+    merged.summary_model = summary.model.map(str::to_string);
+    merged.tags = tags;
+    merged.needs_review =
+        summary.source != SummarySource::Heuristic && (a.needs_review || b.needs_review);
+    merged
 }
 
 #[cfg(test)]
@@ -528,5 +606,170 @@ mod tests {
             assert_eq!(sides.ours.as_deref(), Some("a\nours\nz\n"));
             assert_eq!(sides.theirs.as_deref(), Some("a\ntheirs\nz\n"));
         }
+    }
+
+    fn merge(
+        old: Option<&SubsystemInfo>,
+        a: &SubsystemInfo,
+        b: &SubsystemInfo,
+    ) -> (SubsystemInfo, Vec<String>) {
+        let mut notes = Vec::new();
+        let merged = merge_entry(old, a, b, &mut notes);
+        (merged, notes)
+    }
+
+    fn entry(summary: &str, source: SummarySource, tags: &[&str]) -> SubsystemInfo {
+        SubsystemInfo {
+            id: "core".into(),
+            name: "Core".into(),
+            summary: summary.into(),
+            summary_source: source,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_entry_is_merged_field_by_field() {
+        use SummarySource::{Agent, Heuristic, Llm, Manual};
+        const GENERATED: &str = "Подсистема `core`";
+        let old = entry("Old.", Llm, &["a", "b"]);
+        // (case, ancestor, current, incoming, summary, source, tags, dropped texts)
+        #[allow(clippy::type_complexity)]
+        let table: &[(
+            &str,
+            bool,
+            SubsystemInfo,
+            SubsystemInfo,
+            &str,
+            _,
+            &[&str],
+            &[&str],
+        )] = &[
+            (
+                "tag added, summary changed on the other side",
+                true,
+                entry("Old.", Llm, &["a", "b", "c"]),
+                entry("New.", Manual, &["a", "b"]),
+                "New.",
+                Manual,
+                &["a", "b", "c"],
+                &[],
+            ),
+            (
+                "tag removed, summary changed on the other side",
+                true,
+                entry("New.", Manual, &["a", "b"]),
+                entry("Old.", Llm, &["b", "d"]),
+                "New.",
+                Manual,
+                &["b", "d"],
+                &[],
+            ),
+            (
+                "equal text, different source",
+                true,
+                entry("Same.", Llm, &[]),
+                entry("Same.", Agent, &[]),
+                "Same.",
+                Agent,
+                &[],
+                &[],
+            ),
+            (
+                "agent against manual",
+                true,
+                entry("By an agent.", Agent, &[]),
+                entry("By hand.", Manual, &[]),
+                "By hand.",
+                Manual,
+                &[],
+                &["(agent): By an agent."],
+            ),
+            (
+                "llm against heuristic",
+                true,
+                entry(GENERATED, Heuristic, &[]),
+                entry("By a model.", Llm, &[]),
+                "By a model.",
+                Llm,
+                &[],
+                &[],
+            ),
+            (
+                "tie: the current branch wins",
+                true,
+                entry("Ours.", Manual, &[]),
+                entry("Theirs.", Manual, &[]),
+                "Ours.",
+                Manual,
+                &[],
+                &["(manual): Theirs."],
+            ),
+            (
+                "a heuristic text edited by hand counts as manual",
+                true,
+                entry("By a model.", Llm, &[]),
+                entry("Typed over.", Heuristic, &[]),
+                "Typed over.",
+                Manual,
+                &[],
+                &["(llm): By a model."],
+            ),
+            (
+                "unknown ancestor",
+                false,
+                entry("Ours.", Llm, &["a"]),
+                entry("Theirs.", Agent, &["b"]),
+                "Theirs.",
+                Agent,
+                &["a", "b"],
+                &["(llm): Ours."],
+            ),
+        ];
+        for (case, known, a, b, summary, source, tags, dropped) in table {
+            let (merged, notes) = merge(known.then_some(&old), a, b);
+            assert_eq!(merged.summary, *summary, "{case}");
+            assert_eq!(merged.summary_source, *source, "{case}");
+            assert_eq!(merged.tags, *tags, "{case}");
+            assert_eq!(notes.len(), dropped.len(), "{case}: {notes:?}");
+            for (note, text) in notes.iter().zip(*dropped) {
+                assert!(note.ends_with(text), "{case}: {note}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_review_flag_of_either_side_survives_unless_the_summary_is_generated() {
+        let flagged = |source, summary| SubsystemInfo {
+            needs_review: true,
+            ..entry(summary, source, &[])
+        };
+        let ours = entry("By hand.", SummarySource::Manual, &[]);
+        let (merged, _) = merge(None, &ours, &flagged(SummarySource::Llm, "By a model."));
+        assert!(merged.needs_review);
+        let generated = "Подсистема `core`";
+        let ours = flagged(SummarySource::Heuristic, generated);
+        let theirs = entry(generated, SummarySource::Heuristic, &["a"]);
+        assert!(!merge(None, &ours, &theirs).0.needs_review);
+    }
+
+    #[test]
+    fn a_dropped_name_is_reported_with_the_side_that_won() {
+        let named = |name: &str, summary: &str, source| SubsystemInfo {
+            name: name.into(),
+            ..entry(summary, source, &[])
+        };
+        let ours = named("Ours", "By a model.", SummarySource::Llm);
+        let theirs = named("Theirs", "By hand.", SummarySource::Manual);
+        let (merged, notes) = merge(None, &ours, &theirs);
+        assert_eq!(merged.name, "Theirs");
+        assert_eq!(
+            notes,
+            [
+                "both branches changed the summary of `core`; kept the incoming one, dropped (llm): By a model.",
+                "both branches changed the name of `core`; kept the incoming one, dropped: Ours",
+            ]
+        );
     }
 }

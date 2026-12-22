@@ -1325,3 +1325,69 @@ fn recovery_handles_a_base_committed_with_markers() {
         assert!(index.contains("alpha/src/one.rs") && index.contains("alpha/src/two.rs"));
     }
 }
+
+#[test]
+fn recovery_merges_an_entry_field_by_field() {
+    let sb = Sandbox::new("merge_fields");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    branch(&sb, main, "one", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+        describe(r, "crates_alpha", "Alpha from an agent.", "agent");
+        let mut index = index_of(r);
+        let alpha = index["subsystems"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["id"] == "crates_alpha")
+            .unwrap();
+        alpha["tags"]
+            .as_array_mut()
+            .unwrap()
+            .push("from-one".into());
+        write_file(r, INDEX, &format!("{index:#}\n"));
+    });
+    branch(&sb, main, "two", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n");
+        describe(r, "crates_alpha", "Alpha by hand.", "manual");
+    });
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    let out = update_ok(&sb, main);
+    assert!(out.contains("Alpha from an agent."), "{out}");
+    let index = index_of(&main.project);
+    let alpha = subsystem(&index, "crates_alpha").unwrap();
+    assert_eq!(alpha["summary"], "Alpha by hand.");
+    let tags = alpha["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|t| t == "from-one"), "{tags:?}");
+    assert_recovered(&sb, main);
+}
+
+#[test]
+fn recovery_keeps_an_entry_whose_sources_the_merge_restored() {
+    let sb = Sandbox::new("merge_restore");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    describe(&main.project, "crates_beta", "Beta by hand.", "manual");
+    update_ok(&sb, main);
+    sb.git(&main.repo, &["add", "-A"]);
+    sb.git(&main.repo, &["commit", "-q", "-m", "describe beta"]);
+    branch(&sb, main, "gone", |r| {
+        fs::remove_dir_all(r.join("crates/beta")).unwrap();
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+    });
+    branch(&sb, main, "kept", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n")
+    });
+    for (into, from) in [("kept", "gone"), ("gone", "kept")] {
+        sb.git(&main.repo, &["switch", "-q", into]);
+        git_conflicts(&sb, &main.repo, &["merge", "--no-edit", from]);
+        sb.git(&main.repo, &["checkout", "kept", "--", "crates/beta"]);
+        update_ok(&sb, main);
+        let index = index_of(&main.project);
+        let beta = subsystem(&index, "crates_beta").unwrap();
+        assert_eq!(beta["summary"], "Beta by hand.", "{from} into {into}");
+        assert_eq!(beta["summary_source"], "manual", "{from} into {into}");
+        assert_recovered(&sb, main);
+        sb.git(&main.repo, &["reset", "-q", "--hard"]);
+    }
+}

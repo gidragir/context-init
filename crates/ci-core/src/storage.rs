@@ -256,8 +256,11 @@ pub struct SubsystemFile {
     pub lines: usize,
 }
 
-/// Origin of a subsystem summary.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Origin of a subsystem summary. Declared from the lowest to the highest rank: a merge of
+/// two summaries keeps the one with the higher source.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum SummarySource {
     /// Deterministic text produced by the generator.
