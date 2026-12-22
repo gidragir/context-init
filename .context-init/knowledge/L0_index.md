@@ -29,7 +29,7 @@ rtk cargo run
 | Подсистема | Роль / Назначение | Точки входа | L1 Карточка |
 | :--- | :--- | :--- | :--- |
 | **Ci Core** | Подсистема `crates/ci-core` с ключевыми точками входа: crates/ci-core/Cargo.toml, crates/ci-core/src/lib.rs | `crates/ci-core/Cargo.toml, crates/ci-core/src/lib.rs` | [subsystems/crates_ci-core.md](subsystems/crates_ci-core.md) |
-| **Ci Core Analysis** | Модуль анализа для утилиты context-init, который включает в себя функции для работы с директориями знаний, распознавания типов файлов и обработки конфликтов. | `crates/ci-core/src/analysis/mod.rs` | [subsystems/crates_ci-core_analysis.md](subsystems/crates_ci-core_analysis.md) |
+| **Ci Core Analysis** | Модуль анализа для утилиты context-init, который включает в себя функции для определения типа файла, построения детерминированного анализа проекта и предварительной загрузки токенов BPE. | `crates/ci-core/src/analysis/mod.rs` | [subsystems/crates_ci-core_analysis.md](subsystems/crates_ci-core_analysis.md) |
 | **Ci Core Analysis Cache** | Модуль-файл `crates/ci-core/src/analysis/cache.rs` | `-` | [subsystems/crates_ci-core_analysis_cache.md](subsystems/crates_ci-core_analysis_cache.md) |
 | **Ci Core Analysis Detector** | Модуль и компоненты директории `crates/ci-core/src/analysis/detector` (2 файлов) | `-` | [subsystems/crates_ci-core_analysis_detector.md](subsystems/crates_ci-core_analysis_detector.md) |
 | **Ci Core Analysis Detector Gradle** | Модуль-файл `crates/ci-core/src/analysis/detector/gradle.rs` | `-` | [subsystems/crates_ci-core_analysis_detector_gradle.md](subsystems/crates_ci-core_analysis_detector_gradle.md) |
@@ -41,9 +41,9 @@ rtk cargo run
 | **Ci Core Analysis Lang Mdo** | Модуль-файл `crates/ci-core/src/analysis/lang/mdo.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_mdo.md](subsystems/crates_ci-core_analysis_lang_mdo.md) |
 | **Ci Core Analysis Lang Text** | Модуль-файл `crates/ci-core/src/analysis/lang/text.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_text.md](subsystems/crates_ci-core_analysis_lang_text.md) |
 | **Ci Core Analysis Pack** | Модуль-файл `crates/ci-core/src/analysis/pack.rs` | `-` | [subsystems/crates_ci-core_analysis_pack.md](subsystems/crates_ci-core_analysis_pack.md) |
+| **Ci Core Analysis Recover** | Модуль восстановления для утилиты context-init, который предоставляет функции для обнаружения и анализа конфликтов в базе знаний. | `-` | [subsystems/crates_ci-core_analysis_recover.md](subsystems/crates_ci-core_analysis_recover.md) |
 | **Ci Core Analysis Scan** | Модуль-файл `crates/ci-core/src/analysis/scan.rs` | `-` | [subsystems/crates_ci-core_analysis_scan.md](subsystems/crates_ci-core_analysis_scan.md) |
 | **Ci Core Analysis Scope** | Модуль определения области анализа проекта, который игнорирует определенные директории и файлы, чтобы улучшить точность анализа. | `-` | [subsystems/crates_ci-core_analysis_scope.md](subsystems/crates_ci-core_analysis_scope.md) |
-| **Ci Core Analysis Task** | Модуль задач для анализа в утилите context-init, который предоставляет функции для построения сводок задач на основе переданных параметров. | `-` | [subsystems/crates_ci-core_analysis_task.md](subsystems/crates_ci-core_analysis_task.md) |
 | **Ci Core Config** | Модуль-файл `crates/ci-core/src/config.rs` | `-` | [subsystems/crates_ci-core_config.md](subsystems/crates_ci-core_config.md) |
 | **Ci Core Git** | Модуль-файл `crates/ci-core/src/git.rs` | `-` | [subsystems/crates_ci-core_git.md](subsystems/crates_ci-core_git.md) |
 | **Ci Core Openviking** | Модуль-файл `crates/ci-core/src/openviking.rs` | `-` | [subsystems/crates_ci-core_openviking.md](subsystems/crates_ci-core_openviking.md) |

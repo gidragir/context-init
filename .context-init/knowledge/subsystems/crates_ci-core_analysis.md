@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis
 source:
   kind: git
-  blob_sha: db040f731b23d756dc5b57f3622be90ef934d3d26ed15d9a14dda635970feccc
-  commit_sha: ead4e9cdced3eb93c6b01aedf56f1a455429706e
+  blob_sha: 459bb63fcfddab0aca3cf7a4f949b299538ca09515d47060ee68b307166aebac
+  commit_sha: 802a776483523ff1eb694b9649e0170a654c04ea
 generated_by:
   component: context-init
   role: llm
@@ -17,10 +17,10 @@ freshness:
 
 # Подсистема: Ci Core Analysis (L1)
 
-Модуль анализа для утилиты context-init, который включает в себя функции для работы с директориями знаний, распознавания типов файлов и обработки конфликтов.
+Модуль анализа для утилиты context-init, который включает в себя функции для определения типа файла, построения детерминированного анализа проекта и предварительной загрузки токенов BPE.
 
 > **Идентификатор:** `crates_ci-core_analysis`
-> **Теги:** Rust (Cargo), crates_ci-core_analysis
+> **Теги:** analysis, file-kind, task, types
 
 ## 📁 Точки входа и структура файлов
 
@@ -28,8 +28,8 @@ freshness:
 | :--- | :--- |
 | `crates/ci-core/src/analysis/file_kind.rs` | Исходный код |
 | `crates/ci-core/src/analysis/mod.rs` | ⭐ Точка входа |
-| `crates/ci-core/src/analysis/recover.rs` | Исходный код |
 | `crates/ci-core/src/analysis/subsystems.rs` | Исходный код |
+| `crates/ci-core/src/analysis/task.rs` | Исходный код |
 | `crates/ci-core/src/analysis/types.rs` | Исходный код |
 | `crates/ci-core/src/analysis/workspace.rs` | Исходный код |
 
@@ -38,13 +38,13 @@ freshness:
 pub const REPO_KNOWLEDGE_DIR: &str = ".context-init/knowledge"
 pub fn resolve_knowledge_dir(root: &Path, mode: StorageMode, central_kb: &Path) -> PathBuf
 pub fn canonical_file_ext(rel_path: &str) -> Option<String>
-pub struct ConflictedBase
-pub fn conflicted_cards(knowledge_dir: &Path) -> Vec<String>
 pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo>
 pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str])
 pub fn subsystem_tokens_cached(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> usize
 pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6] = ["Основная логика и компоненты проекта", "Тесты для `", "Тесты проекта", "Подсистема `", "Модуль и компоненты директории `", "Модуль-файл `", ]
 pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize
+pub struct TaskDigestRequest<'a>
+pub fn build_task_digest(root: &Path, git: &dyn GitBackend, index: Option<&L0Index>, req: &TaskDigestRequest, ) -> Result<String>
 ```
 
 ## 🧪 Запуск и тестирование
