@@ -82,10 +82,9 @@ fn read_card_text(knowledge_dir: &Path, rel: &str) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// Tag marking a test-only subsystem (see the detector); its hits are demoted.
+/// Tag marking a test-only subsystem (see the detector); its hits come after the source ones
+/// unless the query itself is about tests.
 const TESTS_TAG: &str = "tests";
-/// Score multiplier for subsystems tagged [`TESTS_TAG`].
-const TESTS_SCORE_FACTOR: f32 = 0.35;
 
 struct Entry {
     name: String,
@@ -211,6 +210,7 @@ impl Retriever for Bm25Retriever {
             .iter()
             .any(|t| t.contains("test") || t.contains("bench") || t.contains("тест"));
         let mut hits = Vec::new();
+        let mut tests = Vec::new();
         for (score, addr) in top {
             let doc: TantivyDocument = searcher.doc(addr)?;
             let Some(sub_id) = doc.get_first(self.id).and_then(|v| v.as_str()) else {
@@ -229,23 +229,35 @@ impl Retriever for Bm25Retriever {
                 .iter()
                 .filter(|t| entry.id_stems.contains(**t))
                 .count();
-            let score =
-                if entry.tags.iter().any(|t| t == TESTS_TAG) && id_matches == 0 && !is_test_query {
-                    score * TESTS_SCORE_FACTOR
-                } else {
-                    score
-                };
             let score = score * (1.0 + 0.6 * (id_matches as f32));
-            hits.push(SearchHit {
+            let below_sources = !is_test_query && entry.tags.iter().any(|t| t == TESTS_TAG);
+            let hit = SearchHit {
                 subsystem_id: sub_id.to_string(),
                 name: entry.name.clone(),
                 score,
                 summary: entry.summary.clone(),
                 matched_symbols,
-            });
+            };
+            if below_sources {
+                tests.push(hit);
+            } else {
+                hits.push(hit);
+            }
         }
-        // Stable sort keeps the BM25 order among equal scores.
+        // `tests/cli.rs` matches "cli" as well as `src/cli` does, so no score factor separates
+        // them reliably. Stable sort keeps the BM25 order among equal scores.
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        tests.sort_by(|a, b| b.score.total_cmp(&a.score));
+        // Demotion must not hide a strong tests hit behind weak sources: it gets the last place.
+        if top_k > 1
+            && hits.len() >= top_k
+            && tests
+                .first()
+                .is_some_and(|t| t.score > hits[top_k - 1].score)
+        {
+            hits.truncate(top_k - 1);
+        }
+        hits.extend(tests);
         hits.truncate(top_k);
         Ok(hits)
     }
@@ -381,6 +393,67 @@ mod tests {
             .unwrap();
         let ids: Vec<&str> = hits.iter().map(|h| h.subsystem_id.as_str()).collect();
         assert_eq!(ids, ["detector", "detector_tests"], "{hits:?}");
+    }
+
+    #[test]
+    fn matching_name_of_a_tests_subsystem_does_not_outrank_the_source() {
+        let mut source = sub("src_cli", "Src Cli", "Команды и флаги", &["run_update"]);
+        source.key_files = vec!["src/cli/mod.rs".into()];
+        let mut tests = sub("tests_cli", "Tests cli", "cli cli cli", &["cli_update_cli"]);
+        tests.key_files = vec!["tests/cli.rs".into(), "tests/cli/update.rs".into()];
+        tests.tags = vec!["tests".into()];
+        let index = L0Index {
+            subsystems: vec![tests, source],
+            ..L0Index::default()
+        };
+        let retriever = Bm25Retriever::build(&index, Path::new(".")).unwrap();
+        let first = |q: &str| retriever.search(q, 2).unwrap()[0].subsystem_id.clone();
+        assert_eq!(first("cli"), "src_cli");
+        assert_eq!(first("cli update"), "src_cli");
+        // Asking for the tests still finds them first.
+        assert_eq!(first("cli tests"), "tests_cli");
+    }
+
+    /// Searches three source subsystems and one tests subsystem that only differ in summary.
+    fn top_ids(source: &str, tests: &str, top_k: usize) -> Vec<String> {
+        let mut subsystems: Vec<_> = ["alpha", "beta", "gamma"]
+            .iter()
+            .map(|id| sub(id, id, source, &[]))
+            .collect();
+        let mut suite = sub("suite", "suite", tests, &[]);
+        suite.tags = vec!["tests".into()];
+        subsystems.push(suite);
+        let index = L0Index {
+            subsystems,
+            ..L0Index::default()
+        };
+        let hits = Bm25Retriever::build(&index, Path::new("."))
+            .unwrap()
+            .search("mcp", top_k)
+            .unwrap();
+        hits.into_iter().map(|h| h.subsystem_id).collect()
+    }
+
+    const STRONG: &str = "mcp mcp mcp";
+    const WEAK: &str = "mcp один два три четыре пять шесть семь восемь девять";
+
+    #[test]
+    fn strong_tests_hit_takes_the_last_place_instead_of_being_cut_off() {
+        let ids = top_ids(WEAK, STRONG, 2);
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert_eq!(ids[1], "suite", "{ids:?}");
+    }
+
+    #[test]
+    fn single_result_stays_a_source_hit() {
+        assert_ne!(top_ids(WEAK, STRONG, 1), ["suite"]);
+    }
+
+    #[test]
+    fn weak_tests_hit_displaces_nothing() {
+        let ids = top_ids(STRONG, WEAK, 2);
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(!ids.contains(&"suite".to_string()), "{ids:?}");
     }
 
     #[test]
