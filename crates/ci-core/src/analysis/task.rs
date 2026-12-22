@@ -6,7 +6,7 @@ use crate::analysis::detector::count_tokens;
 use crate::analysis::lang::{self, mdo, mdo::MdoObject};
 use crate::analysis::repo_knowledge_subpath;
 use crate::git::GitBackend;
-use crate::storage::L0Index;
+use crate::storage::{normalize_path_str, L0Index};
 use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -321,9 +321,15 @@ pub fn build_task_digest(
     if !method_section.is_empty() {
         out.push_str(&format!("## Changed Methods\n{method_section}\n"));
     }
-    if !req.paths.is_empty() {
+    // Entries arrive raw from the caller (e.g. `git diff --name-only` output): normalize to match.
+    let paths: Vec<&String> = req
+        .paths
+        .iter()
+        .filter(|p| repo_knowledge_subpath(&normalize_path_str(p)).is_none())
+        .collect();
+    if !paths.is_empty() {
         out.push_str("## Task-Specified Paths\n");
-        for p in req.paths {
+        for p in paths {
             out.push_str(&format!("- `{p}`{}\n", subsystem_tag(index, p)));
         }
         out.push('\n');
@@ -435,6 +441,71 @@ mod tests {
             "docs/spec.md",
         ] {
             assert!(after.contains(needle), "{needle} missing in:\n{after}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn task_digest_omits_knowledge_base_entries_from_task_specified_paths() {
+        let root = repo();
+        let digest = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            let req = TaskDigestRequest {
+                paths: &paths,
+                base_ref: Some("main"),
+                target: None,
+                max_tokens: 2000,
+            };
+            build_task_digest(&root, &SystemGitBackend::new(), None, &req).unwrap()
+        };
+        let knowledge = [
+            ".context-init/knowledge/L0_index.json",
+            r".\.context-init\knowledge\subsystems\orders.md",
+            "apps/web/.context-init/knowledge/L0_index.md",
+        ];
+        let mut paths = knowledge.to_vec();
+        paths.push(r".\src\orders.rs");
+        let mixed = digest(&paths);
+        assert!(
+            mixed.contains("## Task-Specified Paths\n- `.\\src\\orders.rs`\n"),
+            "{mixed}"
+        );
+        for k in knowledge {
+            assert!(!mixed.contains(k), "{k} listed in:\n{mixed}");
+        }
+        assert!(mixed.contains("**Modified Files:** 3"), "{mixed}");
+        assert!(!mixed.contains("Knowledge Base"), "{mixed}");
+        let only = digest(&knowledge);
+        assert!(!only.contains("Task-Specified Paths"), "{only}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn task_digest_of_knowledge_base_only_diff_has_no_file_sections() {
+        let root = repo();
+        write(&root, ".context-init/knowledge/L0_index.md", "generated\n");
+        write(
+            &root,
+            ".context-init/knowledge/subsystems/a.md",
+            "generated\n",
+        );
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "chore: refresh"]);
+        let req = TaskDigestRequest {
+            paths: &[],
+            base_ref: Some("HEAD~1"),
+            target: None,
+            max_tokens: 2000,
+        };
+        let digest = build_task_digest(&root, &SystemGitBackend::new(), None, &req).unwrap();
+        for needle in [
+            "**Modified Files:** 0",
+            "**Knowledge Base:** 2 generated file(s) changed, not listed",
+        ] {
+            assert!(digest.contains(needle), "{needle} missing in:\n{digest}");
+        }
+        for absent in ["## Modified Files (Git Diff)", "## Documents (Markdown)"] {
+            assert!(!digest.contains(absent), "{absent} present in:\n{digest}");
         }
         let _ = fs::remove_dir_all(&root);
     }
