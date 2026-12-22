@@ -636,6 +636,96 @@ fn cli_config_show_lists_sources() {
 }
 
 #[test]
+fn cli_config_show_reports_value_origins() {
+    let sb = Sandbox::new("cfg_origin");
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "max_response_tokens = 3000\n[scope]\nexclude = [\"a\", \"b\"]\n",
+    )
+    .unwrap();
+    let out = sb.run(&["config", "show"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("max_response_tokens = 3000  # project"),
+        "{text}"
+    );
+    assert!(text.contains("language = \"ru\"  # default"), "{text}");
+    assert!(
+        text.contains("# origin after each key: default < global < project < env < --config < cli"),
+        "{text}"
+    );
+
+    let json = sb.run(&["config", "show", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let shown: serde_json::Value = toml::from_str(&text).unwrap();
+    assert_eq!(shown, v["config"], "{text}");
+
+    fn leaves(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+        match value.as_object() {
+            Some(map) => {
+                for (k, v) in map {
+                    let dot = if prefix.is_empty() { "" } else { "." };
+                    leaves(&format!("{prefix}{dot}{k}"), v, out);
+                }
+            }
+            None => out.push(prefix.to_string()),
+        }
+    }
+    let mut expected = Vec::new();
+    leaves("", &v["config"], &mut expected);
+    expected.sort();
+    let mut actual: Vec<String> = v["origins"]
+        .as_object()
+        .expect("origins object")
+        .keys()
+        .cloned()
+        .collect();
+    actual.sort();
+    assert_eq!(actual, expected);
+    assert_eq!(v["origins"]["max_response_tokens"], "project");
+    assert_eq!(v["origins"]["scope.include"], "project");
+    assert_eq!(v["origins"]["language"], "default");
+}
+
+#[test]
+fn cli_config_show_warns_about_roles_without_llm() {
+    let sb = Sandbox::new("cfg_warn");
+    for args in [&["config", "show"][..], &["config", "show", "--json"][..]] {
+        let out = sb.run(args);
+        let err = stderr(&out);
+        assert!(
+            err.contains("context-init: warning: no LLM for roles init, update, task, search: their chain is \"none\""),
+            "{err}"
+        );
+        assert!(!stdout(&out).contains("warning:"), "{}", stdout(&out));
+    }
+
+    let config = sb.project().join(".context-init.toml");
+    let model = "[models.local]\nkind = \"ollama\"\n[roles]\ninit = [\"local\"]\nupdate = [\"local\"]\ntask = [\"local\"]\n";
+    fs::write(&config, model).unwrap();
+    let err = stderr(&sb.run(&["config", "show"]));
+    assert!(err.contains("no LLM for roles search:"), "{err}");
+
+    fs::write(&config, format!("{model}search = [\"local\"]\n")).unwrap();
+    let err = stderr(&sb.run(&["config", "show"]));
+    assert!(!err.contains("no LLM"), "{err}");
+}
+
+#[test]
+fn cli_config_show_lists_extra_config_file() {
+    let sb = Sandbox::new("cfg_extra");
+    let extra = sb.dir.join("extra.toml");
+    fs::write(&extra, "language = \"en\"\n").unwrap();
+    let extra = extra.to_str().unwrap();
+    let out = sb.run(&["--config", extra, "config", "show", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["sources"], serde_json::json!([extra]));
+    assert_eq!(v["origins"]["language"], "--config");
+}
+
+#[test]
 fn cli_config_path_lists_storage() {
     let sb = Sandbox::new("cfg_path");
     let out = sb.run(&["config", "path"]);

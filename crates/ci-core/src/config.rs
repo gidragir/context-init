@@ -475,6 +475,9 @@ pub enum RoleKind {
 }
 
 impl RoleKind {
+    /// Every role, in declaration order.
+    pub const ALL: [Self; 4] = [Self::Init, Self::Update, Self::Task, Self::Search];
+
     /// Returns the canonical lowercase role name.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -576,17 +579,21 @@ impl RolesConfig {
 
     /// Overrides all roles to use a single model alias (`--model <alias>`).
     pub fn set_all(&mut self, alias: &str) {
-        let chain: Vec<String> = alias
-            .split(',')
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-            .map(str::to_string)
-            .collect();
-        self.init.clone_from(&chain);
-        self.update.clone_from(&chain);
-        self.task.clone_from(&chain);
-        self.search = chain;
+        let chain = split_model_chain(alias);
+        for role in RoleKind::ALL {
+            self.set(role, chain.clone());
+        }
     }
+}
+
+/// Aliases of a comma-separated chain string (`--model`, `--role` and their env variables).
+fn split_model_chain(alias: &str) -> Vec<String> {
+    alias
+        .split(',')
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Telemetry opt-in configuration (`[telemetry]`, D28).
@@ -628,12 +635,7 @@ impl CliOverrides {
             );
         };
         let role = RoleKind::from_str(role_str)?;
-        let chain: Vec<String> = aliases_str
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
+        let chain = split_model_chain(aliases_str);
         if chain.is_empty() {
             bail!(
                 "Invalid role override '{}': model alias after '=' cannot be empty",
@@ -688,6 +690,66 @@ fn default_workspace_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Layer of the configuration cascade that set a value (D11), lowest priority first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConfigOrigin {
+    /// Built-in default: no layer set the key.
+    #[default]
+    Default,
+    /// Global `config.toml`.
+    Global,
+    /// `<repo>/.context-init.toml`.
+    Project,
+    /// `CONTEXT_INIT_*` environment variables.
+    Env,
+    /// Extra file passed with `--config`.
+    Extra,
+    /// Command-line flags.
+    Cli,
+}
+
+impl ConfigOrigin {
+    /// Label shown by `config show`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Global => "global",
+            Self::Project => "project",
+            Self::Env => "env",
+            Self::Extra => "--config",
+            Self::Cli => "cli",
+        }
+    }
+}
+
+impl Serialize for ConfigOrigin {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Dotted paths of every non-table value in `value`.
+fn leaf_keys(value: &impl Serialize) -> Result<Vec<String>> {
+    fn walk(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    if prefix.is_empty() {
+                        walk(key, child, out);
+                    } else {
+                        walk(&format!("{prefix}.{key}"), child, out);
+                    }
+                }
+            }
+            _ => out.push(prefix.to_string()),
+        }
+    }
+    let value = serde_json::to_value(value).context("Failed to serialize configuration")?;
+    let mut keys = Vec::new();
+    walk("", &value, &mut keys);
+    Ok(keys)
+}
+
 /// Complete resolved configuration for `context-init` (D1, D10–D12, D16, D19, D28).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Config {
@@ -732,6 +794,10 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub loaded_sources: Vec<PathBuf>,
+    /// Layer that set each key, for keys some layer set (not serialized).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub origins: BTreeMap<String, ConfigOrigin>,
 }
 
 /// `[scope]`: which files `init`, `update`, `pack` and `scan` look at, on top of `.gitignore` (D9).
@@ -771,59 +837,102 @@ impl Default for Config {
             roles: RolesConfig::default(),
             telemetry: TelemetryConfig::default(),
             loaded_sources: Vec::new(),
+            origins: BTreeMap::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartialIntegrationsConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     rtk: Option<RtkMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mise: Option<bool>,
-    #[serde(rename = "stow", default)]
+    #[serde(rename = "stow", default, skip_serializing)]
     _legacy_stow: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartialRolesConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     init: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     update: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     task: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     search: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+impl PartialRolesConfig {
+    fn set(&mut self, role: RoleKind, chain: Vec<String>) {
+        let slot = match role {
+            RoleKind::Init => &mut self.init,
+            RoleKind::Update => &mut self.update,
+            RoleKind::Task => &mut self.task,
+            RoleKind::Search => &mut self.search,
+        };
+        *slot = Some(chain);
+    }
+
+    fn set_all(&mut self, alias: &str) {
+        let chain = split_model_chain(alias);
+        for role in RoleKind::ALL {
+            self.set(role, chain.clone());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartialTelemetryConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartialModelConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<ModelKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<Vec<String>>,
-    #[serde(alias = "timeout")]
+    #[serde(alias = "timeout", skip_serializing_if = "Option::is_none")]
     timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_input_tokens: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartialConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_response_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     split_threshold_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     touch_agents_md: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     auto_refresh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<ScopeConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     storage: Option<StorageMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     integrations: Option<PartialIntegrationsConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     models: Option<BTreeMap<String, PartialModelConfig>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     roles: Option<PartialRolesConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     telemetry: Option<PartialTelemetryConfig>,
 }
 
@@ -902,12 +1011,12 @@ impl Config {
         let mut cfg = Self::default();
 
         if let Some(gt) = global_toml {
-            cfg.apply_toml_str(gt)
+            cfg.apply_toml_layer(gt, ConfigOrigin::Global)
                 .context("Failed to parse global config.toml")?;
         }
 
         if let Some(pt) = project_toml {
-            cfg.apply_toml_str(pt)
+            cfg.apply_toml_layer(pt, ConfigOrigin::Project)
                 .context("Failed to parse project .context-init.toml")?;
         }
 
@@ -917,9 +1026,19 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Applies a partial TOML layer onto `self`.
+    /// Applies a partial TOML layer onto `self` as a `--config` file.
     pub fn apply_toml_str(&mut self, toml_content: &str) -> Result<()> {
+        self.apply_toml_layer(toml_content, ConfigOrigin::Extra)
+    }
+
+    fn apply_toml_layer(&mut self, toml_content: &str, origin: ConfigOrigin) -> Result<()> {
         let partial: PartialConfig = toml::from_str(toml_content)?;
+        self.apply_partial(partial, origin)
+    }
+
+    /// Merges one layer and records `origin` for every leaf key it carries.
+    fn apply_partial(&mut self, partial: PartialConfig, origin: ConfigOrigin) -> Result<()> {
+        let keys = leaf_keys(&partial)?;
         if let Some(lang) = partial.language {
             self.language = lang;
         }
@@ -1011,7 +1130,35 @@ impl Config {
                 self.telemetry.enabled = enabled;
             }
         }
+        self.origins
+            .extend(keys.into_iter().map(|key| (key, origin)));
         Ok(())
+    }
+
+    /// Every leaf key of the effective configuration with the layer that set it.
+    pub fn key_origins(&self) -> Result<BTreeMap<String, ConfigOrigin>> {
+        Ok(leaf_keys(self)?
+            .into_iter()
+            .map(|key| {
+                let origin = self.origins.get(&key).copied().unwrap_or_default();
+                (key, origin)
+            })
+            .collect())
+    }
+
+    /// Roles whose fallback chain reaches `none` before any model, so no LLM is called.
+    pub fn llm_disabled_roles(&self) -> Vec<RoleKind> {
+        RoleKind::ALL
+            .into_iter()
+            .filter(|role| {
+                self.roles
+                    .get(*role)
+                    .iter()
+                    .map(|alias| alias.trim())
+                    .find(|alias| !alias.is_empty())
+                    .is_none_or(|alias| alias.eq_ignore_ascii_case(ROLE_NONE))
+            })
+            .collect()
     }
 
     /// Applies `CONTEXT_INIT_*` environment variable overrides onto `self`.
@@ -1025,9 +1172,11 @@ impl Config {
                 .filter(|v| !v.is_empty())
         };
 
-        if let Some(lang) = non_empty("CONTEXT_INIT_LANGUAGE") {
-            self.language = lang;
-        }
+        let mut partial = PartialConfig::default();
+        let mut integrations = PartialIntegrationsConfig::default();
+        let mut roles = PartialRolesConfig::default();
+
+        partial.language = non_empty("CONTEXT_INIT_LANGUAGE");
 
         if let Some(tokens_str) = non_empty("CONTEXT_INIT_MAX_RESPONSE_TOKENS") {
             let tokens: usize = tokens_str.parse().with_context(|| {
@@ -1036,50 +1185,53 @@ impl Config {
                     tokens_str
                 )
             })?;
-            self.max_response_tokens = tokens;
+            partial.max_response_tokens = Some(tokens);
         }
 
         if let Some(threshold_str) = non_empty("CONTEXT_INIT_SPLIT_THRESHOLD_TOKENS") {
-            self.split_threshold_tokens = threshold_str.parse().with_context(|| {
+            partial.split_threshold_tokens = Some(threshold_str.parse().with_context(|| {
                 format!(
                     "Invalid CONTEXT_INIT_SPLIT_THRESHOLD_TOKENS value '{}'",
                     threshold_str
                 )
-            })?;
+            })?);
         }
 
         if let Some(refresh_str) = non_empty("CONTEXT_INIT_AUTO_REFRESH") {
-            self.auto_refresh = parse_env_bool("CONTEXT_INIT_AUTO_REFRESH", &refresh_str)?;
+            partial.auto_refresh = Some(parse_env_bool("CONTEXT_INIT_AUTO_REFRESH", &refresh_str)?);
         }
 
         if let Some(touch_str) = non_empty("CONTEXT_INIT_TOUCH_AGENTS_MD") {
-            self.touch_agents_md = parse_env_bool("CONTEXT_INIT_TOUCH_AGENTS_MD", &touch_str)?;
+            partial.touch_agents_md =
+                Some(parse_env_bool("CONTEXT_INIT_TOUCH_AGENTS_MD", &touch_str)?);
         }
 
         if let Some(storage_str) = non_empty("CONTEXT_INIT_STORAGE") {
-            self.storage = StorageMode::from_str(&storage_str)?;
+            partial.storage = Some(StorageMode::from_str(&storage_str)?);
         }
 
         if let Some(rtk_str) =
             non_empty("CONTEXT_INIT_RTK").or_else(|| non_empty("CONTEXT_INIT_INTEGRATIONS_RTK"))
         {
-            self.integrations.rtk = RtkMode::from_str(&rtk_str)?;
+            integrations.rtk = Some(RtkMode::from_str(&rtk_str)?);
         }
 
         if let Some(mise_str) =
             non_empty("CONTEXT_INIT_MISE").or_else(|| non_empty("CONTEXT_INIT_INTEGRATIONS_MISE"))
         {
-            self.integrations.mise = parse_env_bool("CONTEXT_INIT_MISE", &mise_str)?;
+            integrations.mise = Some(parse_env_bool("CONTEXT_INIT_MISE", &mise_str)?);
         }
 
         if let Some(tel_str) = non_empty("CONTEXT_INIT_TELEMETRY_ENABLED")
             .or_else(|| non_empty("CONTEXT_INIT_TELEMETRY"))
         {
-            self.telemetry.enabled = parse_env_bool("CONTEXT_INIT_TELEMETRY_ENABLED", &tel_str)?;
+            partial.telemetry = Some(PartialTelemetryConfig {
+                enabled: Some(parse_env_bool("CONTEXT_INIT_TELEMETRY_ENABLED", &tel_str)?),
+            });
         }
 
         if let Some(model_alias) = non_empty("CONTEXT_INIT_MODEL") {
-            self.roles.set_all(&model_alias);
+            roles.set_all(&model_alias);
         }
 
         for (env_key, role_kind) in [
@@ -1089,40 +1241,23 @@ impl Config {
             ("CONTEXT_INIT_ROLE_SEARCH", RoleKind::Search),
         ] {
             if let Some(val) = non_empty(env_key) {
-                let chain: Vec<String> = val
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect();
+                let chain = split_model_chain(&val);
                 if !chain.is_empty() {
-                    self.roles.set(role_kind, chain);
+                    roles.set(role_kind, chain);
                 }
             }
         }
 
-        Ok(())
+        partial.integrations = Some(integrations);
+        partial.roles = Some(roles);
+        self.apply_partial(partial, ConfigOrigin::Env)
     }
 
     /// Applies `CliOverrides` onto `self` (highest priority in D11).
     pub fn apply_cli_overrides(&mut self, cli: &CliOverrides) -> Result<()> {
-        if let Some(ref lang) = cli.language {
-            self.language.clone_from(lang);
-        }
-        if let Some(max_tokens) = cli.max_response_tokens {
-            self.max_response_tokens = max_tokens;
-        }
-        if let Some(touch) = cli.touch_agents_md {
-            self.touch_agents_md = touch;
-        }
-        if let Some(rtk) = cli.rtk {
-            self.integrations.rtk = rtk;
-        }
-        if let Some(mise) = cli.mise {
-            self.integrations.mise = mise;
-        }
+        let mut roles = PartialRolesConfig::default();
         if let Some(ref model_alias) = cli.model {
-            self.roles.set_all(model_alias);
+            roles.set_all(model_alias);
         }
         for (role_name, chain) in &cli.roles {
             if chain.is_empty() {
@@ -1131,12 +1266,24 @@ impl Config {
                     role_name
                 );
             }
-            self.roles.set_by_name(role_name, chain.clone())?;
+            roles.set(RoleKind::from_str(role_name)?, chain.clone());
         }
-        if let Some(tel) = cli.telemetry_enabled {
-            self.telemetry.enabled = tel;
-        }
-        Ok(())
+        let partial = PartialConfig {
+            language: cli.language.clone(),
+            max_response_tokens: cli.max_response_tokens,
+            touch_agents_md: cli.touch_agents_md,
+            integrations: Some(PartialIntegrationsConfig {
+                rtk: cli.rtk,
+                mise: cli.mise,
+                ..PartialIntegrationsConfig::default()
+            }),
+            roles: Some(roles),
+            telemetry: Some(PartialTelemetryConfig {
+                enabled: cli.telemetry_enabled,
+            }),
+            ..PartialConfig::default()
+        };
+        self.apply_partial(partial, ConfigOrigin::Cli)
     }
 
     /// Validates configuration invariants; fails with every problem found by [`Config::lint`].
@@ -1188,12 +1335,7 @@ impl Config {
                 }
             }
         }
-        for role in [
-            RoleKind::Init,
-            RoleKind::Update,
-            RoleKind::Task,
-            RoleKind::Search,
-        ] {
+        for role in RoleKind::ALL {
             let chain = self.roles.get(role);
             if chain.is_empty() {
                 problems.push(format!("role '{role}' fallback chain must not be empty"));
@@ -1439,5 +1581,222 @@ mod storage_tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("cloud"));
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn layers(
+        global: Option<&str>,
+        project: Option<&str>,
+        env: &[(&str, &str)],
+        cli: &CliOverrides,
+    ) -> Config {
+        Config::from_layers(
+            global,
+            project,
+            |k| {
+                env.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            },
+            cli,
+        )
+        .unwrap()
+    }
+
+    fn origin(cfg: &Config, key: &str) -> ConfigOrigin {
+        cfg.key_origins().unwrap()[key]
+    }
+
+    #[test]
+    fn each_layer_owns_and_overrides() {
+        let cli = CliOverrides {
+            language: Some("cli".to_string()),
+            ..CliOverrides::default()
+        };
+        let none = CliOverrides::default();
+        let env: &[(&str, &str)] = &[("CONTEXT_INIT_LANGUAGE", "env")];
+        let cases = [
+            (layers(None, None, &[], &none), ConfigOrigin::Default),
+            (
+                layers(Some("language = \"g\""), None, &[], &none),
+                ConfigOrigin::Global,
+            ),
+            (
+                layers(None, Some("language = \"p\""), &[], &none),
+                ConfigOrigin::Project,
+            ),
+            (
+                layers(
+                    Some("language = \"g\""),
+                    Some("language = \"p\""),
+                    &[],
+                    &none,
+                ),
+                ConfigOrigin::Project,
+            ),
+            (layers(None, None, env, &none), ConfigOrigin::Env),
+            (
+                layers(None, Some("language = \"p\""), env, &none),
+                ConfigOrigin::Env,
+            ),
+            (layers(None, None, &[], &cli), ConfigOrigin::Cli),
+            (layers(None, None, env, &cli), ConfigOrigin::Cli),
+        ];
+        for (i, (cfg, expected)) in cases.iter().enumerate() {
+            assert_eq!(origin(cfg, "language"), *expected, "case {i}");
+        }
+    }
+
+    #[test]
+    fn value_equal_to_default_is_still_owned() {
+        let cfg = layers(
+            Some("language = \"ru\"\n[roles]\ninit = [\"none\"]\n"),
+            None,
+            &[],
+            &CliOverrides::default(),
+        );
+        assert_eq!(origin(&cfg, "language"), ConfigOrigin::Global);
+        assert_eq!(origin(&cfg, "roles.init"), ConfigOrigin::Global);
+        assert_eq!(origin(&cfg, "roles.task"), ConfigOrigin::Default);
+    }
+
+    #[test]
+    fn model_fields_from_two_files_and_timeout_alias() {
+        let cfg = layers(
+            Some("[models.local]\nkind = \"ollama\"\nmodel = \"a\"\n"),
+            Some("[models.local]\ntimeout = 5\n"),
+            &[],
+            &CliOverrides::default(),
+        );
+        assert_eq!(origin(&cfg, "models.local.kind"), ConfigOrigin::Global);
+        assert_eq!(origin(&cfg, "models.local.model"), ConfigOrigin::Global);
+        assert_eq!(
+            origin(&cfg, "models.local.timeout_ms"),
+            ConfigOrigin::Project
+        );
+        assert!(!cfg.origins.contains_key("models.local.timeout"));
+    }
+
+    #[test]
+    fn scope_belongs_to_the_layer_that_replaced_it() {
+        let cfg = layers(
+            Some("[scope]\nexclude = [\"a\"]\n"),
+            Some("[scope]\ninclude = [\"b\"]\n"),
+            &[],
+            &CliOverrides::default(),
+        );
+        for key in ["scope.include", "scope.exclude", "scope.extensions"] {
+            assert_eq!(origin(&cfg, key), ConfigOrigin::Project, "{key}");
+        }
+    }
+
+    #[test]
+    fn env_model_then_env_role() {
+        let cfg = layers(
+            None,
+            Some("[roles]\ninit = [\"x\"]\n"),
+            &[
+                ("CONTEXT_INIT_MODEL", "a"),
+                ("CONTEXT_INIT_ROLE_SEARCH", "b"),
+            ],
+            &CliOverrides::default(),
+        );
+        assert_eq!(cfg.roles.init, ["a"]);
+        assert_eq!(cfg.roles.search, ["b"]);
+        for key in ["roles.init", "roles.update", "roles.task", "roles.search"] {
+            assert_eq!(origin(&cfg, key), ConfigOrigin::Env, "{key}");
+        }
+    }
+
+    #[test]
+    fn extra_file_is_above_env_and_below_cli() {
+        let cli = CliOverrides {
+            max_response_tokens: Some(100),
+            ..CliOverrides::default()
+        };
+        let mut cfg = layers(None, None, &[("CONTEXT_INIT_LANGUAGE", "env")], &cli);
+        cfg.apply_toml_str("language = \"x\"\nmax_response_tokens = 200\n")
+            .unwrap();
+        cfg.apply_cli_overrides(&cli).unwrap();
+        assert_eq!(origin(&cfg, "language"), ConfigOrigin::Extra);
+        assert_eq!(origin(&cfg, "max_response_tokens"), ConfigOrigin::Cli);
+    }
+
+    #[test]
+    fn key_origins_covers_exactly_the_serialized_leaves() {
+        fn leaves(prefix: &str, value: &toml::Value, out: &mut BTreeSet<String>) {
+            match value {
+                toml::Value::Table(table) => {
+                    for (k, v) in table {
+                        let key = if prefix.is_empty() {
+                            k.clone()
+                        } else {
+                            format!("{prefix}.{k}")
+                        };
+                        leaves(&key, v, out);
+                    }
+                }
+                _ => {
+                    out.insert(prefix.to_string());
+                }
+            }
+        }
+        let cfg = layers(
+            Some("[models.local]\nkind = \"ollama\"\n[integrations]\nstow = true\n"),
+            None,
+            &[],
+            &CliOverrides::default(),
+        );
+        let mut expected = BTreeSet::new();
+        leaves("", &toml::Value::try_from(&cfg).unwrap(), &mut expected);
+        let actual: BTreeSet<String> = cfg.key_origins().unwrap().into_keys().collect();
+        assert_eq!(actual, expected);
+        assert!(!cfg.origins.contains_key("integrations.stow"));
+    }
+
+    #[test]
+    fn origin_labels() {
+        let labels: Vec<&str> = [
+            ConfigOrigin::Default,
+            ConfigOrigin::Global,
+            ConfigOrigin::Project,
+            ConfigOrigin::Env,
+            ConfigOrigin::Extra,
+            ConfigOrigin::Cli,
+        ]
+        .iter()
+        .map(|o| o.as_str())
+        .collect();
+        assert_eq!(
+            labels,
+            ["default", "global", "project", "env", "--config", "cli"]
+        );
+        assert_eq!(
+            serde_json::to_value(ConfigOrigin::Extra).unwrap(),
+            "--config"
+        );
+    }
+
+    #[test]
+    fn llm_disabled_roles_reads_the_head_of_the_chain() {
+        assert_eq!(Config::default().llm_disabled_roles().len(), 4);
+        for (chain, disabled) in [
+            (vec!["none", "local"], true),
+            (vec!["local", "none"], false),
+            (vec![" None "], true),
+            (vec![], true),
+            (vec![" ", "local"], false),
+        ] {
+            let mut cfg = Config::default();
+            cfg.roles.set_all("local");
+            cfg.roles.search = chain.iter().map(ToString::to_string).collect();
+            let expected: &[RoleKind] = if disabled { &[RoleKind::Search] } else { &[] };
+            assert_eq!(cfg.llm_disabled_roles(), expected, "{chain:?}");
+        }
     }
 }
