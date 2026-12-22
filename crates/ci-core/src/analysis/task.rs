@@ -4,7 +4,7 @@
 
 use crate::analysis::detector::count_tokens;
 use crate::analysis::lang::{self, mdo, mdo::MdoObject};
-use crate::analysis::REPO_KNOWLEDGE_DIR;
+use crate::analysis::repo_knowledge_subpath;
 use crate::git::GitBackend;
 use crate::storage::L0Index;
 use anyhow::{bail, Result};
@@ -22,12 +22,6 @@ pub struct TaskDigestRequest<'a> {
 
 /// Cap on commits listed in an L1 digest.
 const MAX_COMMITS: usize = 20;
-
-/// Whether `path` is a file of a knowledge base, of this project or a nested one.
-fn is_knowledge_file(path: &str) -> bool {
-    path.split_once(REPO_KNOWLEDGE_DIR)
-        .is_some_and(|(dir, file)| (dir.is_empty() || dir.ends_with('/')) && file.starts_with('/'))
-}
 
 fn ext_of(path: &str) -> String {
     Path::new(path)
@@ -205,11 +199,10 @@ pub fn build_task_digest(
         .merge_base(root, base_ref, "HEAD")
         .unwrap_or_else(|_| base_ref.to_string());
     // Generated files follow the sources: a reviewer needs to know that they changed, not which.
-    let (generated, changed): (Vec<String>, Vec<String>) = git
-        .diff_name_only(root, &base, &head)
-        .unwrap_or_default()
-        .into_iter()
-        .partition(|path| is_knowledge_file(path));
+    let mut changed = git.diff_name_only(root, &base, &head).unwrap_or_default();
+    let total = changed.len();
+    changed.retain(|path| repo_knowledge_subpath(path).is_none());
+    let generated = total - changed.len();
     let show = |rev: &str, path: &str| git.file_at(root, rev, path).ok().flatten();
 
     if let Some(target) = req.target {
@@ -265,10 +258,9 @@ pub fn build_task_digest(
         base.chars().take(12).collect::<String>(),
         changed.len()
     ));
-    if !generated.is_empty() {
+    if generated > 0 {
         out.push_str(&format!(
-            "- **Knowledge Base:** {} generated file(s) changed, not listed\n",
-            generated.len()
+            "- **Knowledge Base:** {generated} generated file(s) changed, not listed\n"
         ));
     }
     out.push('\n');
