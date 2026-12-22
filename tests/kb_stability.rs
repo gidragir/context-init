@@ -1391,3 +1391,187 @@ fn recovery_keeps_an_entry_whose_sources_the_merge_restored() {
         sb.git(&main.repo, &["reset", "-q", "--hard"]);
     }
 }
+
+const BETA_CARD: &str = ".context-init/knowledge/subsystems/crates_beta.md";
+
+/// Replaces the summary paragraph of the card of `id`, as a person editing the card would.
+fn edit_card_summary(root: &Path, card: &str, id: &str, to: &str) {
+    let summary = subsystem(&index_of(root), id).unwrap()["summary"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    replace_in(root, card, &summary, to);
+}
+
+/// The card of alpha with its hand-written summary and the files of both branches, and still
+/// refreshed by `update`.
+#[test]
+fn recovery_keeps_a_hand_written_card_header() {
+    let sb = Sandbox::new("merge_header");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    branch(&sb, main, "header", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+        edit_card_summary(r, ALPHA_CARD, "crates_alpha", "Alpha, in my own words.");
+    });
+    branch(&sb, main, "file", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n")
+    });
+    for (into, from) in [("file", "header"), ("header", "file")] {
+        sb.git(&main.repo, &["switch", "-q", into]);
+        git_conflicts(&sb, &main.repo, &["merge", "--no-edit", from]);
+        assert!(marked_files(&main.project).contains(&ALPHA_CARD.to_string()));
+        update_ok(&sb, main);
+        assert_recovered(&sb, main);
+        write_file(
+            &main.repo,
+            "crates/alpha/src/three.rs",
+            "pub fn three() {}\n",
+        );
+        sb.git(&main.repo, &["add", "-A"]);
+        update_ok(&sb, main);
+        let card = fs::read_to_string(main.project.join(ALPHA_CARD)).unwrap();
+        for text in ["Alpha, in my own words.", "one.rs", "two.rs", "three.rs"] {
+            assert!(card.contains(text), "{from} into {into}: {text}\n{card}");
+        }
+        sb.git(&main.repo, &["reset", "-q", "--hard"]);
+    }
+}
+
+#[test]
+fn recovery_merges_card_headers_field_by_field() {
+    let sb = Sandbox::new("merge_header_fields");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    branch(&sb, main, "title", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+        let name = subsystem(&index_of(r), "crates_alpha").unwrap()["name"].clone();
+        let title = format!("# Подсистема: {} (L1)", name.as_str().unwrap());
+        replace_in(r, ALPHA_CARD, &title, "# Подсистема: My title (L1)");
+    });
+    branch(&sb, main, "tags", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n");
+        replace_in(r, ALPHA_CARD, "> **Теги:** ", "> **Теги:** my-tag, ");
+    });
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "title"]);
+    update_ok(&sb, main);
+    assert_recovered(&sb, main);
+    let card = fs::read_to_string(main.project.join(ALPHA_CARD)).unwrap();
+    for text in [
+        "# Подсистема: My title (L1)",
+        "my-tag, ",
+        "one.rs",
+        "two.rs",
+    ] {
+        assert!(card.contains(text), "{text}\n{card}");
+    }
+}
+
+#[test]
+fn recovery_reports_the_card_summary_it_drops() {
+    let sb = Sandbox::new("merge_header_both");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n");
+            let summary = format!("Summary of branch {name}.");
+            edit_card_summary(r, ALPHA_CARD, "crates_alpha", &summary);
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    let out = update_ok(&sb, main);
+    assert!(out.contains("Summary of branch one."), "{out}");
+    assert_recovered(&sb, main);
+    let card = fs::read_to_string(main.project.join(ALPHA_CARD)).unwrap();
+    assert!(card.contains("Summary of branch two."), "{card}");
+}
+
+#[test]
+fn recovery_leaves_a_card_body_and_header_edit_to_a_person() {
+    let sb = Sandbox::new("merge_body_header");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    branch(&sb, main, "body", |r| {
+        write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+        replace_in(
+            r,
+            ALPHA_CARD,
+            "| `crates/alpha/src/lib.rs`",
+            "| see lib.rs `crates/alpha/src/lib.rs`",
+        );
+        append(r, ALPHA_CARD, "\nA note in the body.\n");
+    });
+    branch(&sb, main, "header", |r| {
+        write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n");
+        edit_card_summary(r, ALPHA_CARD, "crates_alpha", "Alpha, in my own words.");
+    });
+    for (into, from) in [("header", "body"), ("body", "header")] {
+        sb.git(&main.repo, &["switch", "-q", into]);
+        git_conflicts(&sb, &main.repo, &["merge", "--no-edit", from]);
+        let out = update_ok(&sb, main);
+        assert!(out.contains("crates_alpha.md"), "{from} into {into}: {out}");
+        assert_eq!(marked_files(&main.project), vec![ALPHA_CARD.to_string()]);
+        let (ok, out) = check_ok(&sb, main, false);
+        assert!(!ok, "{out}");
+        sb.git(&main.repo, &["reset", "-q", "--hard"]);
+    }
+}
+
+#[test]
+fn recovery_restores_a_hand_edited_card_deleted_in_one_branch() {
+    for body in [true, false] {
+        let sb = Sandbox::new("merge_restore_card");
+        let places = build_places(&sb, &cargo_workspace(), false);
+        let main = &places[0];
+        if body {
+            append(&main.repo, BETA_CARD, "\nBeta by hand.\n");
+        } else {
+            edit_card_summary(&main.repo, BETA_CARD, "crates_beta", "Beta by hand.");
+        }
+        update_ok(&sb, main);
+        sb.git(&main.repo, &["add", "-A"]);
+        sb.git(&main.repo, &["commit", "-q", "-m", "edit beta"]);
+        branch(&sb, main, "gone", |r| {
+            fs::remove_dir_all(r.join("crates/beta")).unwrap();
+            write_file(r, "crates/alpha/src/one.rs", "pub fn one() {}\n");
+        });
+        branch(&sb, main, "kept", |r| {
+            write_file(r, "crates/alpha/src/two.rs", "pub fn two() {}\n")
+        });
+        for (into, from) in [("kept", "gone"), ("gone", "kept")] {
+            sb.git(&main.repo, &["switch", "-q", into]);
+            git_conflicts(&sb, &main.repo, &["merge", "--no-edit", from]);
+            sb.git(&main.repo, &["checkout", "kept", "--", "crates/beta"]);
+            update_ok(&sb, main);
+            let card = fs::read_to_string(main.project.join(BETA_CARD)).unwrap();
+            assert!(
+                card.contains("Beta by hand."),
+                "{body} {from} into {into}\n{card}"
+            );
+            assert_recovered(&sb, main);
+            sb.git(&main.repo, &["reset", "-q", "--hard"]);
+        }
+    }
+}
+
+#[test]
+fn a_failed_card_removal_still_reports_what_was_dropped() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new("merge_removal_fails");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n");
+            describe(r, "crates_beta", &format!("Beta of {name}."), "manual");
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    let cards = main.project.join(".context-init/knowledge/subsystems");
+    fs::set_permissions(&cards, fs::Permissions::from_mode(0o555)).unwrap();
+    let out = sb.tool(&main.project, &["update", "--prune", "--compact"], false);
+    fs::set_permissions(&cards, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Beta of one."), "{}", text(&out));
+}

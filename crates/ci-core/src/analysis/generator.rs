@@ -104,13 +104,13 @@ fn cached_card<'a>(cache: &'a mut CardCache, path: &Path) -> Option<&'a str> {
 /// Git state shared by every card written in one run: one batched [`RepoGitSnapshot`], built
 /// the first time a card actually has to be written (`None` outside Git or when it could not
 /// be built, falling back to per-card Git calls). Reading the knowledge base never needs it.
-struct GitCtx {
+pub(crate) struct GitCtx {
     root: std::path::PathBuf,
     snapshot: std::cell::OnceCell<Option<RepoGitSnapshot>>,
 }
 
 impl GitCtx {
-    fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
             snapshot: std::cell::OnceCell::new(),
@@ -195,7 +195,7 @@ pub fn render_subsystem_card_okf(
 
 /// Card for `sub` with `generated_by` reflecting where its summary came from: `agent`/`llm`
 /// for those sources, `role` otherwise; the model is `summary_model` or `none`.
-fn render_card_for(
+pub(crate) fn render_card_for(
     sub: &SubsystemInfo,
     analysis: &ProjectAnalysis,
     role: &str,
@@ -212,10 +212,10 @@ fn render_card_for(
 }
 
 /// Header fields (`# Подсистема: <name> (L1)`, the summary and the tags line) of a card body.
-struct CardHeader {
-    name: String,
-    summary: String,
-    tags: Vec<String>,
+pub(crate) struct CardHeader {
+    pub(crate) name: String,
+    pub(crate) summary: String,
+    pub(crate) tags: Vec<String>,
 }
 
 impl CardHeader {
@@ -247,7 +247,7 @@ impl CardHeader {
 }
 
 /// Who wrote the L1 card on disk.
-enum Ownership {
+pub(crate) enum Ownership {
     /// Generator output (or no card yet): refreshed with the rest.
     Generated,
     /// Generator output except for the title, summary and tags, which belong to another
@@ -261,7 +261,7 @@ enum Ownership {
 /// Classifies the card text `disk` against what the generator renders for each candidate
 /// `(entry, analysis)`: the previous index entry, and the entry after the merge (a run
 /// interrupted after writing the card and before the index leaves the card ahead of it).
-fn classify_card(
+pub(crate) fn classify_card(
     disk: Option<&str>,
     candidates: &[(&SubsystemInfo, &ProjectAnalysis)],
 ) -> Ownership {
@@ -305,18 +305,6 @@ fn card_is_pristine(
 ) -> bool {
     !matches!(
         classify_card(cached_card(cards, card), &[(sub, analysis)]),
-        Ownership::Edited
-    )
-}
-
-/// Whether the card text is generator output for `sub` (title, summary and tags aside).
-pub(crate) fn card_text_is_generated(
-    text: &str,
-    sub: &SubsystemInfo,
-    analysis: &ProjectAnalysis,
-) -> bool {
-    !matches!(
-        classify_card(Some(text), &[(sub, analysis)]),
         Ownership::Edited
     )
 }

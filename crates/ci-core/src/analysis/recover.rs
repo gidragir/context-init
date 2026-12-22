@@ -7,7 +7,9 @@
 //! against their common ancestor (a healthy index is taken as it is),
 //! [`ConflictedBase::resolve`] settles the cards; the regular `update` then rebuilds the rest.
 
-use crate::analysis::generator::{card_text_is_generated, commit_files, version_newer};
+use crate::analysis::generator::{
+    classify_card, commit_files, render_card_for, version_newer, GitCtx, Ownership,
+};
 use crate::analysis::subsystems::{build_deterministic, GENERATED_SUMMARY_PREFIXES};
 use crate::analysis::ProjectAnalysis;
 use crate::git::{resolve_git_dir, GitBackend, RepoGitSnapshot, SystemGitBackend};
@@ -193,6 +195,161 @@ impl IndexSides {
             theirs: parse(sides.theirs)?,
         })
     }
+}
+
+/// The header fields of a card that differ from its index entry: written by someone else than
+/// the generator, so `update` keeps them.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Overrides {
+    name: Option<String>,
+    summary: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+impl Overrides {
+    fn apply(&self, sub: &SubsystemInfo) -> SubsystemInfo {
+        let mut shown = sub.clone();
+        if let Some(name) = &self.name {
+            shown.name = name.clone();
+        }
+        if let Some(summary) = &self.summary {
+            shown.summary = summary.clone();
+        }
+        if let Some(tags) = &self.tags {
+            shown.tags = tags.clone();
+        }
+        shown
+    }
+}
+
+/// One version of a card.
+struct Version {
+    text: String,
+    /// `None` when the card was edited by hand (or there is no index entry to tell).
+    header: Option<Overrides>,
+}
+
+impl Version {
+    /// Classifies card `rel` against the entry and the commands of its own index version.
+    /// A missing card needs nothing to be kept.
+    fn of(
+        text: Option<String>,
+        rel: &str,
+        index: Option<&L0Index>,
+        analysis: &ProjectAnalysis,
+    ) -> Self {
+        let Some(text) = text else {
+            return Self {
+                text: String::new(),
+                header: Some(Overrides::default()),
+            };
+        };
+        let header = index.and_then(|index| {
+            let entry = index.subsystems.iter().find(|s| s.l1_path == rel)?;
+            let analysis = ProjectAnalysis {
+                commands: index.commands.clone(),
+                ..analysis.clone()
+            };
+            match classify_card(Some(&text), &[(entry, &analysis)]) {
+                Ownership::Generated => Some(Overrides::default()),
+                Ownership::GeneratedWithHeader(header) => Some(Overrides {
+                    name: (header.name != entry.name).then_some(header.name),
+                    summary: (header.summary != entry.summary).then_some(header.summary),
+                    tags: (header.tags != entry.tags).then_some(header.tags),
+                }),
+                Ownership::Edited => None,
+            }
+        });
+        Self { text, header }
+    }
+}
+
+/// What to do with a card in conflict.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    /// Render it from the merged entry with these header fields; none at all means the card
+    /// is generator output and can be removed for `update` to render it anew.
+    Render(Overrides),
+    /// This text, as is.
+    Keep(String),
+    /// Leave the markers: a person wrote both versions.
+    Leave,
+}
+
+/// Decides on card `rel` from its versions; every header text that is dropped goes to `notes`.
+fn settle(
+    rel: &str,
+    base: Option<&Version>,
+    ours: &Version,
+    theirs: &Version,
+    notes: &mut Vec<String>,
+) -> Verdict {
+    let old = base.and_then(|b| b.header.as_ref());
+    // Edited against a header the other side wrote since the ancestor: both are a person's.
+    let beside_edit = |edited: &Version, header: &Overrides| {
+        if *header != Overrides::default() && old != Some(header) {
+            Verdict::Leave
+        } else {
+            Verdict::Keep(edited.text.clone())
+        }
+    };
+    match (&ours.header, &theirs.header) {
+        (Some(a), Some(b)) => Verdict::Render(Overrides {
+            name: merge_override(
+                old.map(|o| &o.name),
+                &a.name,
+                &b.name,
+                (rel, "name"),
+                String::clone,
+                notes,
+            ),
+            summary: merge_override(
+                old.map(|o| &o.summary),
+                &a.summary,
+                &b.summary,
+                (rel, "summary"),
+                String::clone,
+                notes,
+            ),
+            tags: merge_override(
+                old.map(|o| &o.tags),
+                &a.tags,
+                &b.tags,
+                (rel, "tags"),
+                |tags| tags.join(", "),
+                notes,
+            ),
+        }),
+        (None, Some(header)) => beside_edit(ours, header),
+        (Some(header), None) => beside_edit(theirs, header),
+        (None, None) => {
+            let base = base.map(|b| b.text.as_str());
+            three_way(base, ours.text.as_str(), theirs.text.as_str())
+                .map_or(Verdict::Leave, |text| Verdict::Keep(text.to_string()))
+        }
+    }
+}
+
+/// Merges one header override: in a conflict an override beats none, and of two different
+/// ones the current branch's stays.
+fn merge_override<T: PartialEq + Clone>(
+    base: Option<&Option<T>>,
+    ours: &Option<T>,
+    theirs: &Option<T>,
+    (rel, field): (&str, &str),
+    show: impl Fn(&T) -> String,
+    notes: &mut Vec<String>,
+) -> Option<T> {
+    if let Some(merged) = three_way(base, ours, theirs) {
+        return merged.clone();
+    }
+    if let (Some(_), Some(dropped)) = (ours, theirs) {
+        notes.push(format!(
+            "both branches changed the {field} in {rel}; kept the current branch's, dropped: {}",
+            show(dropped)
+        ));
+    }
+    ours.clone().or_else(|| theirs.clone())
 }
 
 /// A knowledge base with conflict markers and the index to continue from.
@@ -402,9 +559,10 @@ impl ConflictedBase {
     /// Writes the merged index and settles the conflicted cards, given a detection of the
     /// resolved sources. Returns what the user should know, one line each.
     ///
-    /// A generated card is removed (`update` renders it anew); one edited by hand in a single
-    /// branch keeps that text; one edited in both is left with its markers for a person, as
-    /// is every card when the versions of the index are unknown.
+    /// Header fields written by hand are merged one by one into a card rendered from the
+    /// merged entry; a generated card is removed (`update` renders it anew). A card edited by
+    /// hand in a single branch keeps that text; one written by a person in both is left with
+    /// its markers, as is every card when the versions of the index are unknown.
     pub fn resolve(mut self, analysis: &ProjectAnalysis) -> Result<Vec<String>> {
         // An entry changed on both sides describes the union of the two file sets. Recorded
         // as such, the merge itself does not count as a change of the subsystem.
@@ -418,25 +576,25 @@ impl ConflictedBase {
             }
         }
 
-        let with_commands = |index: &L0Index| ProjectAnalysis {
-            commands: index.commands.clone(),
+        let git = GitCtx::new(&analysis.root_dir);
+        // As `update` will read it back: the written entry and the commands of its index.
+        let written = ProjectAnalysis {
+            commands: self.index.commands.clone(),
             ..analysis.clone()
         };
-        let sides = self.sides.as_ref().map(|s| {
-            (
-                (&s.ours, with_commands(&s.ours)),
-                (&s.theirs, with_commands(&s.theirs)),
-            )
-        });
+        let render = |entry: &SubsystemInfo, header: &Overrides| {
+            render_card_for(&header.apply(entry), &written, "update", &git)
+        };
         let mut files: Vec<(PathBuf, String)> = Vec::new();
         let mut removals: Vec<PathBuf> = Vec::new();
         for id in &self.cards {
             let rel = card_rel(id);
             let path = self.knowledge_dir.join(&rel);
-            let Some((ours, theirs)) = &sides else {
-                self.notes.push(format!(
-                    "{rel}: cannot tell a hand edit from generated text; resolve its conflict markers, or delete the card and rerun the update to render it anew"
-                ));
+            let unknown = format!(
+                "{rel}: cannot tell a hand edit from generated text; resolve its conflict markers, or delete the card and rerun the update to render it anew"
+            );
+            let Some(sides) = &self.sides else {
+                self.notes.push(unknown);
                 continue;
             };
             let card = self
@@ -445,24 +603,65 @@ impl ConflictedBase {
                 .and_then(|s| s.card_sides(&rel))
                 .or_else(|| fs::read_to_string(&path).ok().map(|t| split_markers(&t)))
                 .unwrap_or_default();
-            let edited = |text: Option<String>, (index, analysis): &(&L0Index, ProjectAnalysis)| {
-                let text = text?;
-                let generated = index
-                    .subsystems
-                    .iter()
-                    .find(|s| s.l1_path == rel)
-                    .is_some_and(|s| card_text_is_generated(&text, s, analysis));
-                (!generated).then_some(text)
-            };
-            match (edited(card.ours, ours), edited(card.theirs, theirs)) {
-                (None, None) => removals.push(path),
-                (Some(text), None) | (None, Some(text)) => files.push((path, text)),
-                (Some(a), Some(b)) if a == b => files.push((path, a)),
-                (Some(_), Some(_)) => self.notes.push(format!(
+            let version = |text, index| Version::of(text, &rel, index, analysis);
+            let base = card
+                .base
+                .map(|text| version(Some(text), sides.base.as_ref()));
+            let ours = version(card.ours, Some(&sides.ours));
+            let theirs = version(card.theirs, Some(&sides.theirs));
+            let mut dropped = Vec::new();
+            match settle(&rel, base.as_ref(), &ours, &theirs, &mut dropped) {
+                Verdict::Keep(text) => files.push((path, text)),
+                Verdict::Render(header) if header == Overrides::default() => removals.push(path),
+                Verdict::Render(header) => {
+                    match self.index.subsystems.iter().find(|s| s.l1_path == rel) {
+                        Some(entry) => {
+                            files.push((path, render(entry, &header)));
+                            self.notes.append(&mut dropped);
+                        }
+                        None => self.notes.push(unknown),
+                    }
+                }
+                Verdict::Leave => self.notes.push(format!(
                     "{rel} was edited by hand in both branches: resolve its conflict markers yourself"
                 )),
             }
         }
+
+        // Git deletes the card of an entry one branch deleted without a conflict. When the
+        // sources are still there, what a person wrote in it comes back.
+        if let (true, Some(source), Some(sides)) = (self.index_marked, &self.source, &self.sides) {
+            for entry in &self.index.subsystems {
+                let has = |index: &L0Index| index.subsystems.iter().any(|s| s.id == entry.id);
+                let ours_survives = match (has(&sides.ours), has(&sides.theirs)) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => continue,
+                };
+                let rel = card_rel(&entry.id);
+                let path = self.knowledge_dir.join(&rel);
+                if path.exists() || !detected.iter().any(|d| d.id == entry.id) {
+                    continue;
+                }
+                let Some(card) = source.sides(&rel) else {
+                    continue;
+                };
+                let (text, index) = if ours_survives {
+                    (card.ours, &sides.ours)
+                } else {
+                    (card.theirs, &sides.theirs)
+                };
+                let version = Version::of(text, &rel, Some(index), analysis);
+                match version.header {
+                    None => files.push((path, version.text)),
+                    Some(header) if header != Overrides::default() => {
+                        files.push((path, render(entry, &header)))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
         if self.index_marked {
             files.push((
                 self.knowledge_dir.join("L0_index.json"),
@@ -471,7 +670,15 @@ impl ConflictedBase {
         }
         commit_files(&files)?;
         for path in removals {
-            fs::remove_file(&path).with_context(|| format!("Failed to remove {path:?}"))?;
+            // The index is already merged, so a second run would not report the notes again.
+            fs::remove_file(&path).with_context(|| {
+                let mut message = format!("Failed to remove {path:?}");
+                for note in &self.notes {
+                    message.push('\n');
+                    message.push_str(note);
+                }
+                message
+            })?;
         }
         Ok(self.notes)
     }
@@ -597,6 +804,111 @@ fn merge_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_is_settled_by_who_wrote_its_versions() {
+        let generated = |text: &str, summary: Option<&str>| Version {
+            text: text.into(),
+            header: Some(Overrides {
+                summary: summary.map(str::to_string),
+                ..Default::default()
+            }),
+        };
+        let edited = |text: &str| Version {
+            text: text.into(),
+            header: None,
+        };
+        let render = |summary: Option<&str>| {
+            Verdict::Render(Overrides {
+                summary: summary.map(str::to_string),
+                ..Default::default()
+            })
+        };
+        let keep = |text: &str| Verdict::Keep(text.into());
+        let plain = || generated("g", None);
+        // (case, ancestor, current, incoming, verdict, notes)
+        let table = [
+            (
+                "both generated",
+                Some(plain()),
+                plain(),
+                plain(),
+                render(None),
+                0,
+            ),
+            (
+                "a header taken back",
+                Some(generated("b", Some("x"))),
+                generated("a", Some("x")),
+                plain(),
+                render(None),
+                0,
+            ),
+            (
+                "a header beats none without an ancestor",
+                None,
+                plain(),
+                generated("b", Some("x")),
+                render(Some("x")),
+                0,
+            ),
+            (
+                "two headers",
+                Some(plain()),
+                generated("a", Some("x")),
+                generated("b", Some("y")),
+                render(Some("x")),
+                1,
+            ),
+            (
+                "edited against generated",
+                Some(plain()),
+                edited("e"),
+                plain(),
+                keep("e"),
+                0,
+            ),
+            (
+                "edited against the header of the ancestor",
+                Some(generated("b", Some("x"))),
+                generated("a", Some("x")),
+                edited("e"),
+                keep("e"),
+                0,
+            ),
+            (
+                "edited against a new header",
+                Some(plain()),
+                edited("e"),
+                generated("b", Some("x")),
+                Verdict::Leave,
+                0,
+            ),
+            ("equal edits", None, edited("e"), edited("e"), keep("e"), 0),
+            (
+                "one edit is the ancestor's",
+                Some(edited("e")),
+                edited("e"),
+                edited("f"),
+                keep("f"),
+                0,
+            ),
+            (
+                "two edits",
+                Some(plain()),
+                edited("e"),
+                edited("f"),
+                Verdict::Leave,
+                0,
+            ),
+        ];
+        for (case, base, ours, theirs, verdict, count) in table {
+            let mut notes = Vec::new();
+            let got = settle("card.md", base.as_ref(), &ours, &theirs, &mut notes);
+            assert_eq!(got, verdict, "{case}");
+            assert_eq!(notes.len(), count, "{case}: {notes:?}");
+        }
+    }
 
     #[test]
     fn markers_split_into_both_versions() {
