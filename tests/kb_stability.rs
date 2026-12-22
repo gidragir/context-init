@@ -1699,3 +1699,24 @@ fn a_failure_after_the_recovery_still_reports_what_was_dropped() {
     assert!(!out.status.success(), "{out_text}");
     assert!(out_text.contains("Alpha of one."), "{out_text}");
 }
+
+#[test]
+fn a_nested_knowledge_base_in_conflict_does_not_block_the_outer_one() {
+    const NESTED: &str = "crates/beta/.context-init/knowledge/L0_index.md";
+    let sb = Sandbox::new("nested_base");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n");
+            write_file(r, NESTED, &format!("# Base of {name}\n"));
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    let nested = fs::read_to_string(main.repo.join(NESTED)).unwrap();
+    assert!(nested.contains("<<<<<<< "), "{nested}");
+    update_ok(&sb, main);
+    assert_eq!(marked_files(&main.project), Vec::<String>::new());
+    // Its own project recovers it.
+    assert_eq!(fs::read_to_string(main.repo.join(NESTED)).unwrap(), nested);
+}

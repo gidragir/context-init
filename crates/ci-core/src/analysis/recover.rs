@@ -11,7 +11,7 @@ use crate::analysis::generator::{
     classify_card, commit_files, render_card_for, version_newer, GitCtx, Ownership,
 };
 use crate::analysis::subsystems::{build_deterministic, GENERATED_SUMMARY_PREFIXES};
-use crate::analysis::ProjectAnalysis;
+use crate::analysis::{repo_knowledge_subpath, ProjectAnalysis};
 use crate::git::{resolve_git_dir, GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::storage::{has_conflict_markers, L0Index, SubsystemInfo, SummarySource};
 use anyhow::{bail, Context, Result};
@@ -491,7 +491,7 @@ impl ConflictedBase {
                 .iter()
                 .filter(|e| e.is_unmerged())
                 .filter_map(|e| e.path.strip_prefix(snapshot.repo_prefix.as_str()))
-                .filter(|p| !p.starts_with(".context-init/") && *p != "AGENTS.md")
+                .filter(|p| repo_knowledge_subpath(p).is_none() && *p != "AGENTS.md")
                 .filter(|p| marked(&root.join(p)))
                 .collect();
             if !unresolved.is_empty() {
