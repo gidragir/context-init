@@ -1299,3 +1299,29 @@ fn a_source_resolved_with_marker_text_needs_git_add() {
     update_ok(&sb, main);
     assert_recovered(&sb, main);
 }
+
+#[test]
+fn recovery_handles_a_base_committed_with_markers() {
+    for later_merge in [false, true] {
+        let (sb, places) = two_branches_in_one_subsystem("committed_markers");
+        let main = &places[0];
+        branch(&sb, main, "unrelated", |r| {
+            write_file(r, "notes.txt", "notes\n")
+        });
+        sb.git(&main.repo, &["switch", "-q", "two"]);
+        git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+        sb.git(&main.repo, &["add", "-A"]);
+        sb.git(&main.repo, &["commit", "-q", "-m", "markers"]);
+        assert!(marked_files(&main.project).contains(&ALPHA_CARD.to_string()));
+        if later_merge {
+            sb.git(
+                &main.repo,
+                &["merge", "-q", "--no-commit", "--no-ff", "unrelated"],
+            );
+        }
+        update_ok(&sb, main);
+        assert_recovered(&sb, main);
+        let index = fs::read_to_string(main.project.join(INDEX)).unwrap();
+        assert!(index.contains("alpha/src/one.rs") && index.contains("alpha/src/two.rs"));
+    }
+}

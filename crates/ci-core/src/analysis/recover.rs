@@ -101,6 +101,27 @@ impl MergeSource {
         })
     }
 
+    /// Whether file `rel` was committed with marker text in `rev`.
+    fn marked_at(&self, rev: &str, rel: &str) -> bool {
+        self.at(rev, rel)
+            .is_some_and(|text| has_conflict_markers(&text))
+    }
+
+    /// Versions of card `rel` to merge, when Git has both. Once the base itself has been
+    /// committed with conflict markers, a marked text in Git is not a version of anything.
+    fn card_sides(&self, rel: &str) -> Option<Sides> {
+        let sides = self.sides(rel)?;
+        let (ours, theirs) = (sides.ours.as_deref()?, sides.theirs.as_deref()?);
+        let base_committed_marked = self.marked_at("HEAD", "L0_index.json")
+            || self
+                .revs
+                .as_ref()
+                .is_some_and(|(_, rev)| self.marked_at(rev, "L0_index.json"));
+        let unusable =
+            base_committed_marked && [ours, theirs].into_iter().any(has_conflict_markers);
+        (!unusable).then_some(sides)
+    }
+
     /// Whether the marker text in card `rel` is a conflict rather than what was committed.
     fn card_in_conflict(&self, rel: &str, index_marked: bool) -> bool {
         if self.unmerged.contains(&format!("{}{rel}", self.kb_prefix)) {
@@ -109,15 +130,15 @@ impl MergeSource {
         if !index_marked && self.revs.is_none() {
             return false;
         }
-        let committed_marked = |rev: &str| {
-            self.at(rev, rel)
-                .is_some_and(|text| has_conflict_markers(&text))
-        };
-        !committed_marked("HEAD")
+        // The whole conflicted base was committed: what `HEAD` holds is the conflict itself.
+        if index_marked && self.marked_at("HEAD", "L0_index.json") {
+            return true;
+        }
+        !self.marked_at("HEAD", rel)
             && !self
                 .revs
                 .as_ref()
-                .is_some_and(|(_, theirs)| committed_marked(theirs))
+                .is_some_and(|(_, theirs)| self.marked_at(theirs, rel))
     }
 }
 
@@ -416,8 +437,7 @@ impl ConflictedBase {
             let card = self
                 .source
                 .as_ref()
-                .and_then(|s| s.sides(&rel))
-                .filter(|s| s.ours.is_some() && s.theirs.is_some())
+                .and_then(|s| s.card_sides(&rel))
                 .or_else(|| fs::read_to_string(&path).ok().map(|t| split_markers(&t)))
                 .unwrap_or_default();
             let edited = |text: Option<String>, (index, analysis): &(&L0Index, ProjectAnalysis)| {
