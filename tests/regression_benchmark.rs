@@ -459,7 +459,8 @@ async fn measure_v03(sandbox: &Path, initialized_workspace: &Path) -> V03Metrics
     let cold = ContextInitServer::new(Some(initialized_workspace.to_path_buf()));
     let resolved = cold
         .resolve_context(Some(&initialized_workspace.to_string_lossy()), None)
-        .await;
+        .await
+        .expect("resolve_context");
     let mcp_cold_start_ms = t.elapsed().as_secs_f64() * 1000.0;
     assert!(resolved.load_l0_index().is_ok());
     println!("   MCP cold start: {mcp_cold_start_ms:.2}ms");
@@ -560,7 +561,10 @@ async fn measure_v03(sandbox: &Path, initialized_workspace: &Path) -> V03Metrics
         .await
         .expect("get_subsystems");
     replies.push(("context_get_subsystems", subs));
-    let project = server.resolve_context(path.as_deref(), None).await;
+    let project = server
+        .resolve_context(path.as_deref(), None)
+        .await
+        .expect("resolve_context");
     let first = project.load_l0_index().unwrap().subsystems[0].id.clone();
     replies.push((
         "context_get_subsystem",

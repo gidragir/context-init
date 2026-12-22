@@ -1,5 +1,7 @@
 //! End-to-end tests of the `context-init` binary with an isolated HOME/XDG environment.
 
+use ci_mcp::{ContextInitServer, McpTaskParams};
+use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -385,6 +387,29 @@ fn extract_cursor(text: &str) -> Option<String> {
     Some(text[start..start + end].to_string())
 }
 
+/// Follows the `--cursor` hints of `args` to the end, checking the line limit of every page.
+fn follow_pages(sb: &Sandbox, args: &[&str], max_lines: usize) -> Vec<String> {
+    let mut cursor: Option<String> = None;
+    let mut pages = Vec::new();
+    loop {
+        let mut page_args = args.to_vec();
+        if let Some(c) = &cursor {
+            page_args.extend(["--cursor", c.as_str()]);
+        }
+        let out = sb.run(&page_args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let text = stdout(&out);
+        let lines = text.lines().count();
+        assert!(lines <= max_lines, "{args:?}: {lines} lines:\n{text}");
+        cursor = extract_cursor(&text);
+        pages.push(text);
+        if cursor.is_none() {
+            return pages;
+        }
+        assert!(pages.len() < 60, "pagination does not terminate");
+    }
+}
+
 fn fence_count(text: &str) -> usize {
     text.lines()
         .filter(|l| l.trim_start().starts_with("```"))
@@ -406,29 +431,9 @@ fn cli_pack_max_lines_closes_code_fence_within_budget() {
         "--max-lines",
         "25",
     ];
-    let mut cursor: Option<String> = None;
-    let mut pages = Vec::new();
-    loop {
-        let mut args: Vec<&str> = base.to_vec();
-        if let Some(c) = &cursor {
-            args.push("--cursor");
-            args.push(c);
-        }
-        let out = sb.run(&args);
-        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-        let text = stdout(&out);
-        assert!(
-            text.lines().count() <= 25,
-            "{} lines:\n{text}",
-            text.lines().count()
-        );
-        assert_eq!(fence_count(&text) % 2, 0, "unbalanced fences:\n{text}");
-        pages.push(text.clone());
-        cursor = extract_cursor(&text);
-        if cursor.is_none() {
-            break;
-        }
-        assert!(pages.len() < 60, "pagination does not terminate");
+    let pages = follow_pages(&sb, &base, 25);
+    for text in &pages {
+        assert_eq!(fence_count(text) % 2, 0, "unbalanced fences:\n{text}");
     }
     assert!(pages.len() >= 2, "expected several pages");
     assert!(pages[0].contains("--cursor \"cur_"), "{}", pages[0]);
@@ -507,6 +512,124 @@ fn cli_pack_max_lines_degrades_full_to_compact_and_toc() {
     let full = sb.run(&["pack", "all", ".", "--style", "markdown", "--no-compress"]);
     assert!(stdout(&full).contains("m24_f3"));
     assert!(!stdout(&full).contains("[auto-"));
+}
+
+/// Fixture with one file long enough for three default pages, compressed or not.
+fn write_long_fixture(sb: &Sandbox) {
+    write_budget_fixture(sb);
+    let long: String = (0..1000)
+        .map(|i| format!("pub fn item{i}() -> u32 {{ {i} }}\n"))
+        .collect();
+    fs::create_dir_all(sb.project().join("src/long")).unwrap();
+    fs::write(sb.project().join("src/long/mod.rs"), long).unwrap();
+    let main = sb.project().join("src/main.rs");
+    let src = fs::read_to_string(&main).unwrap();
+    fs::write(main, format!("mod long;\n{src}")).unwrap();
+}
+
+fn run_ok(sb: &Sandbox, args: &[&str]) -> String {
+    let out = sb.run(args);
+    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    stdout(&out)
+}
+
+#[test]
+fn cli_pack_files_without_budget_comes_in_pages() {
+    let sb = Sandbox::new("pack_files_pages");
+    write_long_fixture(&sb);
+    run_ok(&sb, &["init", ".", "--compact"]);
+    let base = ["pack", "all", ".", "--files", "src/long/mod.rs"];
+
+    let styles: [&[&str]; 3] = [&["--no-compress"], &[], &["--style", "markdown"]];
+    for extra in styles {
+        let args = [&base[..], extra].concat();
+        let whole = run_ok(&sb, &[&args[..], &["--max-lines", "0"]].concat());
+        assert!(whole.lines().count() > 800, "{extra:?}: fixture too short");
+        assert!(extract_cursor(&whole).is_none(), "{extra:?}");
+        assert!(whole.contains("item999"), "{extra:?}");
+
+        let mut pages = follow_pages(&sb, &args, 400);
+        let last = pages.len() - 1;
+        for page in &mut pages[..last] {
+            let hint = page.trim_end().rfind('\n').map_or(0, |i| i + 1);
+            assert!(
+                page[hint..].contains("--cursor \"cur_"),
+                "{extra:?}: {page}"
+            );
+            page.truncate(hint);
+        }
+        assert!(pages.len() >= 3, "{extra:?}: {} pages", pages.len());
+        assert!(!pages[0].starts_with("[auto-"), "{extra:?}: {}", pages[0]);
+        // Markdown pages close and reopen the code fence, so only the others concatenate.
+        if !extra.contains(&"markdown") {
+            assert_eq!(pages.concat(), whole, "{extra:?}");
+        }
+        let all = pages.concat();
+        for i in [0, 399, 400, 799, 999] {
+            let name = format!("item{i}(");
+            assert_eq!(all.matches(&name).count(), 1, "{extra:?}: {name}");
+        }
+    }
+
+    // `-o` writes everything at once.
+    let whole = run_ok(&sb, &[&base[..], &["--max-lines", "0"]].concat());
+    run_ok(&sb, &[&base[..], &["-o", "out.txt"]].concat());
+    let file = fs::read_to_string(sb.project().join("out.txt")).unwrap();
+    assert_eq!(file, whole);
+
+    // An explicit budget still degrades the level of detail.
+    let small = run_ok(&sb, &[&base[..], &["--max-lines", "40"]].concat());
+    assert!(
+        small.starts_with("[auto-toc") || small.starts_with("[auto-compressed"),
+        "{small}"
+    );
+
+    // Without `--files` there is no default limit.
+    let all = run_ok(&sb, &["pack", "all", ".", "--no-compress"]);
+    assert!(all.lines().count() > 400);
+    assert!(extract_cursor(&all).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_pack_files_repomix_fallback_comes_in_pages() {
+    let sb = Sandbox::new("pack_files_repomix");
+    write_long_fixture(&sb);
+    run_ok(&sb, &["init", ".", "--compact"]);
+    let base = ["pack", "all", ".", "--files", "src/long/mod.rs"];
+
+    // A failing repomix falls back to the built-in packer, paged like any other run;
+    // a successful one is left alone.
+    let bin = sb.dir.join("repomix-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("repomix");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let repomix = [&base[..], &["--repomix", "--no-compress"]].concat();
+    for code in [1, 0] {
+        fs::write(
+            &script,
+            format!("#!/bin/sh\n[ {code} = 0 ] && echo fake\nexit {code}\n"),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = sb.run_with_path(&repomix, &path);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let text = stdout(&out);
+        if code == 0 {
+            assert_eq!(text, "fake\n");
+        } else {
+            let lines = text.lines().count();
+            assert!(lines <= 400, "repomix fallback: {lines} lines");
+            assert!(extract_cursor(&text).is_some(), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -601,6 +724,58 @@ fn cli_config_validate_exit_codes() {
 }
 
 #[test]
+fn cli_help_documents_model_aliases_and_deep() {
+    const MODELS: [&str; 3] = ["[models.", "config init", "`none` for no LLM"];
+    const DEEP: &str = "no LLM is involved";
+    const EXAMPLE: [&str; 3] = [
+        "[models.local]",
+        "[roles]",
+        "context-init init . --model local",
+    ];
+    let cases: [(&[&str], Vec<&str>); 4] = [
+        (&["--help"], [&MODELS[..], &EXAMPLE].concat()),
+        (&["init", "--help"], [&MODELS[..], &[DEEP]].concat()),
+        (&["update", "--help"], [&MODELS[..], &[DEEP]].concat()),
+        (
+            &["config", "init", "--help"],
+            [&MODELS[..], &EXAMPLE].concat(),
+        ),
+    ];
+    let sb = Sandbox::new("help_models");
+    let mut config_init_help = String::new();
+    for (args, needles) in cases {
+        let out = sb.run(args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let raw = stdout(&out);
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in needles {
+            assert!(text.contains(needle), "{args:?} misses {needle}: {text}");
+        }
+        if args.first() == Some(&"config") {
+            config_init_help = raw;
+        }
+    }
+
+    assert!(sb.run(&["config", "init", "--project"]).status.success());
+    let written = fs::read_to_string(sb.project().join(".context-init.toml")).unwrap();
+    assert!(written.contains("# `local` is an alias"), "{written}");
+
+    let (_, example) = config_init_help.split_once("Example:").unwrap();
+    let toml_lines: Vec<&str> = example
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('[') || l.contains(" = "))
+        .collect();
+    assert!(!toml_lines.is_empty(), "{config_init_help}");
+    for line in toml_lines {
+        assert!(
+            written.lines().any(|l| l.trim() == line),
+            "the template lacks the example line {line}"
+        );
+    }
+}
+
+#[test]
 fn cli_config_init_refuses_overwrite_without_force() {
     let sb = Sandbox::new("cfg_init");
     assert!(sb.run(&["config", "init"]).status.success());
@@ -633,6 +808,96 @@ fn cli_config_show_lists_sources() {
     let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(v["config"]["max_response_tokens"], 3000);
     assert_eq!(v["sources"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn cli_config_show_reports_value_origins() {
+    let sb = Sandbox::new("cfg_origin");
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "max_response_tokens = 3000\n[scope]\nexclude = [\"a\", \"b\"]\n",
+    )
+    .unwrap();
+    let out = sb.run(&["config", "show"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("max_response_tokens = 3000  # project"),
+        "{text}"
+    );
+    assert!(text.contains("language = \"ru\"  # default"), "{text}");
+    assert!(
+        text.contains("# origin after each key: default < global < project < env < --config < cli"),
+        "{text}"
+    );
+
+    let json = sb.run(&["config", "show", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let shown: serde_json::Value = toml::from_str(&text).unwrap();
+    assert_eq!(shown, v["config"], "{text}");
+
+    fn leaves(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+        match value.as_object() {
+            Some(map) => {
+                for (k, v) in map {
+                    let dot = if prefix.is_empty() { "" } else { "." };
+                    leaves(&format!("{prefix}{dot}{k}"), v, out);
+                }
+            }
+            None => out.push(prefix.to_string()),
+        }
+    }
+    let mut expected = Vec::new();
+    leaves("", &v["config"], &mut expected);
+    expected.sort();
+    let mut actual: Vec<String> = v["origins"]
+        .as_object()
+        .expect("origins object")
+        .keys()
+        .cloned()
+        .collect();
+    actual.sort();
+    assert_eq!(actual, expected);
+    assert_eq!(v["origins"]["max_response_tokens"], "project");
+    assert_eq!(v["origins"]["scope.include"], "project");
+    assert_eq!(v["origins"]["language"], "default");
+}
+
+#[test]
+fn cli_config_show_warns_about_roles_without_llm() {
+    let sb = Sandbox::new("cfg_warn");
+    for args in [&["config", "show"][..], &["config", "show", "--json"][..]] {
+        let out = sb.run(args);
+        let err = stderr(&out);
+        assert!(
+            err.contains("context-init: warning: no LLM for roles init, update, task, search: their chain is \"none\""),
+            "{err}"
+        );
+        assert!(!stdout(&out).contains("warning:"), "{}", stdout(&out));
+    }
+
+    let config = sb.project().join(".context-init.toml");
+    let model = "[models.local]\nkind = \"ollama\"\n[roles]\ninit = [\"local\"]\nupdate = [\"local\"]\ntask = [\"local\"]\n";
+    fs::write(&config, model).unwrap();
+    let err = stderr(&sb.run(&["config", "show"]));
+    assert!(err.contains("no LLM for roles search:"), "{err}");
+
+    fs::write(&config, format!("{model}search = [\"local\"]\n")).unwrap();
+    let err = stderr(&sb.run(&["config", "show"]));
+    assert!(!err.contains("no LLM"), "{err}");
+}
+
+#[test]
+fn cli_config_show_lists_extra_config_file() {
+    let sb = Sandbox::new("cfg_extra");
+    let extra = sb.dir.join("extra.toml");
+    fs::write(&extra, "language = \"en\"\n").unwrap();
+    let extra = extra.to_str().unwrap();
+    let out = sb.run(&["--config", extra, "config", "show", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["sources"], serde_json::json!([extra]));
+    assert_eq!(v["origins"]["language"], "--config");
 }
 
 #[test]
@@ -1333,6 +1598,92 @@ fn cli_task_prints_l1_digest_and_l2_target() {
     );
     let l2 = sb.run(&["task", ".", "--base", "HEAD~1", "--target", "run_api"]);
     assert!(stdout(&l2).contains("+    2"), "{}", stdout(&l2));
+}
+
+/// Points the variables the in-process MCP server reads at the sandbox, and restores them on drop.
+struct IsolatedEnv(Vec<(String, Option<std::ffi::OsString>)>);
+
+impl IsolatedEnv {
+    fn enter(sb: &Sandbox) -> Self {
+        let mut vars = vec![
+            ("HOME".to_string(), Some(sb.home())),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                Some(sb.home().join(".config")),
+            ),
+            ("XDG_DATA_HOME".to_string(), Some(sb.data_home())),
+            ("XDG_CACHE_HOME".to_string(), Some(sb.home().join(".cache"))),
+        ];
+        vars.extend(
+            std::env::vars_os()
+                .filter_map(|(k, _)| k.into_string().ok())
+                .filter(|k| k.starts_with("CONTEXT_INIT_"))
+                .map(|k| (k, None)),
+        );
+        let saved = vars
+            .into_iter()
+            .map(|(key, value)| {
+                let old = std::env::var_os(&key);
+                match value {
+                    Some(v) => std::env::set_var(&key, v),
+                    None => std::env::remove_var(&key),
+                }
+                (key, old)
+            })
+            .collect();
+        Self(saved)
+    }
+}
+
+impl Drop for IsolatedEnv {
+    fn drop(&mut self) {
+        for (key, old) in &self.0 {
+            match old {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cli_task_and_context_task_give_the_same_digest() {
+    let sb = Sandbox::new("task_parity");
+    let root = sb.project();
+    sb.write_fixture();
+    sb.git_in(&root, &["init", "-q"]);
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "base"]);
+    let init = sb.run(&["init", "."]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    fs::write(
+        root.join("src/api/mod.rs"),
+        "pub struct Thing;\npub fn run_api() -> u32 {\n    2\n}\n",
+    )
+    .unwrap();
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "feat: change api"]);
+
+    let cli = sb.run(&["task", ".", "--base", "HEAD~1"]);
+    assert!(cli.status.success(), "{}", stderr(&cli));
+
+    let _env = IsolatedEnv::enter(&sb);
+    let mcp = ContextInitServer::new(Some(root.clone()))
+        .task(Parameters(McpTaskParams {
+            path: Some(root.to_string_lossy().into_owned()),
+            base_ref: Some("HEAD~1".to_string()),
+            ..McpTaskParams::default()
+        }))
+        .await
+        .expect("context_task");
+
+    assert_eq!(stdout(&cli), format!("{mcp}\n"));
+    assert!(
+        mcp.contains("generated file(s) changed, not listed"),
+        "{mcp}"
+    );
+    assert!(mcp.contains("`src/api/mod.rs`"), "{mcp}");
+    assert!(!mcp.contains(".context-init/knowledge/"), "{mcp}");
 }
 
 #[test]

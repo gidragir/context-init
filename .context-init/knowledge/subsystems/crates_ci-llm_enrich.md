@@ -3,7 +3,7 @@ directory: crates/ci-llm/src/enrich.rs
 source:
   kind: git
   blob_sha: bdc863a038fee2886fa21831162ba79d9e31dc96
-  commit_sha: ead4e9cdced3eb93c6b01aedf56f1a455429706e
+  commit_sha: f65771d51bd0bcaf474f5af160b0fd0707c892cf
 generated_by:
   component: context-init
   role: update
