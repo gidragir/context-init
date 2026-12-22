@@ -110,6 +110,19 @@ context-init pack [OPTIONS] <SUBSYSTEM_ID> [PATH]
 
 ---
 
+### 5. `config` — Конфигурация
+
+```bash
+context-init config init [--project] [--force]   # шаблон конфига (по умолчанию глобальный)
+context-init config show [--json]                # эффективная конфигурация и источник каждого ключа
+context-init config path                         # пути конфигов, хранилища и телеметрии
+context-init config validate                     # проверка каскада, код 1 при ошибках
+```
+
+Метки источника в `config show` по возрастанию приоритета: `default` < `global` < `project` < `env` < `--config` < `cli`. В JSON они лежат в `origins`. Если у роли цепочка доходит до `none` раньше любой модели, в `stderr` выводится предупреждение.
+
+---
+
 ## 🚀 Практические сценарии использования
 
 ### Сценарий 1: Первичная настройка репозитория (Onboarding)
