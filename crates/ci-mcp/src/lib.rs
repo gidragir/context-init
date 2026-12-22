@@ -330,8 +330,7 @@ mod tests {
         let unknown = server
             .resolve_context(None, Some("no-such-repository"))
             .await
-            .err()
-            .expect("unknown repository");
+            .expect_err("unknown repository");
         assert!(
             unknown.message.contains(": no-such-repository"),
             "{}",
@@ -341,6 +340,220 @@ mod tests {
         // No path at all still means the server's own project.
         let own = server.resolve_context(None, None).await.unwrap();
         assert_eq!(own.root, fs::canonicalize(&root).unwrap());
+    }
+
+    #[tokio::test]
+    async fn submit_with_a_bad_path_keeps_the_package() {
+        let tmp = TempDirGuard::new("submit_bad_path");
+        isolate_config_dirs(&tmp);
+        write_fixture(tmp.path());
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        let package_id = init_with_agent_package(&server, tmp.path()).await;
+        let resolved = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await
+            .unwrap();
+        let target = resolved.load_l0_index().unwrap().subsystems[0].clone();
+        let submission = json!({"subsystems": [{
+            "id": target.id, "name": "Agent Name", "summary": "Agent summary", "tags": []
+        }]});
+        let gone = tmp.path().join("removed-worktree");
+        let gone = gone.to_string_lossy().to_string();
+
+        let err = server
+            .submit(Parameters(McpSubmitParams {
+                package_id: package_id.clone(),
+                submission: submission.clone(),
+                path: Some(gone.clone()),
+                project: None,
+            }))
+            .await
+            .unwrap_err();
+        assert!(err.message.contains(&gone), "{}", err.message);
+
+        let out = submit_payload(&server, tmp.path(), &package_id, submission).await;
+        assert!(out.valid, "{:?}", out.errors);
+    }
+
+    #[tokio::test]
+    async fn gone_path_is_rejected_even_next_to_a_project() {
+        let tmp = TempDirGuard::new("path_and_project");
+        isolate_config_dirs(&tmp);
+        let server_root = tmp.path().join("server");
+        let other = tmp.path().join("other");
+        for dir in [&server_root, &other] {
+            fs::create_dir_all(dir).unwrap();
+            write_fixture(dir);
+        }
+        let gone = tmp.path().join("removed-worktree");
+        let gone = gone.to_string_lossy().to_string();
+        let server = ContextInitServer::new(Some(server_root.clone()));
+        let other_root = fs::canonicalize(&other).unwrap();
+
+        // `other` is a sibling of the server root, so its bare name is a valid project too.
+        for project in [other.to_string_lossy().to_string(), "other".to_string()] {
+            let err = server
+                .resolve_project_root(Some(&gone), Some(&project))
+                .await
+                .unwrap_err();
+            assert!(err.message.contains(&gone), "{}", err.message);
+
+            // Existing values: `project` still wins, a relative `path` is still ignored.
+            for path in [
+                server_root.to_string_lossy().to_string(),
+                "nope".to_string(),
+            ] {
+                let root = server
+                    .resolve_project_root(Some(&path), Some(&project))
+                    .await
+                    .unwrap();
+                assert_eq!(root, other_root);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_tool_rejects_a_nonexistent_absolute_path() {
+        let tmp = TempDirGuard::new("missing_path_all");
+        isolate_config_dirs(&tmp);
+        write_fixture(tmp.path());
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        let gone = tmp.path().join("removed-worktree");
+        let gone_str = gone.to_string_lossy().to_string();
+        let path = Some(gone_str.clone());
+
+        let replies = [
+            (
+                "check",
+                server
+                    .check_drift(Parameters(McpCheckParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "get_subsystems",
+                server
+                    .get_subsystems(Parameters(McpGetSubsystemsParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "get_subsystem",
+                server
+                    .get_subsystem(Parameters(McpGetSubsystemParams {
+                        subsystem_id: "core".to_string(),
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "pack",
+                server
+                    .pack(Parameters(McpPackParams {
+                        subsystem_id: "core".to_string(),
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "submit",
+                server
+                    .submit(Parameters(McpSubmitParams {
+                        package_id: "unknown-package".to_string(),
+                        submission: json!({}),
+                        path: path.clone(),
+                        project: None,
+                    }))
+                    .await,
+            ),
+            (
+                "feedback",
+                server
+                    .feedback(Parameters(McpFeedbackParams {
+                        tool: "context_pack".to_string(),
+                        verdict: "helpful".to_string(),
+                        note: None,
+                        path: path.clone(),
+                        project: None,
+                    }))
+                    .await,
+            ),
+            (
+                "init",
+                server
+                    .init(Parameters(McpInitParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "update",
+                server
+                    .update(Parameters(McpUpdateParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "workspace",
+                server
+                    .workspace(Parameters(McpWorkspaceParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "scan",
+                server
+                    .scan(Parameters(McpScanParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "task by path",
+                server
+                    .task(Parameters(McpTaskParams {
+                        path: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "task by repo",
+                server
+                    .task(Parameters(McpTaskParams {
+                        repo: path.clone(),
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+            (
+                "search",
+                server
+                    .search(Parameters(McpSearchParams {
+                        query: "core".to_string(),
+                        path,
+                        ..Default::default()
+                    }))
+                    .await,
+            ),
+        ];
+        for (tool, reply) in replies {
+            let err = reply.expect_err(tool);
+            assert!(err.message.contains(&gone_str), "{tool}: {}", err.message);
+        }
+        assert!(!gone.exists() && !tmp.path().join(".context-init").exists());
     }
 
     fn write_index(dir: &Path, summary: &str) {

@@ -129,11 +129,22 @@ impl ContextInitServer {
     ///
     /// Fails when the argument names a path or a repository that does not exist (a removed
     /// worktree, a typo): an answer about another tree would look like the one asked for.
+    /// A nonexistent absolute `arg_path` fails even though `arg_project` takes precedence.
     pub async fn resolve_project_root(
         &self,
         arg_path: Option<&str>,
         arg_project: Option<&str>,
     ) -> Result<PathBuf, rmcp::ErrorData> {
+        if let Some(gone) = arg_path
+            .map(str::trim)
+            .filter(|s| Path::new(s).is_absolute() && !Path::new(s).exists())
+        {
+            return Err(rmcp::ErrorData::invalid_params(
+                format!("path does not exist: {gone}"),
+                None,
+            ));
+        }
+
         let candidate_arg = arg_project
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -510,13 +521,14 @@ impl ContextInitServer {
         params: Parameters<McpSubmitParams>,
     ) -> Result<String, rmcp::ErrorData> {
         let p = params.0;
+        // Resolved before the package is taken: a bad path must not consume it.
+        let resolved = self
+            .resolve_context(p.path.as_deref(), p.project.as_deref())
+            .await?;
         // Packages are single-use: taken out of the map for the duration of the call, so two
         // concurrent submissions cannot both apply it, and put back only when rejected so the
         // agent can retry.
         let pkg = self.work_packages.write().await.remove(&p.package_id);
-        let resolved = self
-            .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let mut accepted = false;
         let accepted_flag = &mut accepted;
