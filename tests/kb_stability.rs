@@ -1580,9 +1580,9 @@ const AGENTS_CONFLICT: &str = "AGENTS.md: unresolved merge conflict; resolve it 
 const INTRO: &str = "Данный проект настроен для автономной работы ассистентов.";
 const SECTION_END: &str = "Перечень подсистем здесь не дублируется";
 
-/// Merges two branches, each with its own `change` to `AGENTS.md`, without running the tool
-/// on them: it would restore the section.
-fn agents_md_merge(tag: &str, change: impl Fn(&Path, &str)) -> (Sandbox, Vec<Place>) {
+/// Merges branch `one` into `two` with `git merge <how>`, each with its own `change` to
+/// `AGENTS.md`, without running the tool on them: it would restore the section.
+fn agents_md_merge(tag: &str, how: &str, change: impl Fn(&Path, &str)) -> (Sandbox, Vec<Place>) {
     let sb = Sandbox::new(tag);
     let places = build_places(&sb, &cargo_workspace(), false);
     let repo = &places[0].repo;
@@ -1591,8 +1591,14 @@ fn agents_md_merge(tag: &str, change: impl Fn(&Path, &str)) -> (Sandbox, Vec<Pla
         change(repo, name);
         sb.git(repo, &["commit", "-q", "-am", name]);
     }
-    git_conflicts(&sb, repo, &["merge", "--no-edit", "one"]);
+    git_conflicts(&sb, repo, &["merge", how, "one"]);
     (sb, places)
+}
+
+/// One hunk with the section heading on both sides.
+fn change_around_the_heading(r: &Path, name: &str) {
+    replace_in(r, "AGENTS.md", INTRO, &format!("Intro of {name}."));
+    replace_in(r, "AGENTS.md", "(OpenViking L0-L2)", &format!("({name})"));
 }
 
 /// The conflict reaches outside the generated section, so it stays as it is and is named.
@@ -1609,16 +1615,29 @@ fn assert_agents_md_left_to_a_person(sb: &Sandbox, place: &Place) {
 
 #[test]
 fn update_leaves_an_agents_md_conflict_around_the_section_heading() {
-    let (sb, places) = agents_md_merge("agents_heading", |r, name| {
-        replace_in(r, "AGENTS.md", INTRO, &format!("Intro of {name}."));
-        replace_in(r, "AGENTS.md", "(OpenViking L0-L2)", &format!("({name})"));
-    });
+    let (sb, places) = agents_md_merge("agents_heading", "--no-edit", change_around_the_heading);
     assert_agents_md_left_to_a_person(&sb, &places[0]);
 }
 
 #[test]
+fn update_never_tears_a_hunk_with_the_heading_on_both_sides() {
+    // A squash merge leaves no operation in progress: only the text tells.
+    let (sb, places) = agents_md_merge("agents_squash", "--squash", change_around_the_heading);
+    let main = &places[0];
+    sb.git(&main.repo, &["add", "-A"]);
+    let text = fs::read_to_string(main.project.join("AGENTS.md")).unwrap();
+    let hunk = text.split_once("<<<<<<< ").unwrap().1;
+    let hunk = hunk.split_once(">>>>>>> ").unwrap().0;
+    let (ours, theirs) = hunk.split_once("\n=======\n").unwrap();
+    for side in [ours, theirs] {
+        assert!(side.contains("## 🗺 Архитектурная карта"), "{text}");
+    }
+    assert_agents_md_left_to_a_person(&sb, main);
+}
+
+#[test]
 fn update_leaves_an_agents_md_conflict_running_past_the_section() {
-    let (sb, places) = agents_md_merge("agents_end", |r, name| {
+    let (sb, places) = agents_md_merge("agents_end", "--no-edit", |r, name| {
         replace_in(r, "AGENTS.md", SECTION_END, &format!("Список {name}"));
         append(r, "AGENTS.md", &format!("\n## Notes of {name}\n"));
     });
@@ -1627,7 +1646,7 @@ fn update_leaves_an_agents_md_conflict_running_past_the_section() {
 
 #[test]
 fn update_resolves_an_agents_md_conflict_inside_the_section() {
-    let (sb, places) = agents_md_merge("agents_inside", |r, name| {
+    let (sb, places) = agents_md_merge("agents_inside", "--no-edit", |r, name| {
         replace_in(r, "AGENTS.md", SECTION_END, &format!("Список {name}"));
     });
     let main = &places[0];

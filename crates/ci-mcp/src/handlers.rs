@@ -23,9 +23,9 @@ use ci_core::config::{CliOverrides, Config, StorageMode, StoragePaths};
 use ci_core::git::{check_card_staleness, GitBackend, SystemGitBackend};
 use ci_core::openviking::OkfCard;
 use ci_core::search::{Bm25Retriever, Retriever, SearchHit};
-use ci_core::storage::MERGE_CONFLICT_HINT;
 use ci_core::storage::{
     compute_project_id, safe_join, subsystem_card_path, subsystem_tokens, L0Index, SubsystemInfo,
+    MERGE_CONFLICT_HINT,
 };
 use ci_core::telemetry::{
     record_feedback, FeedbackSignal, Recorder, TelemetryEvent, TelemetryScope, TelemetrySignal,

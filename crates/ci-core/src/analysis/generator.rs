@@ -5,10 +5,10 @@ use crate::analysis::ProjectAnalysis;
 use crate::config::StorageMode;
 use crate::git::{GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::openviking::{CardFreshness, CardFrontmatter, CardGeneratedBy, CardSource, OkfCard};
-use crate::storage::has_conflict_markers;
 use crate::storage::{
-    normalize_line_endings, now_rfc3339, safe_join, DriftReport, GeneratorStamp, L0Index,
-    ProjectCommands, SubsystemInfo, SummarySource, CURRENT_L0_SCHEMA_VERSION,
+    has_conflict_markers, normalize_line_endings, now_rfc3339, safe_join, DriftReport,
+    GeneratorStamp, L0Index, ProjectCommands, SubsystemInfo, SummarySource,
+    CURRENT_L0_SCHEMA_VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -1512,21 +1512,29 @@ fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> 
 }
 
 /// Whether writing `rendered` over an `AGENTS.md` with conflict markers would leave a part
-/// of a conflict: markers remain and either only some of a pair went, or Git says they are
-/// a conflict rather than committed text. A conflict wholly inside the section is gone.
+/// of a conflict. It would when markers remain and either the render removed something
+/// other than whole hunks (as many opening, separating and closing lines), or Git says they
+/// are a conflict rather than committed text. A conflict wholly inside the section is gone.
 fn tears_conflict(root: &Path, existing: &str, rendered: &str) -> bool {
-    fn markers(text: &str) -> (usize, usize) {
-        let count = |marker| text.lines().filter(|l| l.starts_with(marker)).count();
-        (count("<<<<<<< "), count(">>>>>>> "))
+    fn markers(text: &str) -> [usize; 3] {
+        let count = |is: fn(&str) -> bool| text.lines().filter(|l| is(l)).count();
+        [
+            count(|l| l.starts_with("<<<<<<< ")),
+            count(|l| l == "======="),
+            count(|l| l.starts_with(">>>>>>> ")),
+        ]
     }
     if !has_conflict_markers(existing) {
         return false;
     }
     let left = markers(rendered);
-    if left == (0, 0) {
+    if left[0] == 0 && left[2] == 0 {
         return false;
     }
-    (left.0 != left.1 && left != markers(existing)) || project_file_in_conflict(root, "AGENTS.md")
+    // The new section has no marker lines, so a render only removes them.
+    let [opening, separating, closing] =
+        std::array::from_fn(|i| markers(existing)[i].saturating_sub(left[i]));
+    opening != separating || separating != closing || project_file_in_conflict(root, "AGENTS.md")
 }
 
 /// Disambiguates an ID by appending a deterministic 8-hex SHA-256 suffix of `raw_key`.

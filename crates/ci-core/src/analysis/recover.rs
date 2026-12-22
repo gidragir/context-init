@@ -425,20 +425,22 @@ fn retain_conflicted(ids: &mut Vec<String>, source: Option<&MergeSource>, index_
     });
 }
 
-fn open_source(root: &Path, knowledge_dir: &Path) -> Option<MergeSource> {
-    let snapshot = SystemGitBackend::new().repo_snapshot(root).ok()?;
-    MergeSource::open(root, knowledge_dir, &snapshot)
+/// The `marked` cards that are in conflict, as Git sees the repository at `root` now.
+fn in_conflict(root: &Path, knowledge_dir: &Path, mut marked_ids: Vec<String>) -> Vec<String> {
+    if !marked_ids.is_empty() {
+        let source = SystemGitBackend::new()
+            .repo_snapshot(root)
+            .ok()
+            .and_then(|snapshot| MergeSource::open(root, knowledge_dir, &snapshot));
+        let index_marked = marked(&knowledge_dir.join("L0_index.json"));
+        retain_conflicted(&mut marked_ids, source.as_ref(), index_marked);
+    }
+    marked_ids
 }
 
 /// Ids of the subsystems whose cards have an unresolved merge conflict, sorted.
 pub fn conflicted_cards(root: &Path, knowledge_dir: &Path) -> Vec<String> {
-    let mut ids = marked_cards(knowledge_dir);
-    if !ids.is_empty() {
-        let source = open_source(root, knowledge_dir);
-        let index_marked = marked(&knowledge_dir.join("L0_index.json"));
-        retain_conflicted(&mut ids, source.as_ref(), index_marked);
-    }
-    ids
+    in_conflict(root, knowledge_dir, marked_cards(knowledge_dir))
 }
 
 /// Whether the marker text in file `rel` of the project at `root` is an unresolved merge
@@ -453,14 +455,12 @@ pub(crate) fn project_file_in_conflict(root: &Path, rel: &str) -> bool {
 
 /// Whether the card of subsystem `id` has an unresolved merge conflict.
 pub fn card_in_conflict(root: &Path, knowledge_dir: &Path, id: &str) -> bool {
-    if !marked(&knowledge_dir.join(card_rel(id))) {
-        return false;
-    }
-    let mut ids = vec![id.to_string()];
-    let source = open_source(root, knowledge_dir);
-    let index_marked = marked(&knowledge_dir.join("L0_index.json"));
-    retain_conflicted(&mut ids, source.as_ref(), index_marked);
-    !ids.is_empty()
+    let ids = if marked(&knowledge_dir.join(card_rel(id))) {
+        vec![id.to_string()]
+    } else {
+        Vec::new()
+    };
+    !in_conflict(root, knowledge_dir, ids).is_empty()
 }
 
 impl ConflictedBase {
