@@ -265,6 +265,70 @@ mod tests {
         assert_eq!(r3, fs::canonicalize(&dir_c).unwrap());
     }
 
+    /// A path that is gone (a removed worktree) must not be answered from another tree.
+    #[tokio::test]
+    async fn nonexistent_absolute_path_is_an_error_and_writes_nothing() {
+        let tmp = TempDirGuard::new("missing_path");
+        isolate_config_dirs(&tmp);
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        write_fixture(&root);
+        let gone = tmp.path().join("removed-worktree");
+        let gone_str = gone.to_string_lossy().to_string();
+        let server = ContextInitServer::new(Some(root.clone()));
+        server.add_root(root.clone()).await;
+        let index = root.join(".context-init/knowledge/L0_index.json");
+
+        let init = server
+            .init(Parameters(McpInitParams {
+                path: Some(gone_str.clone()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap_err();
+        assert!(init.message.contains(&gone_str), "{}", init.message);
+        assert!(!gone.exists() && !index.exists());
+
+        server
+            .init(Parameters(McpInitParams {
+                path: Some(root.to_string_lossy().to_string()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let recorded = fs::read(&index).unwrap();
+        fs::write(root.join("src/added.rs"), "pub fn added() {}\n").unwrap();
+        for (path, project) in [
+            (Some(gone_str.clone()), None),
+            (None, Some(gone_str.clone())),
+        ] {
+            let update = server
+                .update(Parameters(McpUpdateParams {
+                    path: path.clone(),
+                    project: project.clone(),
+                    ..Default::default()
+                }))
+                .await
+                .unwrap_err();
+            assert!(update.message.contains(&gone_str), "{}", update.message);
+            let check = server
+                .check_drift(Parameters(McpCheckParams {
+                    path,
+                    project,
+                    ..Default::default()
+                }))
+                .await
+                .unwrap_err();
+            assert!(check.message.contains(&gone_str), "{}", check.message);
+        }
+        assert_eq!(fs::read(&index).unwrap(), recorded);
+        assert!(!gone.exists());
+
+        // No path at all still means the server's own project.
+        let own = server.resolve_context(None, None).await.unwrap();
+        assert_eq!(own.root, fs::canonicalize(&root).unwrap());
+    }
+
     fn write_index(dir: &Path, summary: &str) {
         fs::create_dir_all(dir).unwrap();
         let index = L0Index {
@@ -588,7 +652,8 @@ mod tests {
 
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         assert_eq!(resolved.storage, ci_core::StorageMode::Repo);
         assert!(resolved.knowledge_dir.join("L0_index.json").is_file());
         let index = resolved.load_l0_index().unwrap();
@@ -620,7 +685,8 @@ mod tests {
 
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let first_id = resolved.load_l0_index().unwrap().subsystems[0].id.clone();
         let out = server
             .submit(Parameters(McpSubmitParams {
@@ -685,7 +751,8 @@ mod tests {
         let package_id = init_with_agent_package(&server, tmp.path()).await;
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let target = resolved.load_l0_index().unwrap().subsystems[0].clone();
 
         let out = submit_payload(
@@ -738,7 +805,8 @@ mod tests {
         let package_id = init_with_agent_package(&server, tmp.path()).await;
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let kd = resolved.knowledge_dir.clone();
         let target = resolved.load_l0_index().unwrap().subsystems[0].clone();
         let index_before = fs::read(kd.join("L0_index.json")).unwrap();
@@ -779,7 +847,8 @@ mod tests {
             .expect("init");
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let kd = resolved.knowledge_dir.clone();
         let target = resolved.load_l0_index().unwrap().subsystems[0].clone();
         let index_before = fs::read(kd.join("L0_index.json")).unwrap();
@@ -843,7 +912,8 @@ mod tests {
 
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let raw: serde_json::Value = serde_json::from_slice(
             &fs::read(resolved.knowledge_dir.join("L0_index.json")).unwrap(),
         )
@@ -894,7 +964,8 @@ mod tests {
             .expect("init");
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let index_path = resolved.knowledge_dir.join("L0_index.json");
         let mut index = L0Index::load_from_file(&index_path).unwrap();
         assert!(index.subsystems.len() >= 3, "{:?}", index.subsystems);
@@ -973,7 +1044,8 @@ mod tests {
         fs::write(root.join(".context-init.toml"), AGENT_UPDATE_CONFIG).unwrap();
         let resolved = server
             .resolve_context(Some(&root.to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let items: Vec<serde_json::Value> = resolved
             .load_l0_index()
             .unwrap()
@@ -1004,7 +1076,8 @@ mod tests {
         init_with_all_agent_summaries(&server, tmp.path()).await;
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let total = resolved.load_l0_index().unwrap().subsystems.len();
         assert!(total >= 3, "{total}");
 
@@ -1063,7 +1136,8 @@ mod tests {
         assert!(agents_md.is_file());
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         assert!(!resolved.config.touch_agents_md);
         fs::remove_file(&agents_md).unwrap();
         let id = resolved.load_l0_index().unwrap().subsystems[0].id.clone();
@@ -1091,7 +1165,8 @@ mod tests {
         let package_id = init_with_agent_package(&server, tmp.path()).await;
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let index_path = resolved.knowledge_dir.join("L0_index.json");
         let id = resolved.load_l0_index().unwrap().subsystems[0].id.clone();
         let payload = |summary: &str| json!({"subsystems": [{"id": id, "name": "N", "summary": summary, "tags": []}]});
@@ -1139,7 +1214,8 @@ mod tests {
             .expect("init b");
         let b_resolved = server
             .resolve_context(Some(&b.to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let b_index = b_resolved.knowledge_dir.join("L0_index.json");
         let b_before = fs::read(&b_index).unwrap();
         let id = b_resolved.load_l0_index().unwrap().subsystems[0].id.clone();
@@ -1307,7 +1383,7 @@ mod tests {
             .init(Parameters(init_params(tmp.path())))
             .await
             .expect("init");
-        let project = server.resolve_context(path.as_deref(), None).await;
+        let project = server.resolve_context(path.as_deref(), None).await.unwrap();
         let ids: Vec<String> = project
             .load_l0_index()
             .unwrap()
@@ -1538,7 +1614,8 @@ mod tests {
             .expect("init");
         let mut project = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         project.config.roles.search = vec!["scripted".to_string()];
 
         let first_id = |text: &str| -> String {
@@ -2045,7 +2122,8 @@ mod tests {
         let package_id = init_with_agent_package(&server, tmp.path()).await;
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let kd = resolved.knowledge_dir.clone();
         let target = resolved.load_l0_index().unwrap().subsystems[0].clone();
         let index_before = fs::read(kd.join("L0_index.json")).unwrap();
@@ -2100,7 +2178,8 @@ mod tests {
             .expect("init");
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let id = resolved.load_l0_index().unwrap().subsystems[0].id.clone();
 
         let pkg = AgentWorkPackage {
@@ -2262,7 +2341,7 @@ mod tests {
         assert!(init_res.is_ok());
 
         // Update L0 index files so pack finds files
-        let resolved = server.resolve_context(None, None).await;
+        let resolved = server.resolve_context(None, None).await.unwrap();
         let mut idx = resolved.load_l0_index().unwrap();
         idx.subsystems[0].files = vec![
             SubsystemFile {
@@ -2382,7 +2461,8 @@ mod tests {
 
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let mut idx = resolved.load_l0_index().unwrap();
         idx.subsystems[0].files = vec![SubsystemFile {
             path: "src/engine.rs".to_string(),
@@ -2647,7 +2727,7 @@ mod tests {
         let tmp = TempDirGuard::new("eff_pack");
         let (server, sink) = telemetry_server(&tmp, true);
         let path = initialized_project(&server, &tmp).await;
-        let resolved = server.resolve_context(path.as_deref(), None).await;
+        let resolved = server.resolve_context(path.as_deref(), None).await.unwrap();
         let sub = resolved.load_l0_index().unwrap().subsystems[0].clone();
         let expected = ci_core::analysis::subsystems::subsystem_tokens(&resolved.root, &sub);
         assert!(expected > 0, "fixture must have source tokens");
@@ -2696,7 +2776,7 @@ mod tests {
         let (server, sink) = telemetry_server(&tmp, true);
         write_fixture(tmp.path());
         let path = initialized_project(&server, &tmp).await;
-        let resolved = server.resolve_context(path.as_deref(), None).await;
+        let resolved = server.resolve_context(path.as_deref(), None).await.unwrap();
 
         let out = server
             .get_subsystems(Parameters(McpGetSubsystemsParams {
@@ -2920,7 +3000,8 @@ mod tests {
 
         let resolved = server
             .resolve_context(Some(&tmp.path().to_string_lossy()), None)
-            .await;
+            .await
+            .unwrap();
         let total = resolved.load_l0_index().unwrap().subsystems.len();
         assert!(total >= 3, "expected at least 3 subsystems, got {total}");
 

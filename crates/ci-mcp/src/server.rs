@@ -126,6 +126,9 @@ impl ContextInitServer {
     /// 1. Tool argument `path` or `project` (if passed)
     /// 2. MCP client roots from `roots/list` (if registered)
     /// 3. Server `default_root` or process current working directory (`cwd`)
+    ///
+    /// A nonexistent absolute path is returned as it is, never replaced by another tree;
+    /// [`Self::resolve_context`] rejects it.
     pub async fn resolve_project_root(
         &self,
         arg_path: Option<&str>,
@@ -145,6 +148,7 @@ impl ContextInitServer {
                     }
                     return normalize_existing_path(&p);
                 }
+                return p;
             } else {
                 // 1. Try child_repo (which checks roots, default_root, sibling to default_root, and workspace_roots)
                 if let Some(child) = self.child_repo(target).await {
@@ -308,14 +312,22 @@ impl ContextInitServer {
         reply.text
     }
 
-    /// Resolves the full `ResolvedProject` context for the requested arguments.
+    /// Resolves the full `ResolvedProject` context for the requested arguments. Fails when
+    /// they name an absolute path that does not exist (a removed worktree, a typo): an answer
+    /// about another tree would look like the one asked for.
     pub async fn resolve_context(
         &self,
         arg_path: Option<&str>,
         arg_project: Option<&str>,
-    ) -> ResolvedProject {
+    ) -> Result<ResolvedProject, rmcp::ErrorData> {
         let root = self.resolve_project_root(arg_path, arg_project).await;
-        ResolvedProject::load(root.clone()).unwrap_or_else(|e| {
+        if root.is_absolute() && !root.exists() {
+            return Err(rmcp::ErrorData::invalid_params(
+                format!("path does not exist: {}", root.display()),
+                None,
+            ));
+        }
+        Ok(ResolvedProject::load(root.clone()).unwrap_or_else(|e| {
             // stderr only: stdout carries the MCP protocol.
             eprintln!(
                 "context-init: invalid config for {}, using defaults: {e:#}",
@@ -332,7 +344,7 @@ impl ContextInitServer {
                 knowledge_dir: root.join(ci_core::analysis::REPO_KNOWLEDGE_DIR),
                 storage: ci_core::config::StorageMode::Repo,
             }
-        })
+        }))
     }
 }
 
@@ -404,7 +416,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         self.instrumented("context_check", recorder, || async {
             ContextHandler::check_drift(&resolved, p.cursor.as_deref())
@@ -424,7 +436,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let tel = self.scope(&recorder);
         self.instrumented("context_get_subsystems", recorder, || async {
@@ -445,7 +457,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let tel = self.scope(&recorder);
         self.instrumented("context_get_subsystem", recorder, || async {
@@ -473,7 +485,7 @@ impl ContextInitServer {
         ci_core::analysis::pack::validate_file_patterns(&files).map_err(invalid)?;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let tel = self.scope(&recorder);
         self.instrumented("context_pack", recorder, || async {
@@ -510,7 +522,7 @@ impl ContextInitServer {
         let pkg = self.work_packages.write().await.remove(&p.package_id);
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let mut accepted = false;
         let accepted_flag = &mut accepted;
@@ -548,7 +560,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         self.instrumented("context_feedback", recorder, || async {
             ContextHandler::feedback(
@@ -571,7 +583,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         self.instrumented("context_init", recorder, || async {
             let router = self.router_for(&resolved)?;
@@ -593,7 +605,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         self.instrumented("context_update", recorder, || async {
             let router = self.router_for(&resolved)?;
@@ -613,7 +625,7 @@ impl ContextInitServer {
         params: Parameters<McpWorkspaceParams>,
     ) -> Result<String, rmcp::ErrorData> {
         let p = params.0;
-        let resolved = self.resolve_context(p.path.as_deref(), None).await;
+        let resolved = self.resolve_context(p.path.as_deref(), None).await?;
         // An explicit directory is the workspace itself; otherwise use the resolved project root.
         let root = p
             .path
@@ -645,7 +657,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let opts = ci_core::analysis::scan::ScanOptions {
             max_depth: p.max_depth.unwrap_or(2),
@@ -666,7 +678,7 @@ impl ContextInitServer {
         let p = params.0;
         let arg_path = p.path.as_deref().or(p.repo.as_deref());
         let arg_proj = p.project.as_deref();
-        let resolved = self.resolve_context(arg_path, arg_proj).await;
+        let resolved = self.resolve_context(arg_path, arg_proj).await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let tel = self.scope(&recorder);
         self.instrumented("context_task", recorder, || async {
@@ -694,7 +706,7 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self
             .resolve_context(p.path.as_deref(), p.project.as_deref())
-            .await;
+            .await?;
         let recorder = resolved.recorder(self.telemetry_sink.clone());
         let tel = self.scope(&recorder);
         self.instrumented("context_search", recorder, || async {
