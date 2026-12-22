@@ -3,7 +3,7 @@
   "schema_version": 4,
   "project": "context-init",
   "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
-  "updated_at": "2026-12-20",
+  "updated_at": "2026-12-22",
   "project_type": "Rust (Cargo)",
   "entrypoints": [
     "src/main.rs",
@@ -78,11 +78,12 @@
     {
       "id": "crates_ci-core_analysis",
       "name": "Ci Core Analysis",
-      "summary": "Модуль анализа проекта для автоматической инициализации и поддержания базы знаний. Включает в себя определение типов файлов, построение детерминированной структуры подсистем и предварительную загрузку токенов.",
+      "summary": "Модуль анализа проекта для автоматической инициализации и поддержания базы знаний. Включает в себя определение типов файлов, построение детерминированного списка подсистем и работу с хранилищем знаний.",
       "l1_path": "subsystems/crates_ci-core_analysis.md",
       "tags": [
-        "Rust (Cargo)",
-        "crates_ci-core_analysis"
+        "analysis",
+        "knowledge-base",
+        "rust"
       ],
       "entrypoints": [
         "crates/ci-core/src/analysis/mod.rs"
@@ -91,7 +92,6 @@
         "crates/ci-core/src/analysis/file_kind.rs",
         "crates/ci-core/src/analysis/mod.rs",
         "crates/ci-core/src/analysis/subsystems.rs",
-        "crates/ci-core/src/analysis/task.rs",
         "crates/ci-core/src/analysis/types.rs",
         "crates/ci-core/src/analysis/workspace.rs"
       ],
@@ -109,10 +109,6 @@
           "is_entrypoint": false
         },
         {
-          "path": "crates/ci-core/src/analysis/task.rs",
-          "is_entrypoint": false
-        },
-        {
           "path": "crates/ci-core/src/analysis/types.rs",
           "is_entrypoint": false
         },
@@ -123,6 +119,7 @@
       ],
       "key_symbols": [
         "pub const REPO_KNOWLEDGE_DIR: &str = \".context-init/knowledge\"",
+        "pub fn repo_knowledge_subpath(norm: &str) -> Option<&str>",
         "pub fn resolve_knowledge_dir(root: &Path, mode: StorageMode, central_kb: &Path) -> PathBuf",
         "pub fn canonical_file_ext(rel_path: &str) -> Option<String>",
         "pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo>",
@@ -130,8 +127,7 @@
         "pub fn subsystem_tokens_cached(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> usize",
         "pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6] = [\"Основная логика и компоненты проекта\", \"Тесты для `\", \"Тесты проекта\", \"Подсистема `\", \"Модуль и компоненты директории `\", \"Модуль-файл `\", ]",
         "pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize",
-        "pub struct TaskDigestRequest<'a>",
-        "pub fn build_task_digest(root: &Path, git: &dyn GitBackend, index: Option<&L0Index>, req: &TaskDigestRequest, ) -> Result<String>"
+        "pub struct DiscoveredModule"
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
@@ -559,6 +555,34 @@
         "pub fn validate_scope(scope: &ScopeConfig) -> Result<()>",
         "pub struct TrackedFiles",
         "pub struct ScopeFilter"
+      ],
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis",
+      "summary_source": "llm",
+      "summary_model": "local"
+    },
+    {
+      "id": "crates_ci-core_analysis_task",
+      "name": "Ci Core Analysis Task",
+      "summary": "Модуль для построения дайджеста задачи, используя данные проекта, Git-загрузчик и индекс L0. Включает в себя структуру запроса для сбора информации о задаче.",
+      "l1_path": "subsystems/crates_ci-core_analysis_task.md",
+      "tags": [
+        "digest",
+        "rust",
+        "task"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/task.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/task.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct TaskDigestRequest<'a>",
+        "pub fn build_task_digest(root: &Path, git: &dyn GitBackend, index: Option<&L0Index>, req: &TaskDigestRequest, ) -> Result<String>"
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
@@ -1720,7 +1744,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.6.0",
-    "build": "987bb92-dirty"
+    "version": "0.7.0",
+    "build": "97822f4-dirty"
   }
 }

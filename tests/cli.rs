@@ -1,5 +1,7 @@
 //! End-to-end tests of the `context-init` binary with an isolated HOME/XDG environment.
 
+use ci_mcp::{ContextInitServer, McpTaskParams};
+use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -1333,6 +1335,92 @@ fn cli_task_prints_l1_digest_and_l2_target() {
     );
     let l2 = sb.run(&["task", ".", "--base", "HEAD~1", "--target", "run_api"]);
     assert!(stdout(&l2).contains("+    2"), "{}", stdout(&l2));
+}
+
+/// Points the variables the in-process MCP server reads at the sandbox, and restores them on drop.
+struct IsolatedEnv(Vec<(String, Option<std::ffi::OsString>)>);
+
+impl IsolatedEnv {
+    fn enter(sb: &Sandbox) -> Self {
+        let mut vars = vec![
+            ("HOME".to_string(), Some(sb.home())),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                Some(sb.home().join(".config")),
+            ),
+            ("XDG_DATA_HOME".to_string(), Some(sb.data_home())),
+            ("XDG_CACHE_HOME".to_string(), Some(sb.home().join(".cache"))),
+        ];
+        vars.extend(
+            std::env::vars_os()
+                .filter_map(|(k, _)| k.into_string().ok())
+                .filter(|k| k.starts_with("CONTEXT_INIT_"))
+                .map(|k| (k, None)),
+        );
+        let saved = vars
+            .into_iter()
+            .map(|(key, value)| {
+                let old = std::env::var_os(&key);
+                match value {
+                    Some(v) => std::env::set_var(&key, v),
+                    None => std::env::remove_var(&key),
+                }
+                (key, old)
+            })
+            .collect();
+        Self(saved)
+    }
+}
+
+impl Drop for IsolatedEnv {
+    fn drop(&mut self) {
+        for (key, old) in &self.0 {
+            match old {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cli_task_and_context_task_give_the_same_digest() {
+    let sb = Sandbox::new("task_parity");
+    let root = sb.project();
+    sb.write_fixture();
+    sb.git_in(&root, &["init", "-q"]);
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "base"]);
+    let init = sb.run(&["init", "."]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    fs::write(
+        root.join("src/api/mod.rs"),
+        "pub struct Thing;\npub fn run_api() -> u32 {\n    2\n}\n",
+    )
+    .unwrap();
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "feat: change api"]);
+
+    let cli = sb.run(&["task", ".", "--base", "HEAD~1"]);
+    assert!(cli.status.success(), "{}", stderr(&cli));
+
+    let _env = IsolatedEnv::enter(&sb);
+    let mcp = ContextInitServer::new(Some(root.clone()))
+        .task(Parameters(McpTaskParams {
+            path: Some(root.to_string_lossy().into_owned()),
+            base_ref: Some("HEAD~1".to_string()),
+            ..McpTaskParams::default()
+        }))
+        .await
+        .expect("context_task");
+
+    assert_eq!(stdout(&cli), format!("{mcp}\n"));
+    assert!(
+        mcp.contains("generated file(s) changed, not listed"),
+        "{mcp}"
+    );
+    assert!(mcp.contains("`src/api/mod.rs`"), "{mcp}");
+    assert!(!mcp.contains(".context-init/knowledge/"), "{mcp}");
 }
 
 #[test]
