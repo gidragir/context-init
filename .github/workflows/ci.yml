@@ -42,6 +42,21 @@ jobs:
       - name: regression_benchmark
         run: cargo test --test regression_benchmark -- --nocapture
 
+  knowledge:
+    name: knowledge base is up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The binary comes from this tree: a change of the generator is checked against itself.
+      - run: cargo build --quiet
+      - id: drift
+        run: cargo run --quiet -- check . --exit-code --compact
+      - if: failure() && steps.drift.conclusion == 'failure'
+        run: |
+          echo '::error title=Knowledge base drift::Merge the base branch, run "mise run context:update", and commit everything it changes.'
+
   neutrality:
     runs-on: ubuntu-latest
     steps:
