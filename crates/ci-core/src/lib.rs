@@ -369,6 +369,48 @@ init = ["cli_helper", "local"]
         loaded_from_template.validate().unwrap();
         let shown = loaded_from_template.show_toml().unwrap();
         assert!(shown.contains("max_response_tokens = 4000"));
+
+        // Comments must not change what the template configures.
+        let uncommented = r#"
+language = "ru"
+max_response_tokens = 4000
+split_threshold_tokens = 15000
+touch_agents_md = false
+auto_refresh = false
+
+[integrations]
+rtk = "auto"
+mise = true
+
+[models.local]
+kind = "ollama"
+model = "qwen2.5:14b-ctx64k"
+endpoint = "http://127.0.0.1:11434"
+timeout_ms = 60000
+max_input_tokens = 32000
+
+[roles]
+init = ["local", "none"]
+update = ["local", "none"]
+task = ["local", "none"]
+search = ["none"]
+
+[telemetry]
+enabled = false
+"#;
+        let expected =
+            Config::from_layers(Some(uncommented), None, |_| None, &CliOverrides::default())
+                .unwrap();
+        assert_eq!(loaded_from_template, expected);
+        let template = Config::default_template_toml();
+        for needle in [
+            "[models.<alias>]",
+            "ollama pull",
+            "without an LLM",
+            "--deep",
+        ] {
+            assert!(template.contains(needle), "template misses {needle}");
+        }
     }
 
     #[test]

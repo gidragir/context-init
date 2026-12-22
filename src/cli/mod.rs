@@ -37,8 +37,19 @@ fn cli_version() -> &'static str {
     TEXT.get_or_init(|| format!("{} ({})", ci_core::VERSION, ci_core::BUILD))
 }
 
+/// Shown after the help of `context-init` and of `config init`.
+const OLLAMA_EXAMPLE: &str = r#"Example: summaries from a local ollama (after `ollama pull qwen2.5:14b-ctx64k`):
+  [models.local]
+  kind = "ollama"
+  model = "qwen2.5:14b-ctx64k"
+  endpoint = "http://127.0.0.1:11434"
+  [roles]
+  init = ["local", "none"]
+  $ context-init init . --model local"#;
+
 #[derive(Parser, Debug)]
 #[command(
+    after_help = OLLAMA_EXAMPLE,
     name = "context-init",
     version = cli_version(),
     about = "Builds a token-efficient L0-L2 knowledge base of a project for AI agents (CLI + MCP)"
@@ -54,11 +65,11 @@ struct Cli {
 /// Flags accepted by every command (D11, D16).
 #[derive(Args, Debug, Clone, Default)]
 pub struct GlobalArgs {
-    /// Model alias from `[models]` used for every role in this run
+    /// Model used for every role in this run: the name of a `[models.<alias>]` table in the config (see `config init`)
     #[arg(long, global = true, value_name = "ALIAS")]
     pub model: Option<String>,
 
-    /// Per-role model chain override, repeatable: init|update|task|search=<alias[,alias...]>
+    /// Per-role model chain override, repeatable: init|update|task|search=<alias[,alias...]>, each a `[models.<alias>]` name, or `none` for no LLM
     #[arg(long = "role", global = true, value_name = "ROLE=ALIAS")]
     pub roles: Vec<String>,
 
