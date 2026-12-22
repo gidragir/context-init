@@ -12,6 +12,8 @@ use ci_mcp::pipeline::{self, PipelineOptions};
 
 use super::{output, router_for, GlobalArgs};
 
+const DEEP_HELP: &str = "Deep scan: extract function and type signatures from the sources; no LLM is involved (models are chosen with --model / --role)";
+
 /// RTK prefixing flags shared by `init` and `update`.
 #[derive(Args, Debug, Clone, Default)]
 pub struct RtkArgs {
@@ -44,8 +46,7 @@ pub struct InitArgs {
     /// Analyze and print what would be generated, without writing
     #[arg(long)]
     pub dry_run: bool,
-    /// Deep scan: extract function/type signatures
-    #[arg(long)]
+    #[arg(long, help = DEEP_HELP)]
     pub deep: bool,
     /// Do not create or update the navigation section in the repo's AGENTS.md
     #[arg(long)]
@@ -84,8 +85,7 @@ pub struct UpdateArgs {
     /// Project directory
     #[arg(default_value = ".")]
     pub path: PathBuf,
-    /// Deep scan: extract function/type signatures
-    #[arg(long)]
+    #[arg(long, help = DEEP_HELP)]
     pub deep: bool,
     /// Do not update the navigation section in the repo's AGENTS.md (overrides `touch_agents_md = true`)
     #[arg(long)]

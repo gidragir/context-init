@@ -88,6 +88,7 @@ impl ResolvedProject {
                 .with_context(|| format!("Failed to read config file {:?}", extra))?;
             config.apply_toml_str(&text)?;
             config.apply_cli_overrides(cli)?;
+            config.loaded_sources.push(extra.to_path_buf());
         }
         Ok(Self::with_config(canonical_root, config))
     }
