@@ -351,20 +351,25 @@ impl Sandbox {
         cmd.output().expect("run context-init")
     }
 
-    fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+    fn git_output(&self, cwd: &Path, args: &[&str]) -> Output {
+        Command::new("git")
             .args(args)
             .current_dir(cwd)
             .env("PATH", self.path_var(false))
             .env("HOME", self.root.join("home"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_EDITOR", "true")
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = self.git_output(cwd, args);
         assert!(
             out.status.success(),
             "git {args:?} in {}: {}",
@@ -876,19 +881,7 @@ const ALPHA_CARD: &str = ".context-init/knowledge/subsystems/crates_alpha.md";
 
 /// Runs a Git command that is expected to stop on a conflict.
 fn git_conflicts(sb: &Sandbox, cwd: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .env("HOME", sb.root.join("home"))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .unwrap();
+    let out = sb.git_output(cwd, args);
     assert!(!out.status.success(), "git {args:?} did not conflict");
 }
 
@@ -1015,10 +1008,7 @@ fn update_recovers_the_base_during_a_rebase_in_a_worktree() {
     git_conflicts(&sb, &wt.repo, &["rebase", "one"]);
     update_ok(&sb, wt);
     assert_recovered(&sb, wt);
-    sb.git(
-        &wt.repo,
-        &["-c", "core.editor=true", "rebase", "--continue"],
-    );
+    sb.git(&wt.repo, &["rebase", "--continue"]);
     let (ok, out) = check_ok(&sb, wt, false);
     assert!(ok, "{out}");
 }
@@ -1160,4 +1150,152 @@ fn recovery_waits_for_the_sources_and_leaves_a_damaged_index_alone() {
     let out = sb.tool(&main.project, &["update", "--prune", "--compact"], false);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(diff_of(&before, &snapshot(&main.project)).is_empty());
+}
+
+/// Leaves the main checkout on `two` after a finished conflicting rebase onto `one`, which
+/// keeps `REBASE_HEAD` behind, and adds `three` with a description written by hand.
+fn after_a_finished_rebase(tag: &str) -> (Sandbox, Vec<Place>) {
+    let (sb, places) = two_branches_in_one_subsystem(tag);
+    let main = &places[0];
+    branch(&sb, main, "three", |r| {
+        write_file(r, "crates/alpha/src/three.rs", "pub fn three() {}\n");
+        describe(r, "crates_beta", "Beta by hand.", "manual");
+    });
+    sb.git(&main.repo, &["switch", "-q", "two"]);
+    git_conflicts(&sb, &main.repo, &["rebase", "one"]);
+    update_ok(&sb, main);
+    sb.git(&main.repo, &["add", "-A"]);
+    sb.git(&main.repo, &["rebase", "--continue"]);
+    assert!(main.repo.join(".git/REBASE_HEAD").is_file());
+    (sb, places)
+}
+
+/// Runs a conflicting `args`, adds the markers as they are and recovers.
+fn recover_after_add(sb: &Sandbox, place: &Place, args: &[&str]) {
+    git_conflicts(sb, &place.repo, args);
+    assert!(marked_files(&place.project).contains(&INDEX.to_string()));
+    sb.git(&place.repo, &["add", "-A"]);
+    update_ok(sb, place);
+    let index = index_of(&place.project);
+    let beta = subsystem(&index, "crates_beta").unwrap();
+    assert_eq!(beta["summary"], "Beta by hand.");
+    assert_recovered(sb, place);
+}
+
+#[test]
+fn a_leftover_rebase_head_does_not_replace_a_squashed_branch() {
+    let (sb, places) = after_a_finished_rebase("stale_squash");
+    recover_after_add(&sb, &places[0], &["merge", "--squash", "three"]);
+}
+
+#[test]
+fn a_leftover_rebase_head_does_not_replace_a_picked_commit() {
+    let (sb, places) = after_a_finished_rebase("stale_pick");
+    recover_after_add(&sb, &places[0], &["cherry-pick", "three"]);
+}
+
+#[test]
+fn recovery_keeps_a_healthy_index_on_disk() {
+    let (sb, places) = two_branches_in_one_subsystem("healthy_index");
+    let main = &places[0];
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    assert!(marked_files(&main.project).contains(&ALPHA_CARD.to_string()));
+    let ours = sb.git(&main.repo, &["show", &format!("HEAD:{INDEX}")]);
+    fs::write(main.project.join(INDEX), ours).unwrap();
+    describe(&main.project, "crates_beta", "Not committed yet.", "manual");
+    update_ok(&sb, main);
+    let index = index_of(&main.project);
+    let beta = subsystem(&index, "crates_beta").unwrap();
+    assert_eq!(beta["summary"], "Not committed yet.");
+    assert_recovered(&sb, main);
+}
+
+#[test]
+fn a_card_without_readable_index_versions_is_left_alone() {
+    let (sb, places) = two_branches_in_one_subsystem("no_versions");
+    let main = &places[0];
+    git_conflicts(&sb, &main.repo, &["merge", "--squash", "one"]);
+    let ours = sb.git(&main.repo, &["show", &format!("HEAD:{INDEX}")]);
+    fs::write(main.project.join(INDEX), ours).unwrap();
+    sb.git(&main.repo, &["add", INDEX]);
+    let card = fs::read(main.project.join(ALPHA_CARD)).unwrap();
+    let out = update_ok(&sb, main);
+    assert!(
+        out.contains("subsystems/crates_alpha.md: cannot tell a hand edit"),
+        "{out}"
+    );
+    assert_eq!(fs::read(main.project.join(ALPHA_CARD)).unwrap(), card);
+}
+
+#[test]
+fn a_committed_card_about_conflicts_is_not_a_conflict() {
+    const BETA_CARD: &str = ".context-init/knowledge/subsystems/crates_beta.md";
+    let sb = Sandbox::new("marker_text");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    append(
+        &main.repo,
+        BETA_CARD,
+        "\n```\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> x\n```\n",
+    );
+    sb.git(&main.repo, &["add", "-A"]);
+    sb.git(&main.repo, &["commit", "-q", "-m", "about conflicts"]);
+    let card = fs::read(main.project.join(BETA_CARD)).unwrap();
+    let quiet = || {
+        let (ok, out) = check_ok(&sb, main, false);
+        assert!(ok, "{out}");
+        let before = snapshot(&main.project);
+        let out = update_ok(&sb, main);
+        assert!(!out.contains("merge conflict"), "{out}");
+        assert!(diff_of(&before, &snapshot(&main.project)).is_empty());
+    };
+    quiet();
+
+    branch(&sb, main, "unrelated", |r| {
+        write_file(r, "notes.txt", "notes\n")
+    });
+    sb.git(&main.repo, &["switch", "-q", "main"]);
+    sb.git(
+        &main.repo,
+        &["merge", "-q", "--no-commit", "--no-ff", "unrelated"],
+    );
+    quiet();
+    sb.git(&main.repo, &["merge", "--abort"]);
+
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n")
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    update_ok(&sb, main);
+    assert_eq!(marked_files(&main.project), vec![BETA_CARD.to_string()]);
+    assert_eq!(fs::read(main.project.join(BETA_CARD)).unwrap(), card);
+    let (ok, out) = check_ok(&sb, main, false);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_source_resolved_with_marker_text_needs_git_add() {
+    let sb = Sandbox::new("marker_source");
+    let places = build_places(&sb, &cargo_workspace(), false);
+    let main = &places[0];
+    for name in ["one", "two"] {
+        branch(&sb, main, name, |r| {
+            replace_in(r, "crates/alpha/src/lib.rs", "BODY_V1", name);
+            write_file(r, &format!("crates/alpha/src/{name}.rs"), "pub fn x() {}\n");
+        });
+    }
+    git_conflicts(&sb, &main.repo, &["merge", "--no-edit", "one"]);
+    write_file(
+        &main.repo,
+        "crates/alpha/src/lib.rs",
+        "pub mod inner;\n/*\n<<<<<<< example\n>>>>>>> x\n*/\npub fn run() {}\n",
+    );
+    let out = sb.tool(&main.project, &["update", "--prune", "--compact"], false);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("git add"), "{}", text(&out));
+    sb.git(&main.repo, &["add", "crates/alpha/src/lib.rs"]);
+    update_ok(&sb, main);
+    assert_recovered(&sb, main);
 }

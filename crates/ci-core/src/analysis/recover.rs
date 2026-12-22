@@ -3,13 +3,14 @@
 //!
 //! Everything the generator owns can be rendered again from the sources, so the only things
 //! worth merging are the ones it cannot: the descriptions in the index and cards edited by
-//! hand. [`ConflictedBase::read`] merges the two versions of the index entry by entry
-//! against their common ancestor, [`ConflictedBase::resolve`] settles the cards; the regular
-//! `update` then rebuilds the rest.
+//! hand. [`ConflictedBase::read`] merges the two versions of a marked index entry by entry
+//! against their common ancestor (a healthy index is taken as it is),
+//! [`ConflictedBase::resolve`] settles the cards; the regular `update` then rebuilds the rest.
 
 use crate::analysis::generator::{card_text_is_generated, commit_files, version_newer};
+use crate::analysis::subsystems::build_deterministic;
 use crate::analysis::ProjectAnalysis;
-use crate::git::{resolve_git_dir, GitBackend, SystemGitBackend};
+use crate::git::{resolve_git_dir, GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::storage::{has_conflict_markers, L0Index, SubsystemInfo, SummarySource};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
@@ -30,12 +31,15 @@ struct MergeSource {
     root: PathBuf,
     /// Path of the knowledge base inside the repository, with a trailing slash.
     kb_prefix: String,
-    /// `(ancestor, incoming)` commits of the operation in progress, if they are known.
-    revs: Option<(String, String)>,
+    /// `(ancestor, incoming)` commits of the operation in progress; the ancestor may be
+    /// unknown (unrelated histories).
+    revs: Option<(Option<String>, String)>,
+    /// Paths with unmerged stages, relative to the repository root.
+    unmerged: BTreeSet<String>,
 }
 
 impl MergeSource {
-    fn open(root: &Path, knowledge_dir: &Path, repo_prefix: &str) -> Option<Self> {
+    fn open(root: &Path, knowledge_dir: &Path, snapshot: &RepoGitSnapshot) -> Option<Self> {
         let git = SystemGitBackend::new();
         let rel = knowledge_dir.strip_prefix(root).ok()?;
         let rel = crate::storage::normalize_path(rel);
@@ -49,17 +53,27 @@ impl MergeSource {
                 Some(text.lines().next()?.trim().to_string())
             };
             if let Some(theirs) = commit("MERGE_HEAD") {
-                let base = git.merge_base(root, "HEAD", &theirs).ok()?;
-                return Some((base, theirs));
+                return Some((git.merge_base(root, "HEAD", &theirs).ok(), theirs));
             }
-            let theirs = commit("REBASE_HEAD").or_else(|| commit("CHERRY_PICK_HEAD"))?;
-            Some((format!("{theirs}^"), theirs))
+            // Git leaves `REBASE_HEAD` behind after a finished rebase.
+            let rebasing = ["rebase-merge", "rebase-apply"]
+                .iter()
+                .any(|name| dir.join(name).is_dir());
+            let theirs = commit("CHERRY_PICK_HEAD")
+                .or_else(|| commit("REBASE_HEAD").filter(|_| rebasing))?;
+            Some((Some(format!("{theirs}^")), theirs))
         });
         Some(Self {
             git,
             root: root.to_path_buf(),
-            kb_prefix: format!("{repo_prefix}{rel}/"),
+            kb_prefix: format!("{}{rel}/", snapshot.repo_prefix),
             revs,
+            unmerged: snapshot
+                .status_entries
+                .iter()
+                .filter(|e| e.is_unmerged())
+                .map(|e| e.path.clone())
+                .collect(),
         })
     }
 
@@ -81,10 +95,29 @@ impl MergeSource {
         }
         let (base, theirs) = self.revs.as_ref()?;
         Some(Sides {
-            base: self.at(base, rel),
+            base: base.as_ref().and_then(|base| self.at(base, rel)),
             ours: self.at("HEAD", rel),
             theirs: self.at(theirs, rel),
         })
+    }
+
+    /// Whether the marker text in card `rel` is a conflict rather than what was committed.
+    fn card_in_conflict(&self, rel: &str, index_marked: bool) -> bool {
+        if self.unmerged.contains(&format!("{}{rel}", self.kb_prefix)) {
+            return true;
+        }
+        if !index_marked && self.revs.is_none() {
+            return false;
+        }
+        let committed_marked = |rev: &str| {
+            self.at(rev, rel)
+                .is_some_and(|text| has_conflict_markers(&text))
+        };
+        !committed_marked("HEAD")
+            && !self
+                .revs
+                .as_ref()
+                .is_some_and(|(_, theirs)| committed_marked(theirs))
     }
 }
 
@@ -123,74 +156,135 @@ fn split_markers(text: &str) -> Sides {
     }
 }
 
-/// A knowledge base with conflict markers and its merged index.
+/// The versions of the index around a conflict.
+struct IndexSides {
+    base: Option<L0Index>,
+    ours: L0Index,
+    theirs: L0Index,
+}
+
+impl IndexSides {
+    fn parse(sides: Sides) -> Option<Self> {
+        let parse = |text: Option<String>| L0Index::from_json_str(&text?).ok();
+        Some(Self {
+            base: parse(sides.base),
+            ours: parse(sides.ours)?,
+            theirs: parse(sides.theirs)?,
+        })
+    }
+}
+
+/// A knowledge base with conflict markers and the index to continue from.
 pub struct ConflictedBase {
     knowledge_dir: PathBuf,
     source: Option<MergeSource>,
-    /// Cards with conflict markers, relative to the knowledge base.
+    /// Ids of the subsystems whose cards are in conflict.
     cards: Vec<String>,
-    ours: L0Index,
-    theirs: L0Index,
-    /// The merged index: what `update` should take as the recorded one.
+    /// `None` when the index on disk is healthy and Git has no readable versions of it.
+    sides: Option<IndexSides>,
+    /// The index on disk has conflict markers, so the merged one has to be written.
+    index_marked: bool,
+    /// What `update` should take as the recorded index: the merged one, or the one on disk.
     pub index: L0Index,
     /// Entries changed on both sides.
     both: BTreeSet<String>,
     notes: Vec<String>,
 }
 
-/// Cards of the knowledge base that carry conflict markers, relative to `knowledge_dir`.
-pub fn conflicted_cards(knowledge_dir: &Path) -> Vec<String> {
-    let Ok(read) = fs::read_dir(knowledge_dir.join("subsystems")) else {
-        return Vec::new();
-    };
-    let mut cards: Vec<String> = read
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
-        .filter(|e| marked(&e.path()))
-        .map(|e| format!("subsystems/{}", e.file_name().to_string_lossy()))
-        .collect();
-    cards.sort();
-    cards
+/// Path of the card of subsystem `id`, relative to the knowledge base.
+fn card_rel(id: &str) -> String {
+    format!("subsystems/{id}.md")
 }
 
 fn marked(path: &Path) -> bool {
     fs::read(path).is_ok_and(|b| has_conflict_markers(&String::from_utf8_lossy(&b)))
 }
 
+/// Ids of the cards with marker text on disk, sorted.
+fn marked_cards(knowledge_dir: &Path) -> Vec<String> {
+    let Ok(read) = fs::read_dir(knowledge_dir.join("subsystems")) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "md") && marked(p))
+        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Drops the cards whose marker text is not a conflict but their content.
+fn retain_conflicted(ids: &mut Vec<String>, source: Option<&MergeSource>, index_marked: bool) {
+    ids.retain(|id| match source {
+        Some(source) => source.card_in_conflict(&card_rel(id), index_marked),
+        None => index_marked,
+    });
+}
+
+fn open_source(root: &Path, knowledge_dir: &Path) -> Option<MergeSource> {
+    let snapshot = SystemGitBackend::new().repo_snapshot(root).ok()?;
+    MergeSource::open(root, knowledge_dir, &snapshot)
+}
+
+/// Ids of the subsystems whose cards have an unresolved merge conflict, sorted.
+pub fn conflicted_cards(root: &Path, knowledge_dir: &Path) -> Vec<String> {
+    let mut ids = marked_cards(knowledge_dir);
+    if !ids.is_empty() {
+        let source = open_source(root, knowledge_dir);
+        let index_marked = marked(&knowledge_dir.join("L0_index.json"));
+        retain_conflicted(&mut ids, source.as_ref(), index_marked);
+    }
+    ids
+}
+
+/// Whether the card of subsystem `id` has an unresolved merge conflict.
+pub fn card_in_conflict(root: &Path, knowledge_dir: &Path, id: &str) -> bool {
+    if !marked(&knowledge_dir.join(card_rel(id))) {
+        return false;
+    }
+    let mut ids = vec![id.to_string()];
+    let source = open_source(root, knowledge_dir);
+    let index_marked = marked(&knowledge_dir.join("L0_index.json"));
+    retain_conflicted(&mut ids, source.as_ref(), index_marked);
+    !ids.is_empty()
+}
+
 impl ConflictedBase {
     /// Reads the conflicted knowledge base of the project at `root`; `None` when neither the
-    /// index nor a card has conflict markers. Writes nothing.
+    /// index nor a card is in conflict. Writes nothing.
     ///
     /// Fails while a source file still has conflict markers (the base would describe a tree
-    /// that does not exist) and when neither side of the index can be read.
+    /// that does not exist), when neither side of a marked index can be read and when an
+    /// unmarked index does not parse.
     pub fn read(root: &Path, knowledge_dir: &Path) -> Result<Option<Self>> {
         let index_path = knowledge_dir.join("L0_index.json");
         let index_marked = marked(&index_path);
-        let cards = conflicted_cards(knowledge_dir);
+        let mut cards = marked_cards(knowledge_dir);
         if !index_marked && cards.is_empty() {
             return Ok(None);
         }
         let snapshot = SystemGitBackend::new().repo_snapshot(root).ok();
         let source = snapshot
             .as_ref()
-            .and_then(|s| MergeSource::open(root, knowledge_dir, &s.repo_prefix));
+            .and_then(|s| MergeSource::open(root, knowledge_dir, s));
+        retain_conflicted(&mut cards, source.as_ref(), index_marked);
+        if !index_marked && cards.is_empty() {
+            return Ok(None);
+        }
         if let Some(snapshot) = &snapshot {
             let unresolved: Vec<&str> = snapshot
                 .status_entries
                 .iter()
-                .filter(|e| {
-                    matches!(
-                        e.status_code().as_str(),
-                        "UU" | "AA" | "AU" | "UA" | "DU" | "UD"
-                    )
-                })
+                .filter(|e| e.is_unmerged())
                 .filter_map(|e| e.path.strip_prefix(snapshot.repo_prefix.as_str()))
                 .filter(|p| !p.starts_with(".context-init/") && *p != "AGENTS.md")
                 .filter(|p| marked(&root.join(p)))
                 .collect();
             if !unresolved.is_empty() {
                 bail!(
-                    "resolve the merge conflict in the source files first, then rerun `context-init update --prune`: {}",
+                    "resolve the merge conflict in the source files first, then rerun `context-init update --prune`: {} (a file that is already resolved and has marker text on purpose needs `git add`)",
                     unresolved.join(", ")
                 );
             }
@@ -198,48 +292,54 @@ impl ConflictedBase {
 
         let disk = fs::read_to_string(&index_path)
             .with_context(|| format!("Failed to read {index_path:?}"))?;
-        let parse =
-            |text: &Option<String>| text.as_deref().and_then(|t| L0Index::from_json_str(t).ok());
-        let from_git = source.as_ref().and_then(|s| s.sides("L0_index.json"));
-        let candidates = [from_git, Some(split_markers(&disk))];
-        let Some((base, ours, theirs)) = candidates
-            .into_iter()
-            .flatten()
-            .find_map(|s| Some((parse(&s.base), parse(&s.ours)?, parse(&s.theirs)?)))
-        else {
-            bail!(
-                "cannot recover L0_index.json from the merge conflict: neither Git nor the conflict markers give two readable versions; restore it with `git checkout --ours -- <path>` and rerun `context-init update --prune`"
-            );
+        let from_git = source
+            .as_ref()
+            .and_then(|s| s.sides("L0_index.json"))
+            .and_then(IndexSides::parse);
+        let (index, sides) = if index_marked {
+            let Some(sides) = from_git.or_else(|| IndexSides::parse(split_markers(&disk))) else {
+                bail!(
+                    "cannot recover L0_index.json from the merge conflict: neither Git nor the conflict markers give two readable versions; restore it with `git checkout --ours -- <path>` and rerun `context-init update --prune`"
+                );
+            };
+            (sides.ours.clone(), Some(sides))
+        } else {
+            (L0Index::from_json_str(&disk)?, from_git)
         };
         let mut merged = Self {
             knowledge_dir: knowledge_dir.to_path_buf(),
             source,
             cards,
-            index: ours.clone(),
-            ours,
-            theirs,
+            sides,
+            index_marked,
+            index,
             both: BTreeSet::new(),
             notes: Vec::new(),
         };
-        merged.merge_index(base.as_ref());
+        if index_marked {
+            merged.merge_index();
+        }
         Ok(Some(merged))
     }
 
-    fn merge_index(&mut self, base: Option<&L0Index>) {
+    fn merge_index(&mut self) {
+        let Some(IndexSides { base, ours, theirs }) = &self.sides else {
+            return;
+        };
+        let base = base.as_ref();
         fn entry<'a>(index: &'a L0Index, id: &str) -> Option<&'a SubsystemInfo> {
             index.subsystems.iter().find(|s| s.id == id)
         }
-        let ids: BTreeSet<&str> = self
-            .ours
+        let ids: BTreeSet<&str> = ours
             .subsystems
             .iter()
-            .chain(&self.theirs.subsystems)
+            .chain(&theirs.subsystems)
             .map(|s| s.id.as_str())
             .collect();
         let mut subsystems = Vec::with_capacity(ids.len());
         for id in ids {
             let old = base.and_then(|b| entry(b, id));
-            let merged = match (entry(&self.ours, id), entry(&self.theirs, id)) {
+            let merged = match (entry(ours, id), entry(theirs, id)) {
                 (Some(a), Some(b)) if a == b || old == Some(b) => Some(a.clone()),
                 (Some(a), Some(b)) if old == Some(a) => Some(b.clone()),
                 (Some(a), Some(b)) => {
@@ -261,14 +361,14 @@ impl ConflictedBase {
             subsystems.extend(merged);
         }
         self.index.subsystems = subsystems;
-        if base.is_some_and(|b| b.description == self.ours.description) {
-            self.index.description = self.theirs.description.clone();
+        if base.is_some_and(|b| b.description == ours.description) {
+            self.index.description = theirs.description.clone();
         }
         // The newer stamp decides whether this binary may write the base at all.
         let version = |i: &L0Index| i.generator.as_ref().map(|g| g.version.clone());
-        if let Some(theirs) = version(&self.theirs) {
-            if version(&self.ours).is_none_or(|ours| version_newer(&theirs, &ours)) {
-                self.index.generator = self.theirs.generator.clone();
+        if let Some(newer) = version(theirs) {
+            if version(ours).is_none_or(|current| version_newer(&newer, &current)) {
+                self.index.generator = theirs.generator.clone();
             }
         }
     }
@@ -277,14 +377,12 @@ impl ConflictedBase {
     /// resolved sources. Returns what the user should know, one line each.
     ///
     /// A generated card is removed (`update` renders it anew); one edited by hand in a single
-    /// branch keeps that text; one edited in both is left with its markers for a person.
-    pub fn resolve(
-        mut self,
-        analysis: &ProjectAnalysis,
-        detected: &[SubsystemInfo],
-    ) -> Result<Vec<String>> {
+    /// branch keeps that text; one edited in both is left with its markers for a person, as
+    /// is every card when the versions of the index are unknown.
+    pub fn resolve(mut self, analysis: &ProjectAnalysis) -> Result<Vec<String>> {
         // An entry changed on both sides describes the union of the two file sets. Recorded
         // as such, the merge itself does not count as a change of the subsystem.
+        let detected = build_deterministic(analysis);
         for sub in &mut self.index.subsystems {
             if !self.both.contains(&sub.id) {
                 continue;
@@ -294,34 +392,44 @@ impl ConflictedBase {
             }
         }
 
+        let with_commands = |index: &L0Index| ProjectAnalysis {
+            commands: index.commands.clone(),
+            ..analysis.clone()
+        };
+        let sides = self.sides.as_ref().map(|s| {
+            (
+                (&s.ours, with_commands(&s.ours)),
+                (&s.theirs, with_commands(&s.theirs)),
+            )
+        });
         let mut files: Vec<(PathBuf, String)> = Vec::new();
         let mut removals: Vec<PathBuf> = Vec::new();
-        for rel in &self.cards {
-            let path = self.knowledge_dir.join(rel);
-            let sides = self
+        for id in &self.cards {
+            let rel = card_rel(id);
+            let path = self.knowledge_dir.join(&rel);
+            let Some((ours, theirs)) = &sides else {
+                self.notes.push(format!(
+                    "{rel}: cannot tell a hand edit from generated text; resolve its conflict markers, or delete the card and rerun the update to render it anew"
+                ));
+                continue;
+            };
+            let card = self
                 .source
                 .as_ref()
-                .and_then(|s| s.sides(rel))
+                .and_then(|s| s.sides(&rel))
                 .filter(|s| s.ours.is_some() && s.theirs.is_some())
                 .or_else(|| fs::read_to_string(&path).ok().map(|t| split_markers(&t)))
                 .unwrap_or_default();
-            let edited = |text: Option<String>, index: &L0Index| {
+            let edited = |text: Option<String>, (index, analysis): &(&L0Index, ProjectAnalysis)| {
                 let text = text?;
-                let analysis = ProjectAnalysis {
-                    commands: index.commands.clone(),
-                    ..analysis.clone()
-                };
                 let generated = index
                     .subsystems
                     .iter()
-                    .find(|s| &s.l1_path == rel)
-                    .is_some_and(|s| card_text_is_generated(&text, s, &analysis));
+                    .find(|s| s.l1_path == rel)
+                    .is_some_and(|s| card_text_is_generated(&text, s, analysis));
                 (!generated).then_some(text)
             };
-            match (
-                edited(sides.ours, &self.ours),
-                edited(sides.theirs, &self.theirs),
-            ) {
+            match (edited(card.ours, ours), edited(card.theirs, theirs)) {
                 (None, None) => removals.push(path),
                 (Some(text), None) | (None, Some(text)) => files.push((path, text)),
                 (Some(a), Some(b)) if a == b => files.push((path, a)),
@@ -330,10 +438,12 @@ impl ConflictedBase {
                 )),
             }
         }
-        files.push((
-            self.knowledge_dir.join("L0_index.json"),
-            self.index.to_json_pretty()?,
-        ));
+        if self.index_marked {
+            files.push((
+                self.knowledge_dir.join("L0_index.json"),
+                self.index.to_json_pretty()?,
+            ));
+        }
         commit_files(&files)?;
         for path in removals {
             fs::remove_file(&path).with_context(|| format!("Failed to remove {path:?}"))?;

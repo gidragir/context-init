@@ -537,10 +537,13 @@ impl L0Index {
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("Failed to read L0_index.json at {:?}", path))?;
-        if has_conflict_markers(&raw) {
-            bail!(MERGE_CONFLICT_HINT);
-        }
-        Self::from_json_str(&raw)
+        Self::from_json_str(&raw).map_err(|err| {
+            if has_conflict_markers(&raw) {
+                anyhow::anyhow!(MERGE_CONFLICT_HINT)
+            } else {
+                err
+            }
+        })
     }
 
     /// Serializes `L0Index` to pretty JSON with a single trailing newline.

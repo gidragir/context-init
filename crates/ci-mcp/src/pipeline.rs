@@ -166,12 +166,11 @@ fn recover_from_conflict(project: &ResolvedProject, deep: bool) -> Result<Vec<St
     }
     let deep = deep || generator::recorded_deep(&base.index);
     let analysis = detect_for(project, deep, &base.index)?;
-    let detected = build_deterministic(&analysis);
     let mut lines = vec![
         "recovered the knowledge base from a merge conflict; `git add` it with the resolved sources"
             .to_string(),
     ];
-    lines.extend(base.resolve(&analysis, &detected)?);
+    lines.extend(base.resolve(&analysis)?);
     Ok(lines)
 }
 
@@ -337,13 +336,10 @@ pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport> {
         )
         .collect();
     // Edited by hand in both merged branches: `update` leaves such a card to a person.
-    let conflicts: Vec<String> = conflicted_cards(&project.knowledge_dir)
+    let conflicts: Vec<String> = conflicted_cards(&project.root, &project.knowledge_dir)
         .iter()
-        .map(|card| {
-            let id = card
-                .trim_start_matches("subsystems/")
-                .trim_end_matches(".md");
-            format!("{id}: unresolved merge conflict in {card}")
+        .map(|id| {
+            format!("{id}: unresolved merge conflict in subsystems/{id}.md; run `context-init update --prune`, and resolve by hand the cards it names")
         })
         .collect();
     let has_drift = !plan.is_empty() || !conflicts.is_empty();
