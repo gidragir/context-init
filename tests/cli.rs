@@ -314,6 +314,31 @@ fn cli_pack_files_filter_and_validation() {
 }
 
 #[test]
+fn cli_pack_reaches_every_file_of_a_large_subsystem() {
+    let sb = Sandbox::new("pack_many");
+    sb.write_fixture();
+    let dir = sb.project().join("manyfiles");
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..20 {
+        fs::write(
+            dir.join(format!("a{i}.rs")),
+            format!("pub fn many_{i}() {{}}\n"),
+        )
+        .unwrap();
+    }
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let one = sb.run(&["pack", "manyfiles", ".", "--files", "manyfiles/a9.rs"]);
+    assert!(one.status.success(), "{}{}", stdout(&one), stderr(&one));
+    assert!(stdout(&one).contains("many_9"), "{}", stdout(&one));
+    let toc = sb.run(&["pack", "manyfiles", ".", "--toc"]);
+    assert!(toc.status.success(), "{}{}", stdout(&toc), stderr(&toc));
+    for i in 0..20 {
+        let path = format!("manyfiles/a{i}.rs");
+        assert!(stdout(&toc).contains(&path), "{path}: {}", stdout(&toc));
+    }
+}
+
+#[test]
 fn cli_pack_file_as_path_names_files_syntax() {
     let sb = Sandbox::new("pack_file_path");
     sb.write_fixture();

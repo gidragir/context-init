@@ -493,6 +493,13 @@ impl ContextHandler {
                 }
                 card.push('\n');
             }
+            if sub.files.len() > sub.key_files.len() {
+                card.push_str(&format!(
+                    "{} more files: `context-init pack {} --toc`\n\n",
+                    sub.files.len() - sub.key_files.len(),
+                    sub.id
+                ));
+            }
             card
         };
         if card_in_conflict(&project.root, &project.knowledge_dir, &sub.id) {

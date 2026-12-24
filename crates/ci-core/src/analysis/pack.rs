@@ -1,5 +1,6 @@
 //! Built-in AST context packer (shared by CLI `pack` and MCP `context_pack`).
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{bail, Result};
@@ -330,6 +331,8 @@ pub fn pack_subsystem_with(
     let mut files: Vec<String> = Vec::new();
     let mut cards: Vec<String> = Vec::new();
     let mut listed: Vec<String> = Vec::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut seen_listed: HashSet<String> = HashSet::new();
     for sub in &matched {
         if sub.files.is_empty() && sub.key_files.is_empty() {
             if matcher.is_some() {
@@ -345,18 +348,18 @@ pub fn pack_subsystem_with(
                     .unwrap_or(&card)
                     .to_string_lossy()
                     .replace('\\', "/");
-                if !files.contains(&path) {
+                if seen_files.insert(path.clone()) {
                     cards.push(path.clone());
                     files.push(path);
                 }
             }
             continue;
         }
+        // Key files first, so the first page of a paged answer holds the most useful ones.
         let candidates: Vec<&String> = sub
-            .files
+            .key_files
             .iter()
-            .map(|f| &f.path)
-            .chain(sub.key_files.iter())
+            .chain(sub.files.iter().map(|f| &f.path))
             .collect();
         let dir = sub_dir(&candidates.iter().map(|p| p.as_str()).collect::<Vec<_>>());
         for path in candidates {
@@ -365,7 +368,7 @@ pub fn pack_subsystem_with(
             if !is_safe_source(root, &canonical_root, path) {
                 continue;
             }
-            if !listed.contains(path) {
+            if seen_listed.insert(path.clone()) {
                 listed.push(path.clone());
             }
             if let Some(m) = &matcher {
@@ -373,7 +376,7 @@ pub fn pack_subsystem_with(
                     continue;
                 }
             }
-            if !files.contains(path) {
+            if seen_files.insert(path.clone()) {
                 files.push(path.clone());
             }
         }

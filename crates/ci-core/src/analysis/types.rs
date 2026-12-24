@@ -18,7 +18,10 @@ pub struct DiscoveredModule {
     pub parent: Option<String>,
     pub dir_path: String,
     pub name: String,
+    /// Every file of the module.
     pub files: Vec<SubsystemFile>,
+    /// Paths of the most representative files, a subset of `files`.
+    pub key_files: Vec<String>,
     pub entrypoints: Vec<String>,
     pub symbols: Vec<String>,
     pub test_cmd: Option<String>,

@@ -7,12 +7,12 @@ use crate::git::{GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::openviking::{CardFreshness, CardFrontmatter, CardGeneratedBy, CardSource, OkfCard};
 use crate::storage::{
     has_conflict_markers, normalize_line_endings, now_rfc3339, safe_join, DriftReport,
-    GeneratorStamp, L0Index, ProjectCommands, SubsystemInfo, SummarySource,
+    GeneratorStamp, L0Index, ProjectCommands, SubsystemFile, SubsystemInfo, SummarySource,
     CURRENT_L0_SCHEMA_VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -173,6 +173,11 @@ pub fn render_subsystem_card_okf(
     model: &str,
 ) -> String {
     let entries = sub.files.len().max(sub.key_files.len());
+    let sampled = if sub.files.is_empty() {
+        entries
+    } else {
+        shown_files(sub).len()
+    };
     let source = git_source.unwrap_or_else(|| CardSource {
         kind: "fs".to_string(),
         blob_sha: file_list_sha(sub),
@@ -188,7 +193,8 @@ pub fn render_subsystem_card_okf(
         },
         freshness: CardFreshness {
             total_entries: entries,
-            sampled_entries: entries,
+            sampled_entries: sampled,
+            unsampled_entries: entries - sampled,
             ..CardFreshness::default()
         },
     };
@@ -1273,6 +1279,15 @@ fn render_l0_markdown(index: &L0Index, date: &str) -> String {
     md
 }
 
+/// Files the card details: those in `key_files`, all of `files` when `key_files` is empty.
+fn shown_files(sub: &SubsystemInfo) -> Vec<&SubsystemFile> {
+    let keys: BTreeSet<&str> = sub.key_files.iter().map(String::as_str).collect();
+    sub.files
+        .iter()
+        .filter(|f| keys.is_empty() || keys.contains(f.path.as_str()))
+        .collect()
+}
+
 fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> String {
     let mut md = format!(
         "# Подсистема: {} (L1)\n\n{}\n\n> **Идентификатор:** `{}`\n> **Теги:** {}\n\n",
@@ -1286,7 +1301,8 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
     md.push_str("## 📁 Точки входа и структура файлов\n\n");
     if !sub.files.is_empty() {
         md.push_str("| Файл | Статус |\n| :--- | :--- |\n");
-        for file in &sub.files {
+        let shown = shown_files(sub);
+        for file in &shown {
             let badge = if file.is_entrypoint {
                 "⭐ Точка входа"
             } else {
@@ -1295,6 +1311,14 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
             md.push_str(&format!("| `{}` | {} |\n", file.path, badge));
         }
         md.push('\n');
+        if shown.len() < sub.files.len() {
+            md.push_str(&format!(
+                "Показаны ключевые файлы: {} из {}. Полный список: `context-init pack {} --toc`.\n\n",
+                shown.len(),
+                sub.files.len(),
+                sub.id
+            ));
+        }
     } else if !sub.key_files.is_empty() {
         md.push_str("| Файл | Статус |\n| :--- | :--- |\n");
         for file in &sub.key_files {
@@ -2217,6 +2241,77 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
         assert!(before == snapshot(&kd, &[&agents]), "update rewrote files");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// [`quiet_root`] with a `src/many` module of 20 files.
+    fn many_files_root(tag: &str) -> std::path::PathBuf {
+        let root = quiet_root(tag);
+        fs::create_dir_all(root.join("src/many")).unwrap();
+        for i in 0..20 {
+            fs::write(
+                root.join(format!("src/many/f{i:02}.rs")),
+                format!("pub fn many_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        root
+    }
+
+    fn assert_card_shows_15_of_20(card: &str) {
+        assert_eq!(card.matches("| `src/many/").count(), 15, "{card}");
+        assert!(
+            card.contains(
+                "Показаны ключевые файлы: 15 из 20. \
+                 Полный список: `context-init pack src_many --toc`.\n\n"
+            ),
+            "{card}"
+        );
+    }
+
+    #[test]
+    fn card_shows_key_files_and_counts_the_rest() {
+        let root = many_files_root("keyfiles");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &agents_opts()).unwrap();
+        let card = fs::read_to_string(kd.join("subsystems/src_many.md")).unwrap();
+        assert_card_shows_15_of_20(&card);
+        let freshness = OkfCard::parse(&card).unwrap().frontmatter.freshness;
+        assert_eq!(
+            (
+                freshness.total_entries,
+                freshness.sampled_entries,
+                freshness.unsampled_entries
+            ),
+            (20, 15, 5)
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_refreshes_base_that_recorded_only_key_files() {
+        let root = many_files_root("oldshape");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        let mut capped = subs.clone();
+        for s in &mut capped {
+            let keys = s.key_files.clone();
+            s.files.retain(|f| keys.contains(&f.path));
+            s.key_files = s.files.iter().map(|f| f.path.clone()).collect();
+        }
+        generate(&analysis, &capped, &kd, &agents_opts()).unwrap();
+
+        update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
+        assert_eq!(load_sub(&kd, "src_many").files.len(), 20);
+        let card = fs::read_to_string(kd.join("subsystems/src_many.md")).unwrap();
+        assert_card_shows_15_of_20(&card);
+        let opts = PlanOptions {
+            prune: true,
+            agents_md: Some(StorageMode::Repo),
+        };
+        let plan = plan_update(&analysis, &subs, &kd, &opts).unwrap();
+        assert!(plan.is_empty(), "{:?}", plan.files);
         let _ = fs::remove_dir_all(&root);
     }
 

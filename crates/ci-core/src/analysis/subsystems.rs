@@ -55,8 +55,6 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
                 analysis.root_dir.join(&m.dir_path).is_file(),
             );
 
-            let key_files = m.files.iter().map(|f| f.path.clone()).collect();
-
             let test_only =
                 !m.files.is_empty() && m.files.iter().all(|f| detector::is_test_path(&f.path));
             let summary = if test_only {
@@ -82,7 +80,7 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
                 l1_path: format!("subsystems/{}.md", clean_id),
                 tags,
                 entrypoints: m.entrypoints.clone(),
-                key_files,
+                key_files: m.key_files.clone(),
                 files: m.files.clone(),
                 key_symbols: m.symbols.clone(),
                 test_command: m.test_cmd.clone(),
