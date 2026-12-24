@@ -721,3 +721,24 @@ fn a_panicking_worker_loses_only_its_part() {
     assert_eq!(done[5], None);
     assert_eq!(done[63], Some(63));
 }
+
+#[test]
+fn imports_modules_and_trait_walks_do_not_grow_quadratically() {
+    let time = |n: usize| {
+        let mut source = String::from("trait Job {\n    fn exec(&self);\n}\nfn helper() {}\n");
+        for i in 0..n {
+            source.push_str(&format!(
+                "use a{i}::run;\nimpl Job for S{i} {{\nfn exec(&self) {{\nhelper();\nrun();\n}}\n}}\nmod m{i} {{\nfn local() {{}}\nfn t(j: &dyn Job) {{\nlocal();\nj.exec();\n}}\n}}\n"
+            ));
+        }
+        let start = Instant::now();
+        let g = graph(&[("src/lib.rs", &source)]);
+        for min in [0.4, 0.6] {
+            let up = ask(&g, "helper", QueryMode::Impact, 5, min);
+            assert!(up.matches[0].hops.len() >= 2 * n);
+        }
+        start.elapsed().as_secs_f64()
+    };
+    let (small, big) = (time(2_000), time(8_000));
+    assert!(big < small * 10.0 + 0.5, "{small} -> {big}");
+}
