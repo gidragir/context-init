@@ -47,6 +47,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// VCS build stamp (`<short sha>[-dirty]` or `unknown`), set by `build.rs`.
 pub const BUILD: &str = env!("CONTEXT_INIT_BUILD");
 
+#[cfg(test)]
+#[path = "../fingerprint.rs"]
+mod fingerprint;
+
 /// Returns the crate identifier and version string.
 pub fn crate_info() -> &'static str {
     concat!("ci-core/", env!("CARGO_PKG_VERSION"))

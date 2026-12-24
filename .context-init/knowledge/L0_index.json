@@ -45,6 +45,7 @@
       "key_files": [
         "crates/ci-core/Cargo.toml",
         "crates/ci-core/build.rs",
+        "crates/ci-core/fingerprint.rs",
         "crates/ci-core/src/lib.rs",
         "crates/ci-core/src/tokens.rs"
       ],
@@ -55,6 +56,10 @@
         },
         {
           "path": "crates/ci-core/build.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/fingerprint.rs",
           "is_entrypoint": false
         },
         {
@@ -70,9 +75,10 @@
         "pub const VERSION: &str",
         "pub const BUILD: &str",
         "pub fn crate_info() -> &'static str",
+        "pub(crate) fn sources_fingerprint(dir: &Path) -> io :: Result<String>",
         "pub fn count_tokens(text: &str) -> usize"
       ],
-      "symbols_digest": "32b4bd49188b1183",
+      "symbols_digest": "d307c93dba12769f",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -1935,6 +1941,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "e480eea"
+    "build": "b0e8ce8-dirty"
   }
 }

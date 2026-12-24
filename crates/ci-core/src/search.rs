@@ -136,11 +136,18 @@ enum Kind {
     /// A public constant, variable, alias or field found by its line.
     Value,
     PrivateValue,
+    /// A public value of a name that is also a type or function somewhere in the project.
+    Namesake,
+}
+
+/// A header that only passes a name on.
+fn is_reexport(signature: &str) -> bool {
+    signature.starts_with("export {") || signature.starts_with("pub use ")
 }
 
 /// `(line, kind, name)` of the declarations of `names` in the source of a file with
-/// extension `ext`. A constant, variable or field is looked up when no symbol span matches.
-/// BSL names ignore case.
+/// extension `ext`. Constants, variables and fields are looked up too; next to a matching
+/// symbol span only the public ones on other lines, re-exports aside. BSL names ignore case.
 fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize, Kind, &'n str)> {
     let Some(adapter) = adapter_for_ext(ext) else {
         return Vec::new();
@@ -184,17 +191,27 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
                     (span.line_start, kind, name)
                 }),
         );
-        if out.len() == before {
-            let others = others.get_or_insert_with(|| members(source, ext, &spans));
-            out.extend(others.iter().filter(|m| fold(&m.name) == wanted).map(|m| {
-                let kind = if m.span.is_public {
-                    Kind::Value
-                } else {
-                    Kind::PrivateValue
-                };
-                (m.span.line_start, kind, name)
-            }));
-        }
+        let defined: HashSet<usize> = out[before..].iter().map(|d| d.0).collect();
+        let others = others.get_or_insert_with(|| members(source, ext, &spans));
+        out.extend(
+            others
+                .iter()
+                .filter(|m| fold(&m.name) == wanted)
+                .filter(|m| {
+                    defined.is_empty()
+                        || m.span.is_public
+                            && !defined.contains(&m.span.line_start)
+                            && !is_reexport(&m.span.signature)
+                })
+                .map(|m| {
+                    let kind = if m.span.is_public {
+                        Kind::Value
+                    } else {
+                        Kind::PrivateValue
+                    };
+                    (m.span.line_start, kind, name)
+                }),
+        );
     }
     out.sort_unstable();
     out.dedup();
@@ -269,9 +286,10 @@ fn scan<'a, 'n>(
     })
 }
 
-/// `path -> (line, kind)` of the declarations to show. A value counts only when no file has a
-/// type or function of its name. A value of a plain name also yields to an `impl` block of
-/// that name, and a private one to a public one.
+/// `path -> (line, kind)` of the declarations to show. A public value of a name that some
+/// file declares as a type or function becomes a [`Kind::Namesake`]; a private one is
+/// dropped. A value of a plain name also yields to an `impl` block of that name, and a
+/// private one to a public one.
 fn shown_declarations<'a>(
     found: HashMap<&'a str, Vec<(usize, Kind, &str)>>,
 ) -> HashMap<&'a str, Vec<(usize, Kind)>> {
@@ -281,23 +299,23 @@ fn shown_declarations<'a>(
     };
     let (defined, implemented) = (named(Kind::Definition), named(Kind::Impl));
     let public = named(Kind::Value);
-    let shown = |(_, kind, name): &(usize, Kind, &str)| match kind {
-        Kind::Definition | Kind::Impl => true,
-        Kind::Value | Kind::PrivateValue => {
-            !defined.contains(name)
-                && (!is_plain(name)
-                    || !implemented.contains(name)
-                        && (*kind == Kind::Value || !public.contains(name)))
+    let shown = |(line, kind, name): (usize, Kind, &str)| {
+        let yields = is_plain(name) && implemented.contains(name);
+        match kind {
+            Kind::Value if yields => None,
+            Kind::Value if defined.contains(name) => Some((line, Kind::Namesake)),
+            Kind::PrivateValue
+                if yields || defined.contains(name) || is_plain(name) && public.contains(name) =>
+            {
+                None
+            }
+            _ => Some((line, kind)),
         }
     };
     found
         .into_iter()
         .map(|(path, all)| {
-            let mut lines: Vec<(usize, Kind)> = all
-                .into_iter()
-                .filter(shown)
-                .map(|(line, kind, _)| (line, kind))
-                .collect();
+            let mut lines: Vec<(usize, Kind)> = all.into_iter().filter_map(shown).collect();
             lines.dedup();
             (path, lines)
         })
@@ -309,6 +327,7 @@ struct Declared {
     /// `path:line` in [`Kind`] order.
     at: Vec<String>,
     impl_only: bool,
+    namesake_only: bool,
 }
 
 /// Subsystem id -> the declarations of `found` in its files, for the subsystems with any.
@@ -333,12 +352,14 @@ fn group_by_subsystem<'a>(
         }
         all.sort_by_key(|(kind, _)| *kind);
         let impl_only = all.iter().all(|(kind, _)| *kind == Kind::Impl);
+        let namesake_only = all.iter().all(|(kind, _)| *kind == Kind::Namesake);
         let at = all.into_iter().map(|(_, at)| at).take(MAX_DECLARATIONS);
         out.insert(
             sub.id.as_str(),
             Declared {
                 at: at.collect(),
                 impl_only,
+                namesake_only,
             },
         );
     }
@@ -471,9 +492,9 @@ impl Bm25Retriever {
 
 impl Bm25Retriever {
     /// [`Retriever::search`] with the subsystems that declare an identifier of `query` in
-    /// front: test subsystems after source ones, `impl`-only ones after definitions, then in
-    /// BM25 order with the unmatched last. Values of a plain word only add their addresses, see
-    /// [`Self::search_values`].
+    /// front: those with nothing but namesake values last, test subsystems after source ones,
+    /// `impl`-only ones after definitions, then in BM25 order with the unmatched last. Values
+    /// of a plain word only add their addresses, see [`Self::search_values`].
     pub fn search_declared(
         &self,
         root: &Path,
@@ -503,8 +524,10 @@ impl Bm25Retriever {
         let mut first = declaring(index, &declared, [&mut sources, &mut tests]);
         first.sort_by_key(|h| {
             let id = h.subsystem_id.as_str();
-            let impl_only = declared.get(id).is_some_and(|d| d.impl_only);
-            (self.is_tests(id), impl_only, h.score <= 0.0)
+            let found = declared.get(id);
+            let impl_only = found.is_some_and(|d| d.impl_only);
+            let namesake_only = found.is_some_and(|d| d.namesake_only);
+            (namesake_only, self.is_tests(id), impl_only, h.score <= 0.0)
         });
         attach(&mut first, &mut declared);
         first.truncate(top_k);
@@ -1208,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_type_hides_values_of_the_same_name() {
+    fn a_type_goes_before_public_values_of_its_name() {
         let names: Vec<String> = (0..6).map(|i| format!("j/S{i}.java")).collect();
         let mut files: Vec<(&str, &str)> = names
             .iter()
@@ -1219,7 +1242,62 @@ mod tests {
         let root = declared_root("supertypes", &files);
         let paths: Vec<&str> = files.iter().map(|f| f.0).collect();
         let hits = declared(&root, &one_subsystem(&paths), "BaseType", 3);
-        assert_eq!(hits[0].declared_in, ["j/Z.java:1"], "{hits:?}");
+        let expected = ["j/Z.java:1", "j/V.java:2"];
+        assert_eq!(hits[0].declared_in, expected, "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_public_field_is_shown_after_a_function_of_its_name() {
+        let root = declared_root(
+            "namesake",
+            &[
+                ("a/field.rs", "pub struct A {\n    pub files: u8,\n}\n"),
+                ("p/private.rs", "struct P {\n    files: u8,\n}\n"),
+                ("t/def.rs", "fn files() {}\n"),
+                ("z/def.rs", "\nfn files() {}\n"),
+            ],
+        );
+        let index = word_index(&[
+            ("holder", "files files files", "a/field.rs"),
+            ("private", "files", "p/private.rs"),
+            ("t_suite", "data", "t/def.rs"),
+            ("owner", "data", "z/def.rs"),
+        ]);
+        let hits = declared(&root, &index, "files", 4);
+        let expected = vec![
+            ("owner", vec!["z/def.rs:2"]),
+            ("t_suite", vec!["t/def.rs:1"]),
+            ("holder", vec!["a/field.rs:2"]),
+            ("private", Vec::new()),
+        ];
+        assert_eq!(addresses(&hits), expected, "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn definitions_take_the_places_of_a_subsystem_before_fields() {
+        let same =
+            "pub struct S {\n    pub run_it: u8,\n}\nimpl S {\n    pub fn run_it(&self) {}\n}\n";
+        let names: Vec<String> = (0..5).map(|i| format!("m/f{i}.rs")).collect();
+        let mut files = vec![("m/a.rs", same)];
+        let root = declared_root("same_file", &files);
+        let hits = declared(&root, &one_subsystem(&["m/a.rs"]), "run_it", 3);
+        assert_eq!(hits[0].declared_in, ["m/a.rs:5", "m/a.rs:2"], "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+
+        files.extend(names.iter().map(|n| (n.as_str(), "fn run_it() {}\n")));
+        let root = declared_root("cap_fields", &files);
+        let paths: Vec<&str> = files.iter().map(|f| f.0).collect();
+        let hits = declared(&root, &one_subsystem(&paths), "run_it", 3);
+        let expected = [
+            "m/a.rs:5",
+            "m/f0.rs:1",
+            "m/f1.rs:1",
+            "m/f2.rs:1",
+            "m/f3.rs:1",
+        ];
+        assert_eq!(hits[0].declared_in, expected, "{hits:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1345,7 +1423,7 @@ mod tests {
             (
                 "function",
                 &[("j/p.ts", public), ("j/f.rs", "fn run() {}\n")],
-                &["j/f.rs:1"],
+                &["j/f.rs:1", "j/p.ts:2"],
             ),
         ];
         for (tag, files, expected) in table {

@@ -2,15 +2,15 @@
 directory: crates/ci-core
 source:
   kind: git
-  blob_sha: 8b6b54994f036ec43de45700a07505bd6f88f21439ac32b44ecc8d4d68ce126a
-  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
+  blob_sha: 0c7587fed42a20ac94d99260ce0aae462710d7a27e88dc5a33b83c1e1875ab67
+  commit_sha: b0e8ce80a48428f7580c2ee2f727908e3e0b2f5a
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 4
-  sampled_entries: 4
+  total_entries: 5
+  sampled_entries: 5
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -28,6 +28,7 @@ freshness:
 | :--- | :--- |
 | `crates/ci-core/Cargo.toml` | ⭐ Точка входа |
 | `crates/ci-core/build.rs` | Исходный код |
+| `crates/ci-core/fingerprint.rs` | Исходный код |
 | `crates/ci-core/src/lib.rs` | ⭐ Точка входа |
 | `crates/ci-core/src/tokens.rs` | Исходный код |
 
@@ -36,6 +37,7 @@ freshness:
 pub const VERSION: &str
 pub const BUILD: &str
 pub fn crate_info() -> &'static str
+pub(crate) fn sources_fingerprint(dir: &Path) -> io :: Result<String>
 pub fn count_tokens(text: &str) -> usize
 ```
 
