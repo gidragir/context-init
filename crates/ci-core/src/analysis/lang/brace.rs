@@ -232,16 +232,19 @@ impl LanguageAdapter for BraceLangAdapter {
 
 /// The local declaration that the header of a local export statement names.
 fn local_name(header: &str) -> Option<&str> {
+    if header.contains(" from ") {
+        return None;
+    }
     let name = |c: char| !is_ident_char(c);
-    if let Some((_, list)) = header
-        .split_once('{')
-        .filter(|_| header.starts_with("export"))
-    {
+    let mut lists = ["export {", "export{", "export type {"].iter();
+    if let Some(list) = lists.find_map(|p| header.strip_prefix(p)) {
         return list.trim_start().split(name).next();
     }
+    let commonjs = header.starts_with("exports.") || header.starts_with("module.exports");
+    let assigned = header.split_once(" = ").filter(|_| commonjs);
     let value = header
         .strip_prefix("export default ")
-        .or_else(|| header.split_once(" = ").map(|(_, value)| value))?;
+        .or_else(|| assigned.map(|(_, value)| value))?;
     let value = value.trim_matches(['{', '}', ' ']).rsplit(": ").next()?;
     (!value.contains(name)).then_some(value)
 }
@@ -250,18 +253,9 @@ fn local_name(header: &str) -> Option<&str> {
 /// a CommonJS export names.
 fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
     // The names are the identifiers of the signatures of the local export statements.
-    const EXPORTS: &[&str] = &[
-        "export {",
-        "export{",
-        "export type {",
-        "export default ",
-        "exports.",
-        "module.exports",
-    ];
     let locals: HashSet<String> = members
         .iter()
         .map(|m| m.span.signature.as_str())
-        .filter(|s| !s.contains(" from ") && EXPORTS.iter().any(|p| s.starts_with(p)))
         .filter_map(local_name)
         .map(str::to_string)
         .collect();

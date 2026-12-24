@@ -43,56 +43,23 @@ fn listed(list: &str, word: &str) -> bool {
     list.split(' ').any(|w| w == word)
 }
 
-/// Where an entry of a block ends, besides `;` and a closing `}`.
-#[derive(Clone, Copy)]
-struct Split {
-    comma: bool,
-    newline: bool,
-    /// `<` / `>` of generics nest like brackets.
-    angles: bool,
-    /// A column-0 export line starts an entry: a regex literal may leave a bracket open.
-    exports: bool,
-    /// Only a bracket or a trailing `\` continues a line, and `}` ends nothing.
-    python: bool,
-}
+/// Where an entry of a block ends, besides `;` and a closing `}`: a set of the flags below.
+type Split = u8;
+const COMMA: Split = 1;
+const LINES: Split = 2;
+/// `<` / `>` of generics nest like brackets.
+const ANGLES: Split = 4;
+/// A column-0 export line starts an entry: a regex literal may leave a bracket open.
+const EXPORTS: Split = 8;
+/// Python: only a bracket or a trailing `\` continues a line, and `}` ends nothing.
+const INDENTED: Split = 16;
 
-const NONE: Split = Split {
-    comma: false,
-    newline: false,
-    angles: false,
-    exports: false,
-    python: false,
-};
-
-const LINES: Split = Split {
-    newline: true,
-    ..NONE
-};
-const LIST: Split = Split {
-    comma: true,
-    angles: true,
-    ..NONE
-};
-const SCRIPT: Split = Split {
-    exports: true,
-    ..LINES
-};
-const OBJECT: Split = Split {
-    newline: true,
-    ..LIST
-};
-const COMMA: Split = Split {
-    comma: true,
-    ..NONE
-};
-const ALIAS: Split = Split {
-    angles: true,
-    ..LINES
-};
-const PYTHON: Split = Split {
-    python: true,
-    ..LINES
-};
+const NONE: Split = 0;
+const LIST: Split = COMMA | ANGLES;
+const SCRIPT: Split = LINES | EXPORTS;
+const OBJECT: Split = LINES | LIST;
+const ALIAS: Split = LINES | ANGLES;
+const PYTHON: Split = LINES | INDENTED;
 
 /// Line ranges sorted by start, longest first, each with the largest end up to it.
 pub(super) struct Nesting(Vec<((usize, Reverse<usize>), usize)>);
@@ -126,6 +93,7 @@ fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) 
     // Whether a blank is in front of the last operator: `60 *`, not `a.*` or `String?`.
     let mut spaced = false;
     let angles_only = |open: &[char]| open.iter().all(|&o| o == '<');
+    let has = |flag: Split| split & flag != 0;
     for i in from..to {
         let c = code[i];
         let prev = i.checked_sub(1).map_or(' ', |k| code[k]);
@@ -137,7 +105,7 @@ fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) 
                 }
                 open.pop();
             }
-            '}' if split.python => {
+            '}' if has(INDENTED) => {
                 open.pop();
             }
             '}' => {
@@ -154,7 +122,7 @@ fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) 
                 }
             }
             // A generic `<` sticks to the name before it, a comparison usually does not.
-            '<' if split.angles
+            '<' if has(ANGLES)
                 && (is_ident_char(prev) || prev == '.')
                 && !matches!(code.get(i + 1), Some('<' | '=')) =>
             {
@@ -164,16 +132,16 @@ fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) 
                 open.pop();
             }
             ';' if angles_only(&open) => return (i, i + 1),
-            ',' if split.comma && open.is_empty() => return (i, i + 1),
-            '\n' if split.exports
+            ',' if has(COMMA) && open.is_empty() => return (i, i + 1),
+            '\n' if has(EXPORTS)
                 && ["export ", "exports.", "module.exports"]
                     .iter()
                     .any(|p| starts(&code[i + 1..to], p)) =>
             {
                 return (i, i + 1)
             }
-            '\n' if split.newline && open.is_empty() => {
-                let continues = if split.python {
+            '\n' if has(LINES) && open.is_empty() => {
+                let continues = if has(INDENTED) {
                     last == Some('\\')
                 } else {
                     last.is_none_or(|l| match l {
@@ -639,8 +607,9 @@ impl Scan {
                     self.push((start, end), at, last, true);
                 }
                 if let Some((from, to)) = block(&self.code, at.min(end), end) {
-                    // Without `export`, everything in the block is private.
-                    if !public && word != "global" && !name.is_empty() {
+                    // Without `export` or `declare`, everything in the block is private.
+                    let ambient = self.collapse(start, at).contains("declare");
+                    if !public && !ambient && word != "global" && !name.is_empty() {
                         let span = SymbolSpan {
                             kind: NAMESPACE,
                             signature: format!("{word} {name}"),
@@ -698,8 +667,7 @@ impl Scan {
                 return;
             }
             if matches!(self.code[part], '{' | '[') {
-                let array = self.code[part] == '[';
-                self.pattern(part, part_end, (&head, array), public);
+                self.pattern(part, part_end, &head, public);
             } else if at == part && !name.is_empty() {
                 self.declare(&head, part, part_end, public);
             }
@@ -707,7 +675,7 @@ impl Scan {
     }
 
     /// The names bound by the target at `from`: an identifier or a destructuring pattern.
-    fn pattern(&mut self, mut from: usize, to: usize, outer: (&str, bool), public: bool) {
+    fn pattern(&mut self, mut from: usize, to: usize, head: &str, public: bool) {
         while from < to && (self.code[from] == '.' || self.code[from].is_whitespace()) {
             from += 1;
         }
@@ -716,17 +684,13 @@ impl Scan {
             for (part, end) in pieces(&self.code, from + 1, close, LIST) {
                 let code = &self.code;
                 let renamed = top(code, part, end, |k| code[k] == ':');
-                self.pattern(renamed.map_or(part, |k| k + 1), end, outer, public);
+                self.pattern(renamed.map_or(part, |k| k + 1), end, head, public);
             }
             return;
         }
         let (name, at, _) = self.word(from, to);
         if !name.is_empty() {
-            let (head, array) = outer;
-            let signature = match array {
-                true => format!("{head} [{name}]"),
-                false => format!("{head} {{ {name} }}"),
-            };
+            let signature = format!("{head} {{ {name} }}");
             self.add(at, name, signature, public);
         }
     }
@@ -759,17 +723,11 @@ impl Scan {
                     continue;
                 }
                 let name = string(&code[at..after]);
-                // A lone name is in the header: it is the local declaration that is exported.
-                let lone = match colon {
-                    None => Some(name.clone()),
-                    Some(k) if code[k] == ':' => self
-                        .lone_name(k + 1, part_end)
-                        .map(|value| format!("{name}: {value}")),
-                    Some(_) => None,
-                };
-                let signature = match lone {
-                    Some(value) => format!("module.exports = {{ {value} }}"),
-                    None => format!("module.exports, {name}"),
+                // A lone value is in the header: it is the local declaration that is exported.
+                let value = colon.filter(|&k| code[k] == ':');
+                let signature = match value.and_then(|k| self.lone_name(k + 1, part_end)) {
+                    Some(value) => format!("module.exports = {{ {name}: {value} }}"),
+                    None => format!("module.exports = {{ {name} }}"),
                 };
                 self.add(at, name, signature, true);
             }
@@ -1334,8 +1292,8 @@ mod tests {
                     ("a", 2, "const { a }", false),
                     ("c", 2, "const { c }", false),
                     ("rest", 2, "const { rest }", false),
-                    ("x", 3, "export let [x]", true),
-                    ("y", 3, "export let [y]", true),
+                    ("x", 3, "export let { x }", true),
+                    ("y", 3, "export let { y }", true),
                     ("Run", 4, "export const Run", true),
                     ("Color", 7, "export namespace Color", true),
                     ("Red", 8, "export const Red", true),
@@ -1364,7 +1322,7 @@ mod tests {
                     ("Limit", 2, "module.exports.Limit", true),
                     ("a", 3, "module.exports = { a }", true),
                     ("b", 3, "module.exports = { b: x }", true),
-                    ("go", 3, "module.exports, go", true),
+                    ("go", 3, "module.exports = { go }", true),
                 ],
             ),
             (
@@ -1545,7 +1503,10 @@ mod tests {
             ("ts", "export namespace N {\n  module M {\n    export const a = 1\n  }\n  export const b = 1\n}\n", &["export namespace N", "export const b"]),
             ("ts", "namespace N {\n  export const a = 1\n}\nexport { N }\n", &["namespace N", "namespace N > export const a", "export { N }"]),
             ("ts", "declare module 'x' {\n  export const a: number\n}\n", &["export const a: number"]),
+            ("ts", "declare namespace N {\n  export const a: number\n}\n", &["export const a: number"]),
             // Test-only Rust items.
+            ("rs", "#[cfg(test)]\nuse x::Y;\n\npub fn run() {}\n", &["pub fn run()"]),
+            ("rs", "#[allow(x)]\n#[cfg(test)]\npub fn a() {}\npub fn run() {}\n", &["pub fn run()"]),
             ("rs", "#[cfg(test)]\n/// Doc\npub struct A;\n#[cfg(test)]\n// note\npub use a::B;\n#[cfg(test)]\n#[allow(\n    dead_code\n)]\npub fn c() {}\n#[cfg(test)] pub struct D;\n#[cfg(all(unix, test))]\npub static E: u8 = 1;\npub struct F {\n    #[cfg(test)]\n    pub g: u8,\n}\npub fn h() {}\n", &["pub struct F", "pub fn h()"]),
             // Inner attributes.
             ("rs", "#![allow(x)]\npub use a::Run;\npub mod m {\n    #![allow(x)]\n    pub use a::Go;\n}\n", &["pub use a::Run", "pub mod m", "pub mod m > pub use a::Go"]),

@@ -1,11 +1,12 @@
-use syn::spanned::Spanned;
+use std::collections::HashSet;
 
 use super::brace::cut_value;
 use super::text::{
-    apply_options, blank_comments, brace_spans, mask_code, Flavor, LineRules, SpanRules,
+    apply_options, blank, blank_comments, brace_spans, mask_code, strip_annotations, Flavor,
+    LineRules, SpanRules,
 };
 use super::{members, merged, public_chains, LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::{extract_rust_symbols, has_cfg_test, item_attrs};
+use crate::analysis::detector::extract_rust_symbols;
 use crate::analysis::pack::{
     compress_code, compress_rust_ast, compress_rust_ast_with, CompressOptions,
 };
@@ -36,15 +37,7 @@ impl LanguageAdapter for RustAdapter {
             }
         }
         let mut declarations = merged(spans, found);
-        let mut tests = Vec::new();
-        if let Ok(file) = syn::parse_file(source) {
-            test_lines(&file.items, &mut tests);
-        }
-        declarations.retain(|d| {
-            !tests
-                .iter()
-                .any(|&(from, to)| (from..=to).contains(&d.line_start))
-        });
+        drop_test_only(source, &mut declarations);
         public_chains(&declarations)
     }
 
@@ -98,59 +91,36 @@ impl LanguageAdapter for RustAdapter {
     }
 }
 
-/// Records the lines of `node` when its attributes compile it for tests only.
-fn test_node(out: &mut Vec<(usize, usize)>, attrs: &[syn::Attribute], node: &impl Spanned) -> bool {
-    let test = has_cfg_test(attrs);
-    if test {
-        let span = node.span();
-        out.push((span.start().line, span.end().line));
-    }
-    test
-}
-
-/// Line ranges of the test-only items, fields and variants, at any module depth.
-fn test_lines(items: &[syn::Item], out: &mut Vec<(usize, usize)>) {
-    for item in items {
-        if item_attrs(item).is_some_and(|attrs| test_node(out, attrs, item)) {
-            continue;
-        }
-        match item {
-            syn::Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    test_lines(inner, out);
-                }
-            }
-            syn::Item::Impl(i) => {
-                for it in &i.items {
-                    match it {
-                        syn::ImplItem::Fn(x) => test_node(out, &x.attrs, x),
-                        syn::ImplItem::Const(x) => test_node(out, &x.attrs, x),
-                        _ => false,
-                    };
-                }
-            }
-            syn::Item::Trait(t) => {
-                for it in &t.items {
-                    match it {
-                        syn::TraitItem::Fn(x) => test_node(out, &x.attrs, x),
-                        syn::TraitItem::Const(x) => test_node(out, &x.attrs, x),
-                        _ => false,
-                    };
-                }
-            }
-            syn::Item::Struct(s) => {
-                for field in &s.fields {
-                    test_node(out, &field.attrs, field);
-                }
-            }
-            syn::Item::Enum(e) => {
-                for variant in &e.variants {
-                    test_node(out, &variant.attrs, variant);
-                }
-            }
-            _ => {}
-        }
-    }
+/// Drops the declarations compiled for tests only, and what is inside them: the attributes hold
+/// `cfg(test)`, or `test` as a direct operand of `cfg(all(..))`.
+fn drop_test_only(source: &str, declarations: &mut Vec<SymbolSpan>) {
+    let code = blank(source, Flavor::rust(), false);
+    let breaks = code.match_indices('\n').map(|(at, _)| at + 1);
+    let starts: Vec<usize> = std::iter::once(0).chain(breaks).collect();
+    // The line of what follows the attributes and comments at `at`.
+    let item = |at: usize| {
+        let rest = strip_annotations(code[at..].trim_start());
+        starts.partition_point(|&start| start <= code.len() - rest.len())
+    };
+    let for_tests = |&(at, _): &(usize, &str)| {
+        let attr = code[at..].split(']').next().unwrap_or_default();
+        let attr: String = attr.split_whitespace().collect();
+        let operand = ["(test,", ",test,", ",test)"];
+        let all = attr.starts_with("#[cfg(all(") && operand.iter().any(|o| attr.contains(o));
+        attr == "#[cfg(test)" || all
+    };
+    let found = code.match_indices("#[cfg(").filter(for_tests);
+    let test_lines: HashSet<usize> = found.map(|(at, _)| item(at)).collect();
+    let tests: Vec<(usize, usize)> = declarations
+        .iter()
+        .filter(|d| test_lines.contains(&item(starts[d.line_start - 1])))
+        .map(|d| (d.line_start, d.line_end))
+        .collect();
+    declarations.retain(|d| {
+        !tests
+            .iter()
+            .any(|&(from, to)| (from..=to).contains(&d.line_start))
+    });
 }
 
 /// Skips a balanced `open ... close` group at the start of `s` (which must start with `open`).
