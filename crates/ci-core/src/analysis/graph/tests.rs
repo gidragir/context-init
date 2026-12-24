@@ -155,13 +155,27 @@ fn a_call_through_a_trait_reaches_its_declaration() {
             "dynamic>Act::act:0.98",
             "generic>Act::act:0.65",
             "unknown>Act::act:0.65",
-            "fixed>Act::twice:0.98",
+            "fixed>Act::twice:0.65",
             "fixed>A::act:0.98",
         ]
     );
     assert_eq!(
         ask(&g, "A::act", QueryMode::Callers, 1, 0.6).matches[0].trait_callers,
         3
+    );
+}
+
+#[test]
+fn a_method_that_a_type_gets_from_a_trait_is_counted_when_unsure() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "trait P {\n    fn go(&self) {}\n    fn clone(&self) {}\n}\ntrait Q {\n    fn go(&self) {}\n}\n\
+         struct C;\nimpl P for C {}\nfn top(c: C) {\n    c.go();\n}\nfn copy(c: C) {\n    c.clone();\n}\n",
+    )]);
+    assert_eq!(reached(&g, "P::go", QueryMode::Callers, 1, 0.6), "hidden 1");
+    assert_eq!(
+        reached(&g, "P::clone", QueryMode::Callers, 1, 0.6),
+        "hidden 1"
     );
 }
 

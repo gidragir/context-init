@@ -680,15 +680,8 @@ impl<'a> Resolver<'a> {
             c.retain(|&i| self.nodes[i].trait_name.is_none());
         }
         if c.is_empty() {
-            let traits = self.traits.get(ty).into_iter().flatten();
-            for implemented in traits.take(MAX_CANDIDATES) {
-                let defaults = of(implemented).into_iter();
-                c.extend(defaults.filter(|&i| self.nodes[i].trait_name.is_none()));
-            }
-        }
-        if c.is_empty() {
             return match declared {
-                true if listed(DERIVED, name) => Found::Nothing,
+                true if listed(DERIVED, name) && !self.inherited(ty, name) => Found::Nothing,
                 false if ty.len() > 1 => elsewise(),
                 _ => Found::Unmatched(true),
             };
@@ -719,6 +712,17 @@ impl<'a> Resolver<'a> {
             false => ResolutionTier::ReceiverType,
         };
         self.found(c, tier)
+    }
+
+    /// Whether a trait of the project that `ty` implements has a method `name`.
+    fn inherited(&self, ty: &str, name: &str) -> bool {
+        let mut traits = self
+            .traits
+            .get(ty)
+            .into_iter()
+            .flatten()
+            .take(MAX_CANDIDATES);
+        traits.any(|t| self.owned.contains_key(&(*t, name)))
     }
 
     /// The type of a receiver and where it is written, when every step to it is known.
