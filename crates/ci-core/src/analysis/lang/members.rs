@@ -532,7 +532,7 @@ impl Scan {
             }
             // An alias may have no block at all: its statement is scanned by itself.
             if lang == Lang::Script && span.kind == "type" {
-                self.alias(from);
+                self.alias(from, span);
                 continue;
             }
             let Some((from, to)) = block(&self.code, from, to) else {
@@ -773,11 +773,16 @@ impl Scan {
     }
 
     /// The members of every object type of the `type` statement at `from`.
-    fn alias(&mut self, from: usize) {
+    fn alias(&mut self, from: usize, span: &SymbolSpan) {
+        let first = self.found.len();
         let (end, _) = entry(&self.code, from, self.code.len(), ALIAS);
         let code = &self.code;
         if let Some(at) = assign(code, from, end) {
             self.objects(at + 1, end);
+        }
+        // The span of a union ends with its first variant; the later ones are as public.
+        for (_, member) in &mut self.found[first..] {
+            member.span.is_public &= span.is_public || member.span.line_start <= span.line_end;
         }
     }
 
@@ -1504,6 +1509,9 @@ mod tests {
             ("ts", "namespace N {\n  export const a = 1\n}\nexport { N }\n", &["namespace N", "namespace N > export const a", "export { N }"]),
             ("ts", "declare module 'x' {\n  export const a: number\n}\n", &["export const a: number"]),
             ("ts", "declare namespace N {\n  export const a: number\n}\n", &["export const a: number"]),
+            // The later variants of a union take the visibility of the alias.
+            ("ts", "type A =\n  | { a: string }\n  | { b: string }\nexport function g() {}\n", &["export function g()"]),
+            ("ts", "type A = { a: string };\nexport { A }\n", &["type A =", "type A = > a: string", "export { A }"]),
             // Test-only Rust items.
             ("rs", "#[cfg(test)]\nuse x::Y;\n\npub fn run() {}\n", &["pub fn run()"]),
             ("rs", "#[allow(x)]\n#[cfg(test)]\npub fn a() {}\npub fn run() {}\n", &["pub fn run()"]),
