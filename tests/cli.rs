@@ -417,7 +417,10 @@ fn cli_pack_reaches_every_file_of_a_large_subsystem() {
     let toc = sb.run(&["pack", "manyfiles", ".", "--toc"]);
     assert!(toc.status.success(), "{}{}", stdout(&toc), stderr(&toc));
     let toc = stdout(&toc);
-    assert!(toc.contains("(20 files)"), "{toc}");
+    assert!(
+        toc.contains("[TOC] manyfiles (20 files, 5 listed by name at the end)\n"),
+        "{toc}"
+    );
     let (detailed, listed) = toc
         .split_once(
             "Other files (5); for symbols repeat with `files` set to a path or glob:\nmanyfiles/\n",

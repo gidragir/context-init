@@ -634,7 +634,13 @@ fn render_pack(
                 body.extend(lines);
             }
         }
-        rendered.content = format!("[TOC] {id} ({packed} files)\n{body}");
+        // Said up front: a paged answer shows the list itself only on its last page.
+        let note = if count > 0 {
+            format!(", {count} listed by name at the end")
+        } else {
+            String::new()
+        };
+        rendered.content = format!("[TOC] {id} ({packed} files{note})\n{body}");
         return rendered;
     }
 
