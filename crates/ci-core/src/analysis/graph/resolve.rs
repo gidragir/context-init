@@ -216,15 +216,29 @@ fn args(ty: &str) -> Vec<&str> {
     out
 }
 
-/// The type behind smart pointers.
+/// Types that stand for the type of their last argument.
+const WRAPPERS: &str = "\
+    Box Rc Arc Cow Pin MutexGuard RwLockReadGuard RwLockWriteGuard Ref RefMut LazyLock LazyCell";
+
+/// The first bound of `A + Send`, also in parentheses.
+fn first_bound(ty: &str) -> &str {
+    let ty = ty.trim();
+    let inner = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
+    let ty = inner
+        .filter(|t| outside_brackets(t, " + ").is_some())
+        .unwrap_or(ty);
+    outside_brackets(ty, " + ").map_or(ty, |at| &ty[..at])
+}
+
+/// The type behind smart pointers and guards.
 fn peel(mut ty: &str) -> &str {
-    while matches!(base(ty), "Box" | "Rc" | "Arc" | "Cow" | "Pin") {
+    loop {
+        ty = first_bound(ty);
         match args(ty).last() {
-            Some(inner) => ty = inner,
-            None => break,
+            Some(inner) if listed(WRAPPERS, base(ty)) => ty = inner,
+            _ => return ty,
         }
     }
-    ty.trim()
 }
 
 /// The success value of an `Option` or `Result`.

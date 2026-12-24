@@ -460,7 +460,9 @@ impl<'a> Scanner<'a> {
         if self.eat("<") {
             loop {
                 self.eat("const");
-                names.insert(self.peek());
+                if is_ident(self.peek()) {
+                    names.insert(self.peek());
+                }
                 self.until(&[","]);
                 if !self.eat(",") {
                     break;
@@ -694,18 +696,8 @@ impl<'a> Scanner<'a> {
             }
             // Unary `&` and `*` keep the start of the expression.
             "&" | "*" if !self.ended => {}
-            "::" => {
-                if previous == ">" {
-                    // `<T as Trait>::name`: which `name` is not known.
-                    while is_ident(self.peek()) {
-                        self.pos += 1;
-                        if !self.eat("::") {
-                            break;
-                        }
-                    }
-                    self.value(None);
-                }
-            }
+            "::" if previous == ">" => self.qualified_self(),
+            "::" => {}
             _ if t.starts_with(|c: char| c == '"' || c.is_ascii_digit()) => self.value(None),
             _ if t.starts_with(is_word) => self.word(t, previous),
             _ => {
@@ -713,6 +705,35 @@ impl<'a> Scanner<'a> {
                 self.eat("=");
                 self.taint();
             }
+        }
+    }
+
+    /// The `name` of `<T as Trait>::name`; without a plain trait, of an unknown type.
+    fn qualified_self(&mut self) {
+        // The cursor is behind `Trait>::`.
+        let of = self.at(self.pos.wrapping_sub(3));
+        let mut path = vec![of];
+        while is_ident(self.peek()) {
+            path.push(self.peek());
+            self.pos += 1;
+            if !self.eat("::") {
+                break;
+            }
+        }
+        let Some(&name) = path.last().filter(|n| path.len() > 1 && is_lower(n)) else {
+            return self.value(None);
+        };
+        let call = self.peek() == "(";
+        let kind = [EdgeKind::References, EdgeKind::Calls][usize::from(call)];
+        match path.len() == 2 && is_ident(of) {
+            true => self.emit_path(&path, kind),
+            false => self.emit(name, RefTarget::Method(None), kind),
+        }
+        if call {
+            self.pos += 1;
+            self.open(Kind::Value(None));
+        } else {
+            self.value(None);
         }
     }
 
@@ -841,10 +862,18 @@ impl<'a> Scanner<'a> {
         });
     }
 
+    /// True for a path that starts at a type only the caller of the code knows.
+    fn is_open(&self, path: &[&str]) -> bool {
+        path.len() > 1 && (path[0] == "Self" || self.is_generic(path[0]))
+    }
+
     fn emit_path(&mut self, path: &[&str], kind: EdgeKind) {
         if let Some((name, qualifier)) = path.split_last() {
-            let qualifier = qualifier.iter().map(|s| plain(s)).collect();
-            self.emit(name, RefTarget::Path(qualifier), kind);
+            let target = match self.is_open(path) {
+                true => RefTarget::Method(None),
+                false => RefTarget::Path(qualifier.iter().map(|s| plain(s)).collect()),
+            };
+            self.emit(name, target, kind);
         }
     }
 
@@ -973,11 +1002,8 @@ impl<'a> Scanner<'a> {
             }
         }
         let owner = self.owner.clone();
-        if first == "Self" {
-            match &owner {
-                Some(owner) => path[0] = owner,
-                None => path.clear(),
-            }
+        if let ("Self", Some(owner)) = (first, &owner) {
+            path[0] = owner;
         }
         let Some(&name) = path.last().filter(|_| path.len() <= MAX_PATH) else {
             return self.value(None);
@@ -986,7 +1012,11 @@ impl<'a> Scanner<'a> {
         let local = self.locals.get(name).and_then(|s| s.last()).cloned();
         let local = local.filter(|_| single);
         let upper = name.starts_with(char::is_uppercase);
-        let type_path = || typed(Some(plain(&path.join("::"))).filter(|p| p.len() <= MAX_TYPE));
+        // In `E::Variant` the type is `E`.
+        let camel = |s: &str| s.starts_with(char::is_uppercase) && !is_screaming(s);
+        let variant = matches!(path[..], [.., a, b] if camel(a) && camel(b));
+        let written = &path[..path.len() - usize::from(variant)];
+        let type_path = || typed(Some(plain(&written.join("::"))).filter(|p| p.len() <= MAX_TYPE));
         match self.peek() {
             "(" => {
                 let kind = if matches!(name, "Some" | "Ok" | "Err") {
@@ -996,8 +1026,9 @@ impl<'a> Scanner<'a> {
                 } else if local.is_some() || name == "self" {
                     Kind::Value(None)
                 } else {
+                    let open = self.is_open(&path);
                     self.emit_path(&path, EdgeKind::Calls);
-                    Kind::Value(item(path))
+                    Kind::Value(item(path).filter(|_| !open))
                 };
                 self.pos += 1;
                 self.open(kind);
@@ -1234,7 +1265,7 @@ mod tests {
             ),
             (
                 "fn f() { <S as T>::make(); ::std::mem::drop(1) }",
-                &["std::mem::drop"],
+                &["T::make", "std::mem::drop"],
             ),
             (
                 "fn f() { make().run(); a::make().x.run() }",
@@ -1433,7 +1464,7 @@ mod tests {
             ),
             (
                 "struct S;\nimpl S {\n fn f(&self) { impl X for Y { fn h(&self) { self.a(); Self::b() } } self.c() }\n}",
-                &["_|a", "S|c"],
+                &["_|a", "_|b", "S|c"],
             ),
             (
                 "fn f(a: A) { let v = parse::<[u8; 4]>(a); h(v) }",
@@ -1595,6 +1626,33 @@ mod tests {
         )]);
         let got = run("fn a() {}\nfn b() {\n    a();\n}\n");
         assert_eq!((got.refs[0].from, got.refs[0].line), (1, 3));
+    }
+
+    #[test]
+    fn generic_paths_and_variants() {
+        check(&[
+            // A lifetime is no generic name.
+            (
+                "fn f<'a>(v: &'a Arc<Store>) { v.fetch() }",
+                &["Arc<Store>|fetch"],
+            ),
+            (
+                "fn f() { E::One(1).act(); let e = E::Two { a: 1 }; e.act(); E::Three.act() }",
+                &["E|act", "E|act", "E|act"],
+            ),
+            (
+                "fn f<T>() { <T as a::Trait>::name(1); <A as From<u8>>::from(1); <T>::new() }",
+                &["Trait::name", "_|from", "_|new"],
+            ),
+            (
+                "impl<T> Ext for T {\n fn f(&self) { Self::x() }\n}",
+                &["_|x"],
+            ),
+            (
+                "fn f<Item: Make>() { Item::make().run(); g(Item::one) }",
+                &["_|make", "_|run", "g", "_|one"],
+            ),
+        ]);
     }
 
     #[test]

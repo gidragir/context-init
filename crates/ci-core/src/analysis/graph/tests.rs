@@ -608,3 +608,26 @@ fn packages_are_named_by_their_manifests() {
     let scan = g.nodes().iter().find(|n| n.name == "scan").unwrap();
     assert_eq!(scan.module, ["grep_searcher"]);
 }
+
+#[test]
+fn wrappers_and_bounds_are_looked_through() {
+    for ty in [
+        "Arc<dyn Visit + Send + Sync>",
+        "&(dyn Visit + Send)",
+        "Vec<Box<dyn Visit + Send>>",
+        "MutexGuard<Store>",
+        "LazyLock<Store>",
+        "std::cell::RefMut<Store>",
+    ] {
+        let value = if ty.starts_with("Vec") { "v[0]" } else { "v" };
+        let source = format!(
+            "trait Visit {{\n    fn visit(&self) {{}}\n}}\nstruct Store;\nimpl Store {{\n    fn visit(&self) {{}}\n}}\nfn top(v: {ty}) {{\n    {value}.visit();\n}}\n"
+        );
+        let owner = match ty.contains("Store") {
+            true => "Store",
+            false => "Visit",
+        };
+        let g = graph(&[("src/lib.rs", &source)]);
+        assert_eq!(edges(&g), [format!("top>{owner}::visit:0.98")], "{ty}");
+    }
+}
