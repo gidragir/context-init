@@ -18,12 +18,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          # Otherwise the push would use the workflow token kept by checkout.
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: release-plz/action@v0.5
         with:
           command: release-pr
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Events made with the workflow GITHUB_TOKEN start no workflows, so the release
+          # pull request would never get the checks required on main. No fallback on purpose.
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
   release:
     runs-on: ubuntu-latest

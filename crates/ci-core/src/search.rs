@@ -86,6 +86,16 @@ fn read_card_text(knowledge_dir: &Path, rel: &str) -> Option<String> {
 /// unless the query itself is about tests.
 const TESTS_TAG: &str = "tests";
 
+/// Whether the query asks about tests or benchmarks. Only the start of a word counts:
+/// `latest` or `аттестация` merely contain the letters.
+fn is_test_query(terms: &[String]) -> bool {
+    terms.iter().any(|t| {
+        ["test", "bench", "тест", "pytest", "unittest"]
+            .iter()
+            .any(|word| t.starts_with(word))
+    })
+}
+
 struct Entry {
     name: String,
     tags: Vec<String>,
@@ -206,9 +216,7 @@ impl Retriever for Bm25Retriever {
         let limit = (top_k * 10).max(50).min(self.entries.len().max(1));
         let top = searcher.search(&parsed, &TopDocs::with_limit(limit))?;
         let wanted: HashSet<&String> = terms.iter().collect();
-        let is_test_query = wanted
-            .iter()
-            .any(|t| t.contains("test") || t.contains("bench") || t.contains("тест"));
+        let is_test_query = is_test_query(&terms);
         let mut hits = Vec::new();
         let mut tests = Vec::new();
         for (score, addr) in top {
@@ -323,6 +331,45 @@ mod tests {
                 ),
             ],
             ..L0Index::default()
+        }
+    }
+
+    #[test]
+    fn test_intent_is_matched_by_word_start() {
+        for q in ["latest", "fastest", "contest", "attestation", "аттестация"] {
+            assert!(!is_test_query(&stems(q)), "{q}: {:?}", stems(q));
+        }
+        for q in [
+            "test",
+            "tests",
+            "testing",
+            "tester",
+            "testers",
+            "tested",
+            "bench",
+            "benches",
+            "benchmark",
+            "benchmarks",
+            "benchmarking",
+            "тест",
+            "тесты",
+            "тестов",
+            "тестами",
+            "тестовый",
+            "тестовые",
+            "тестирование",
+            "тестировать",
+            "test_helper",
+            "testHelper",
+            "TestHelper",
+            "cli_tests",
+            "testcase",
+            "testdata",
+            "pytest",
+            "unittests",
+            "тестировщик",
+        ] {
+            assert!(is_test_query(&stems(q)), "{q}: {:?}", stems(q));
         }
     }
 

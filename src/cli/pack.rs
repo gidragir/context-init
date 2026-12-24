@@ -34,7 +34,7 @@ pub struct PackArgs {
     /// Project directory
     #[arg(default_value = ".")]
     pub path: PathBuf,
-    /// Output file (default: stdout)
+    /// Output file (default: stdout, also selected by `-`)
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Compress (strip Rust function bodies, normalize whitespace) [default]
@@ -271,6 +271,8 @@ pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
             args.path
         );
     }
+    // `-o -` is stdout, the same as no `-o`; `./-` still names a file.
+    let output = args.output.as_deref().filter(|p| p.as_os_str() != "-");
     let project = global.load_project(&args.path, None)?;
     let index = project.load_l0_index()?;
     let compress = !args.no_compress;
@@ -327,7 +329,7 @@ pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
             .arg(repomix_style(style))
             .arg("--no-security-check")
             .arg("-o")
-            .arg(args.output.as_deref().unwrap_or("-".as_ref()))
+            .arg(output.unwrap_or("-".as_ref()))
             .current_dir(&project.root);
         if compress {
             cmd.arg("--compress");
@@ -340,7 +342,7 @@ pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
 
     // Decided after repomix, so that the built-in fallback is paged too.
     let default_pages = !args.files.is_empty()
-        && args.output.is_none()
+        && output.is_none()
         && args.max_lines.is_none()
         && args.max_tokens.is_none();
     if default_pages {
@@ -374,7 +376,7 @@ pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode> {
         packed.content.clone()
     };
 
-    match &args.output {
+    match output {
         Some(path) => {
             std::fs::write(path, &content)
                 .with_context(|| format!("Failed to write {:?}", path))?;
