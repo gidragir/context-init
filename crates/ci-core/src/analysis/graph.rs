@@ -309,8 +309,6 @@ impl SymbolGraph {
             let joined = parts.into_iter().map(|h| h.join().unwrap_or_default());
             joined.flatten().collect()
         });
-        // What was wanted and is not there could not be read.
-        let unreadable = sources.len() - data.len();
         let subsystems = index.iter().flat_map(|i| &i.subsystems);
         let mut graph = Self::from_files(data);
         graph.subsystems = subsystems
@@ -320,7 +318,8 @@ impl SymbolGraph {
             })
             .collect();
         graph.coverage.unsupported = unsupported;
-        graph.coverage.unreadable = unreadable;
+        // What was wanted and is not there could not be read.
+        graph.coverage.unreadable = sources.len() - graph.coverage.files;
         graph
     }
 

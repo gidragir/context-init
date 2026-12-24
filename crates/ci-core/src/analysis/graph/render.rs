@@ -17,7 +17,8 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
     if answer.total == 0 {
         if let Some(places) = graph.named.get(name) {
             out += &format!("no declaration matches `{symbol}` here; `{name}` is at:\n");
-            list(graph, places.iter().copied(), 5, &mut out);
+            let five = places.iter().take(5).copied();
+            list(graph, five, places.len(), &mut out);
         } else {
             let files = count(graph.coverage.files, "Rust file");
             out += &format!("no function or type `{symbol}` in {files}\n");
@@ -31,11 +32,7 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
     } else if answer.total > 3 {
         out += &format!("{} declarations of `{name}`\n", answer.total);
         let found = answer.matches.iter().map(|m| m.node);
-        list(graph, found, MAX_MATCHES, &mut out);
-        if answer.total > MAX_MATCHES {
-            let more = answer.total - MAX_MATCHES;
-            out += &format!("  and {more} more not listed\n");
-        }
+        list(graph, found, answer.total, &mut out);
         out += &format!("narrow with Type::{name} or --file <path>\n");
     } else {
         for (i, m) in answer.matches.iter().enumerate() {
@@ -59,23 +56,24 @@ fn count(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-fn list(g: &SymbolGraph, mut nodes: impl Iterator<Item = usize>, most: usize, out: &mut String) {
-    for i in nodes.by_ref().take(most) {
+/// The places of `nodes`, the first of `total` declarations.
+fn list(g: &SymbolGraph, nodes: impl Iterator<Item = usize>, total: usize, out: &mut String) {
+    let mut rest = total;
+    for i in nodes {
         let n = &g.nodes[i];
         *out += &format!("  {}:{} {}\n", n.file, n.line, label(n));
+        rest -= 1;
     }
-    let rest = nodes.count();
     if rest > 0 {
         *out += &format!("  and {rest} more\n");
     }
 }
 
 fn mark(tier: ResolutionTier, weak: &mut bool) -> String {
-    if tier.confidence() >= 0.90 {
-        return String::new();
-    }
-    *weak = true;
-    format!(" ~{:.2}", tier.confidence())
+    let low = tier.confidence() < 0.90;
+    *weak |= low;
+    let mark = low.then(|| format!(" ~{:.2}", tier.confidence()));
+    mark.unwrap_or_default()
 }
 
 fn joined<'a>(lines: impl IntoIterator<Item = &'a usize>) -> String {
@@ -96,7 +94,9 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
             let owned = n.owner.as_ref() == Some(&root.name);
             n.kind == "fn" && owned && n.module.first() == root.module.first()
         });
-        list(graph, methods.map(|(i, _)| i), MAX_MATCHES, out);
+        let methods: Vec<usize> = methods.map(|m| m.0).collect();
+        let first = methods.iter().take(MAX_MATCHES).copied();
+        list(graph, first, methods.len(), out);
         *out += &format!("uses of the {kind}: rg -nw {}\n", root.name);
         return;
     }
@@ -396,9 +396,7 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
         let g = graph(&[("a/src/lib.rs", &source)]);
         let text = ask(&g, "new", QueryMode::Callers);
         assert!(
-            text.ends_with(
-                "new\n  and 3 more not listed\nnarrow with Type::new or --file <path>\n"
-            ),
+            text.ends_with("new\n  and 3 more\nnarrow with Type::new or --file <path>\n"),
             "{text}"
         );
     }
