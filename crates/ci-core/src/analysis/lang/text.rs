@@ -29,6 +29,8 @@ pub(crate) struct Flavor {
     pub backtick: Backtick,
     /// `#` line comments instead of `//` and `/* */` (Python).
     pub hash_comments: bool,
+    /// A line that starts with `#` is a comment (C# preprocessor).
+    pub directives: bool,
     /// Rust: raw strings `r#"..."#`, lifetimes vs char literals, nested block comments.
     pub rust: bool,
 }
@@ -40,6 +42,7 @@ impl Flavor {
             dollar_templates: true,
             backtick: Backtick::Str,
             hash_comments: false,
+            directives: false,
             rust: false,
         }
     }
@@ -50,6 +53,7 @@ impl Flavor {
             dollar_templates: false,
             backtick: Backtick::Str,
             hash_comments: true,
+            directives: false,
             rust: false,
         }
     }
@@ -60,6 +64,7 @@ impl Flavor {
             dollar_templates: false,
             backtick: Backtick::Str,
             hash_comments: false,
+            directives: false,
             rust: true,
         }
     }
@@ -76,6 +81,7 @@ impl Flavor {
             dollar_templates: false,
             backtick,
             hash_comments: false,
+            directives: ext == "cs",
             rust: false,
         }
     }
@@ -170,6 +176,13 @@ pub(super) fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
         }
         let top = stack.last().copied();
         if matches!(top, None | Some(Ctx::Template(_))) {
+            let mut before = chars[..i].iter().rev().take_while(|&&b| b != '\n');
+            if f.directives && c == '#' && before.all(|b| b.is_whitespace()) {
+                line_comment = true;
+                out.push(' ');
+                i += 1;
+                continue;
+            }
             if f.hash_comments {
                 if c == '#' {
                     line_comment = true;
@@ -732,13 +745,13 @@ const HEADER_LINES: usize = 40;
 const BRACKETED_HEADER_LINES: usize = 400;
 
 /// Whether `line` opens a clause that continues the type or method header above it.
+const HEADER_CLAUSES: [&str; 4] = ["extends", "implements", "permits", "throws"];
+
 fn starts_header_clause(line: &str) -> bool {
-    ["extends", "implements", "permits", "throws"]
-        .iter()
-        .any(|k| {
-            line.strip_prefix(k)
-                .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
-        })
+    HEADER_CLAUSES.iter().any(|k| {
+        line.strip_prefix(k)
+            .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+    })
 }
 
 fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan> {
@@ -780,6 +793,9 @@ fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan>
             let next = next_code_line(masked, j + 1);
             let continues = t.ends_with([',', ':', '(', '='])
                 || t.ends_with("->")
+                || t.split_whitespace()
+                    .last()
+                    .is_some_and(|w| HEADER_CLAUSES.contains(&w))
                 || next.is_some_and(|n| {
                     n.starts_with('{')
                         || n.starts_with(':')
@@ -1025,7 +1041,8 @@ pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
     }
     if CONTAINER_KINDS.contains(&span.kind) {
         let words: Vec<&str> = sig.split_whitespace().collect();
-        if let Some(p) = words.iter().position(|w| *w == span.kind) {
+        let keyword = |w: &&str| w.strip_prefix('@').unwrap_or(w) == span.kind;
+        if let Some(p) = words.iter().position(keyword) {
             let name = words.get(p + 1).map(|w| ident(w)).unwrap_or_default();
             if !name.is_empty() {
                 return name;

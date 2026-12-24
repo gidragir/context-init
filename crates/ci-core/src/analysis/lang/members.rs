@@ -1,7 +1,7 @@
 //! Declarations that the adapters do not report as spans: fields, properties, enum
 //! variants, constants, variables and re-exports outside functions.
 
-use super::text::{blank, is_assign, is_ident_char, strip_annotations, strip_generics, Flavor};
+use super::text::{blank, is_assign, is_ident_char, strip_annotations, Flavor};
 use super::SymbolSpan;
 
 /// A public or private declaration that adapters do not report as a span: a field, property,
@@ -11,8 +11,6 @@ pub(crate) struct Member {
     pub name: String,
     /// `kind` is `MEMBER`; `signature` is the header without value and body.
     pub span: SymbolSpan,
-    /// The local name that a script export list or CommonJS export makes public.
-    pub local: Option<String>,
 }
 
 pub(crate) const MEMBER: &str = "member";
@@ -329,12 +327,7 @@ impl Scan {
             line_start: line,
             line_end: line,
         };
-        let member = Member {
-            name,
-            span,
-            local: None,
-        };
-        self.found.push((at, member));
+        self.found.push((at, Member { name, span }));
     }
 
     /// The identifier that ends `from..to`, trailing blanks aside: its start and end.
@@ -349,13 +342,13 @@ impl Scan {
         (at, to)
     }
 
-    /// The last member recorded makes the identifier that is all of `from..to` public.
-    fn exports_local(&mut self, from: usize, to: usize) {
+    /// The name that is all of `from..to`, if that is one.
+    fn lone_name(&self, from: usize, to: usize) -> Option<String> {
         let (name, _, after) = self.word(from, to);
         let alone = next_code(&self.code, after, to).is_none_or(|k| self.code[k] == ';');
-        if let Some((_, member)) = self.found.last_mut() {
-            member.local = (alone && !name.is_empty()).then_some(name);
-        }
+        let value = name.starts_with(|c: char| c.is_ascii_digit())
+            || listed("true false null undefined", &name);
+        (alone && !name.is_empty() && !value).then_some(name)
     }
 
     /// Records the name at `at..end`, declared by the entry that starts at `from`.
@@ -408,28 +401,19 @@ impl Scan {
         if !matches!(string(&self.code[start..end]).as_str(), "val" | "var") {
             return;
         }
-        let rest = strip_generics(&string(&self.code[end..self.cut(end, to)]));
-        let path = rest
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .next();
-        let Some(name) = path.and_then(|p| p.rsplit('.').next()) else {
-            return;
-        };
-        let wanted: Vec<char> = name.chars().collect();
-        let at = (end..to).find(|&k| {
-            self.code[k..to].starts_with(&wanted)
-                && !is_ident_char(self.code[k - 1])
-                && !self
-                    .code
-                    .get(k + wanted.len())
-                    .is_some_and(|&c| is_ident_char(c))
+        let cut = self.cut(end, to);
+        let code = &self.code;
+        // The name ends before the type, a delegate or a getter.
+        let stop = top(code, end, cut, |k| {
+            let count = |wanted| code[end..k].iter().filter(|&&c| c == wanted).count();
+            let clause = code[k - 1].is_whitespace()
+                && ["by ", "get("].iter().any(|p| starts(&code[k..cut], p));
+            (clause || matches!(code[k], ':' | '(')) && count('<') <= count('>')
         });
-        if let Some(at) = at {
+        let (at, after) = self.last_word(end, stop.unwrap_or(cut));
+        if at < after {
             let public = !words.iter().any(|w| w == "private");
-            self.push((from, to), at, at + wanted.len(), public);
+            self.push((from, to), at, after, public);
         }
     }
 
@@ -564,8 +548,9 @@ impl Scan {
         }
         if let Some(default) = default {
             if !listed("function class interface enum", &word) {
-                self.add(default, String::new(), "export default".to_string(), true);
-                self.exports_local(from, end);
+                let name = self.lone_name(from, end).map(|name| format!(" {name}"));
+                let signature = format!("export default{}", name.unwrap_or_default());
+                self.add(default, String::new(), signature, true);
             }
             return;
         }
@@ -580,9 +565,6 @@ impl Scan {
             (word, next) if public && (word == "import" || next.is_some_and(|n| n.1 == '=')) => {
                 let signature = self.collapse(start, end);
                 self.add(after.min(end), String::new(), signature, true);
-                if let Some((k, '=')) = next {
-                    self.exports_local(k + 1, end);
-                }
             }
             ("const" | "let" | "var", _) => self.variables(start, after, end, public),
             ("namespace" | "module" | "global", _) => {
@@ -618,10 +600,8 @@ impl Scan {
             return self.add(at, name, signature, true);
         }
         let close = closing(&self.code, at, end);
-        let local = next_code(&self.code, close + 1, stmt_end).is_none();
         for (mut from, to) in pieces(&self.code, at + 1, close, LIST) {
-            // The exported name is the last word, the local one the first: `a as c`.
-            let start = from;
+            // The exported name is the last word: `a as c`.
             let mut found = None;
             loop {
                 let (name, at, after) = self.word(from, to);
@@ -633,16 +613,6 @@ impl Scan {
             }
             if let Some((name, at)) = found {
                 self.add(at, name, signature.clone(), true);
-                if local {
-                    let (word, _, after) = self.word(start, to);
-                    let from = if word == "type" && after < at {
-                        after
-                    } else {
-                        start
-                    };
-                    let (_, _, end) = self.word(from, to);
-                    self.exports_local(from, end);
-                }
             }
         }
     }
@@ -698,6 +668,10 @@ impl Scan {
         if path == "module.exports" {
             let value = next_code(code, assign + 1, end).filter(|&k| code[k] == '{');
             let Some(open) = value else {
+                if let Some(name) = self.lone_name(assign + 1, end) {
+                    let signature = format!("module.exports = {name}");
+                    self.add(start, String::new(), signature, true);
+                }
                 return;
             };
             for (part, part_end) in pieces(code, open + 1, closing(code, open, end), LIST) {
@@ -708,13 +682,7 @@ impl Scan {
                 let colon = top(code, part, part_end, |k| matches!(code[k], ':' | '('));
                 let (at, after) = self.last_word(part, colon.unwrap_or(part_end));
                 if at < after {
-                    let renamed = colon.filter(|&k| self.code[k] == ':');
                     self.push((start, end), at, after, true);
-                    match renamed {
-                        Some(colon) => self.exports_local(colon + 1, part_end),
-                        None if colon.is_none() => self.exports_local(at, after),
-                        None => {}
-                    }
                 }
             }
             return;
@@ -724,7 +692,6 @@ impl Scan {
             if name.chars().all(is_ident_char) {
                 let to = start + path.chars().count();
                 self.push((start, end), to - name.chars().count(), to, true);
-                self.exports_local(assign + 1, end);
             }
         }
     }
@@ -883,6 +850,10 @@ impl Scan {
                 1 => 0,
                 line => self.breaks[line - 2] + 1,
             };
+            // The lines of a multi-line literal do not close a class or a function.
+            if self.code[start] == '\0' {
+                continue;
+            }
             let indent = start - line_start;
             while open.last().is_some_and(|o| o.0 >= indent) {
                 open.pop();
@@ -1065,11 +1036,20 @@ pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Memb
         _ if listed(SCRIPT_EXTENSIONS, &ext) => (Lang::Script, Flavor::brace(&ext)),
         _ => return Vec::new(),
     };
-    let code: Vec<char> = blank(source, flavor, false).chars().collect();
+    let text: Vec<char> = blank(source, flavor, true).chars().collect();
+    // A blanked literal is neither a blank nor a name: it ends a line like any value.
+    let code: Vec<char> = blank(source, flavor, false)
+        .chars()
+        .zip(&text)
+        .map(|(c, t)| match c {
+            ' ' if !t.is_whitespace() => '\0',
+            c => c,
+        })
+        .collect();
     let mut scan = Scan {
         breaks: (0..code.len()).filter(|&k| code[k] == '\n').collect(),
         code,
-        text: blank(source, flavor, true).chars().collect(),
+        text,
         cs: ext == "cs",
         found: Vec::new(),
     };
@@ -1399,6 +1379,32 @@ mod tests {
                     ("a", 4, "Var a", false),
                     ("b", 5, "Var b Export", true),
                 ],
+            ),
+            // A literal at the end of a line does not continue it.
+            (
+                "kt",
+                "const val A = \"x\"\nconst val B = \"y\"\n",
+                &[("A", 1, "const val A", true), ("B", 2, "const val B", true)],
+            ),
+            (
+                "go",
+                "package p\n\nconst A = `x`\nconst B = 1\n",
+                &[("A", 3, "const A", true), ("B", 4, "const B", true)],
+            ),
+            (
+                "ts",
+                "export class A {\n  static A = 'x'\n  static B = 'y'\n}\n",
+                &[("A", 2, "static A", true), ("B", 3, "static B", true)],
+            ),
+            (
+                "ts",
+                "export type T = 'a' | 'b'\n\nexport function f() {\n    return { x: 1 };\n}\n",
+                &[],
+            ),
+            (
+                "py",
+                "class A:\n    q = \"\"\"\nselect\n\"\"\"\n    size = 1\n",
+                &[("q", 2, "q", true), ("size", 5, "size", true)],
             ),
         ];
         for (ext, source, expected) in table {

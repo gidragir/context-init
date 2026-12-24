@@ -107,14 +107,9 @@ fn under_cfg_test(lines: &[String], mut at: usize) -> bool {
     }
     lines[at..].iter().take_while(|l| attribute(l)).any(|line| {
         let line: String = line.split_whitespace().collect();
-        let operands = line.split_once("#[cfg(all(").map(|(_, rest)| {
-            let mut depth = 0i32;
-            rest.split(move |c| {
-                depth += i32::from(c == '(') - i32::from(c == ')');
-                depth < 0 || (depth == 0 && c == ',')
-            })
-        });
-        line.contains("#[cfg(test)]") || operands.is_some_and(|mut o| o.any(|o| o == "test"))
+        let all = line.contains("#[cfg(all(");
+        let operand = ["(test,", ",test,", ",test)"];
+        line.contains("#[cfg(test)]") || (all && operand.iter().any(|o| line.contains(o)))
     })
 }
 

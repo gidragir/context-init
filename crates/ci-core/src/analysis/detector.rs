@@ -153,7 +153,7 @@ pub fn analyze_project_with(root: &Path, opts: &AnalyzeOptions) -> Result<Projec
 
 /// [`analyze_project_with`] backed by the persistent metrics cache in `metrics_cache_dir`
 /// (normally `StoragePaths::cache_dir`; `None` keeps the cache in memory only). The cache
-/// file lives at `<metrics_cache_dir>/<project_hash>/metrics_v1.json`, outside the project;
+/// file lives at `<metrics_cache_dir>/<project_hash>/metrics_v2.json`, outside the project;
 /// failing to write it never fails the analysis.
 pub fn analyze_project_with_cache(
     root: &Path,

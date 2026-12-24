@@ -3,7 +3,7 @@
 //! 1. [`AnalyzedFileCache`] — one analysis run: every file is read at most once per set of
 //!    requested metrics, and the computed tokens are handed on (`ProjectAnalysis`).
 //! 2. A process-wide memo (repeated MCP `context_check` calls on an unchanged tree).
-//! 3. An optional [`DiskMetricsCache`] at `<StoragePaths::cache_dir>/<project_hash>/metrics_v1.json`,
+//! 3. An optional [`DiskMetricsCache`] at `<StoragePaths::cache_dir>/<project_hash>/metrics_v2.json`,
 //!    strictly outside the working tree (never in `L0_index.json`, see `l0_omits_volatile_fields`).
 //!
 //! Entries of levels 2 and 3 are keyed by `(len, modified_nanos)`. A file modified less than
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// File name of the disk cache inside `<cache_dir>/<project_hash>/`.
-pub const METRICS_CACHE_FILE: &str = "metrics_v1.json";
+pub const METRICS_CACHE_FILE: &str = "metrics_v2.json";
 
 /// Entries recorded less than this long after the file's mtime are verified by SHA-256.
 pub const RACY_WINDOW_NANOS: u64 = 2_000_000_000;
@@ -51,11 +51,7 @@ pub struct FileMetrics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep_symbols: Option<Vec<String>>,
     /// SHA-256 of all public symbols, empty without any. Filled on demand.
-    #[serde(
-        rename = "public_digest",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbols_digest: Option<String>,
 }
 
@@ -224,7 +220,7 @@ struct DiskFile {
     entries: BTreeMap<String, CachedFileEntry>,
 }
 
-/// Persistent per-project metrics at `<cache_dir>/<project_hash>/metrics_v1.json`.
+/// Persistent per-project metrics at `<cache_dir>/<project_hash>/metrics_v2.json`.
 #[derive(Debug)]
 pub struct DiskMetricsCache {
     path: PathBuf,
@@ -644,7 +640,7 @@ mod tests {
         let expected = cache_dir
             .path()
             .join(project_hash(root))
-            .join("metrics_v1.json");
+            .join("metrics_v2.json");
         assert_eq!(disk.path(), expected.as_path());
         assert!(!disk.path().starts_with(root));
 
@@ -717,7 +713,7 @@ mod tests {
             .collect();
         assert_eq!(
             leftovers,
-            vec!["metrics_v1.json".to_string()],
+            vec!["metrics_v2.json".to_string()],
             "atomic write leaves no tmp"
         );
     }
@@ -752,8 +748,7 @@ mod tests {
         const RS: &str = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\ntrait P {\n    fn p(&self);\n}\n";
         const RS_TWO_NEW: &str = "pub struct A;\npub struct B;\nimpl A { pub fn new() -> Self { A } }\nimpl B { pub fn new() -> Self { B } }\n";
         const TS_MEMBERS: &str = "export interface A {\n  run: string\n}\nexport type P = { size: number }\nexport enum E { Red, Blue = 7 }\nexport class B {\n  static LIMIT = 1\n  private hid = 2\n}\nconst local = 4\n";
-        const TS_EXPORTS: &str = "const a = 1\nfunction run(x: number) {}\nexport { a as b }\nexports.LIMIT = 5\nmodule.exports = { c: run }\n";
-        const TS_HANDLER: &str = "export class A {\n  onClick = (e: E) => {\n    go(e)\n  }\n}\n";
+        const TS_EXPORTS: &str = "const a = 1\nfunction run(x: number) {}\nexport { a as b }\nexports.LIMIT = 5\nmodule.exports = { run }\n";
         const TSX: &str = "export interface P {\n  title: string\n}\nfunction Run(p: P) {\n  return <a>{1}</a>\n}\nexport { Run }\n";
         const JAVA_MEMBERS: &str = "public class A {\n    public static final int RUN = 1;\n    protected int size;\n    private int hid = 2;\n    public enum E { RED, BLUE }\n}\n";
         const CS_MEMBERS: &str = "public class A\n{\n    public const int Run = 1;\n    public string Name { get; set; } = \"a\";\n    public int Total => Sum(4);\n    private int hid = 2;\n}\n";
@@ -934,7 +929,7 @@ mod tests {
             ("a.ts", TS_MEMBERS, "local", "locale", false),
             ("a.ts", TS_EXPORTS, "x: number", "x: string", true),
             ("a.ts", TS_EXPORTS, "exports.LIMIT", "exports.CAP", true),
-            ("a.ts", TS_EXPORTS, "c: run", "d: run", true),
+            ("a.ts", TS_EXPORTS, "{ run }", "{ walk }", true),
             ("a.ts", TS_EXPORTS, "a = 1", "a = 2", false),
             (
                 "a.js",
@@ -957,7 +952,6 @@ mod tests {
                 "return 2",
                 false,
             ),
-            ("a.ts", TS_HANDLER, "go(e)", "go(e, 1)", false),
             ("a.tsx", TSX, "title", "name", true),
             ("a.tsx", TSX, "p: P", "p: Q", true),
             ("a.tsx", TSX, "{1}", "{2}", false),
@@ -1010,6 +1004,27 @@ mod tests {
             ("a.rs", RS_MEMBERS, "ONLY", "SOLE", false),
             ("a.bsl", BSL_MEMBERS, "Run", "Ran", true),
             ("a.bsl", BSL_MEMBERS, "Hid", "Hod", false),
+            (
+                "A.java",
+                "public @interface Run {\n    int Limit = 1;\n}\n",
+                "Limit",
+                "Cap",
+                true,
+            ),
+            (
+                "A.cs",
+                "public class A\n#if NET\n    : B\n#endif\n{\n#region R\n    public int Run;\n}\n",
+                "Run",
+                "Ran",
+                true,
+            ),
+            (
+                "a.js",
+                "function run(a) {}\nmodule.exports = run\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
         ];
         let mut wrong = Vec::new();
         for (file, source, from, to, moves) in cases {

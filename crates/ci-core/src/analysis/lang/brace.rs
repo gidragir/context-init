@@ -1,6 +1,8 @@
+use std::collections::HashSet;
+
 use super::text::{
-    apply_options, blank_comments, brace_spans, go_private, is_assign, mask_code, span_bodies,
-    DetectFn, Flavor, LineRules, SpanRules,
+    apply_options, blank_comments, brace_spans, go_private, is_assign, is_ident_char, mask_code,
+    span_bodies, DetectFn, Flavor, LineRules, SpanRules,
 };
 use super::{
     members, merged, public_chains, symbol_name, LanguageAdapter, Member, SymbolSpan, ELIDED_BODY,
@@ -53,7 +55,6 @@ impl LanguageAdapter for BraceLangAdapter {
             }
         }
         if script {
-            drop_local_calls(&mut spans, &code, ext);
             export_locals(&mut spans, &mut found);
         }
         public_chains(&merged(spans, found))
@@ -228,38 +229,25 @@ impl LanguageAdapter for BraceLangAdapter {
     }
 }
 
-/// Drops the "methods" of a TS / JS class that are calls in a field value or a `static` block:
-/// a call ends with `,` or sits below the braces of the class body.
-fn drop_local_calls(spans: &mut Vec<SymbolSpan>, code: &str, ext: &str) {
-    let mut depth = 0i32;
-    let depths: Vec<i32> = mask_code(code, Flavor::brace(ext))
-        .iter()
-        .map(|line| {
-            let at = depth;
-            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-            at
-        })
-        .collect();
-    let classes: Vec<(usize, usize)> = spans
-        .iter()
-        .filter(|s| s.kind == "class")
-        .map(|s| (s.line_start, s.line_end))
-        .collect();
-    spans.retain(|s| {
-        let class = classes
-            .iter()
-            .rfind(|c| c.0 <= s.line_start && s.line_end <= c.1);
-        s.kind != "method"
-            || class.is_none_or(|c| {
-                !s.signature.ends_with(',') && depths[s.line_start - 1] <= depths[c.0 - 1] + 1
-            })
-    });
-}
-
 /// Makes public the file-level declarations that a local export list, `export default name` or
 /// a CommonJS export names.
 fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
-    let locals: Vec<String> = members.iter().filter_map(|m| m.local.clone()).collect();
+    // The names are the identifiers of the signatures of the local export statements.
+    const EXPORTS: &[&str] = &[
+        "export {",
+        "export{",
+        "export type {",
+        "export default ",
+        "exports.",
+        "module.exports",
+    ];
+    let locals: HashSet<String> = members
+        .iter()
+        .map(|m| m.span.signature.as_str())
+        .filter(|s| !s.contains(" from ") && EXPORTS.iter().any(|p| s.starts_with(p)))
+        .flat_map(|s| s.split(|c: char| !is_ident_char(c)))
+        .map(str::to_string)
+        .collect();
     let ranges: Vec<(usize, usize)> = spans.iter().map(|s| (s.line_start, s.line_end)).collect();
     let file_level = |s: &SymbolSpan| {
         let inside = |&(from, to): &(usize, usize)| from < s.line_start && s.line_end <= to;
@@ -462,7 +450,7 @@ fn ts_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool)
                 "interface"
             } else if s.starts_with("enum ") {
                 "enum"
-            } else if s.starts_with("type ") {
+            } else if s.starts_with("type ") && !(s.ends_with(',') && !s.contains(['<', '='])) {
                 "type"
             } else if (s.starts_with("const ") || s.starts_with("let "))
                 && (s.contains("=>") || s.contains("function"))
@@ -524,7 +512,7 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
         return None;
     }
     let mut s = t;
-    while s.starts_with('@') || s.starts_with('[') {
+    while (s.starts_with('@') && !s.starts_with("@interface ")) || s.starts_with('[') {
         let close = if s.starts_with('[') { ']' } else { ' ' };
         s = s.split_once(close).map_or("", |(_, r)| r).trim_start();
     }
@@ -562,7 +550,7 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
     let first = *words.get(i)?;
     let kind = match first {
         "class" => "class",
-        "interface" => "interface",
+        "interface" | "@interface" => "interface",
         "enum" => "enum",
         "record" => "record",
         "struct" => "struct",
@@ -619,6 +607,21 @@ mod tests {
             visibility("ts", "export const enum Color {\n    Red,\n}\n"),
             [("Color".to_string(), true)]
         );
+        let list = "export {\n  type Run,\n} from './a'\n";
+        assert_eq!(visibility("ts", list), []);
+        for (source, names) in [
+            ("public @interface Run {\n}\n", vec!["Run"]),
+            (
+                "public class A\n\timplements\n\t\tB,\n\t\tC\n{\n    public void Run() {}\n}\n",
+                vec!["A", "Run"],
+            ),
+        ] {
+            let found: Vec<String> = visibility("java", source)
+                .into_iter()
+                .map(|s| s.0)
+                .collect();
+            assert_eq!(found, names, "{source}");
+        }
     }
 
     #[test]
