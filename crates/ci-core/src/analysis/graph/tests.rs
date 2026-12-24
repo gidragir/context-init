@@ -565,11 +565,7 @@ fn a_call_is_dropped_only_on_evidence() {
             true,
         ),
         ("fn top(h: Holder) {\n    h.twice();\n}", "Ext::twice", true),
-        (
-            "fn top(h: Holder) {\n    h.clone();\n}",
-            "Ext::clone",
-            false,
-        ),
+        ("fn top(h: Holder) {\n    h.clone();\n}", "Ext::clone", true),
         ("fn top(v: Vec<u8>) {\n    v.hit();\n}", "Aa::hit", false),
         ("fn top() {\n    clap::hit();\n}", "hit", false),
     ];

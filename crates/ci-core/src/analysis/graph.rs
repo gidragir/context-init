@@ -120,8 +120,6 @@ pub struct FileGraphData {
     /// The crate, then the modules.
     pub module: Vec<String>,
     pub nodes: Vec<SymbolNode>,
-    /// Type and trait of each trait implementation.
-    pub impls: Vec<(String, String)>,
     /// `from` and the numbers of `results` are indexes into `nodes`.
     pub refs: ExtractedReferences,
 }

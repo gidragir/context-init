@@ -1,7 +1,7 @@
 //! Declarations of one file, and the matching of references to them. A wrong edge misleads,
 //! a missing one is only reported: any doubt is left ambiguous.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::{
     number, FileGraphData, GraphEdge, Meaning, RawImport, Receiver, RefTarget, ResolutionTier,
@@ -53,7 +53,6 @@ pub(super) fn file_data(
         .split('/')
         .any(|c| matches!(c, "tests" | "benches" | "tests.rs"));
     let mut nodes = Vec::new();
-    let mut impls = Vec::new();
     let mut node_of = vec![None; spans.len()];
     // The containers around the current span: name, trait, whether it is a test.
     let mut open: Vec<(&SymbolSpan, String, Option<String>, bool)> = Vec::new();
@@ -77,7 +76,6 @@ pub(super) fn file_data(
             let owner = Some(name).filter(|n| !n.is_empty());
             let owner = owner.unwrap_or_else(|| base(ty).to_string());
             let trait_name = trait_name.map(|t| base(t).to_string());
-            impls.extend(trait_name.clone().map(|t| (owner.clone(), t)));
             open.push((span, owner, trait_name, test));
             continue;
         }
@@ -120,7 +118,6 @@ pub(super) fn file_data(
         rel_path: rel_path.to_string(),
         module,
         nodes,
-        impls,
         refs,
     })
 }
@@ -283,12 +280,11 @@ struct Resolver<'a> {
     /// Functions and values by owner and name.
     owned: HashMap<(&'a str, &'a str), Vec<usize>>,
     methods: HashMap<&'a str, Vec<usize>>,
-    /// Methods of traits and of their implementations.
-    trait_methods: HashSet<&'a str>,
+    /// Methods of traits and of their implementations; `true` when a trait of the project
+    /// declares one of the name.
+    trait_methods: HashMap<&'a str, bool>,
     /// Names of the declared types and traits, with how many structs, enums and unions.
     types: HashMap<&'a str, usize>,
-
-    traits: HashMap<&'a str, BTreeSet<&'a str>>,
     /// Every module with its parents, and their names.
     modules: HashSet<&'a [String]>,
     module_names: HashSet<&'a str>,
@@ -336,8 +332,10 @@ pub(super) fn resolve<'a>(
             r.owned.entry((owner, &n.name)).or_default().push(i);
             if n.kind == "fn" {
                 r.methods.entry(&n.name).or_default().push(i);
-                if n.trait_name.is_some() || traits.contains(owner.as_str()) {
-                    r.trait_methods.insert(&n.name);
+                let in_trait = traits.contains(owner.as_str());
+                if n.trait_name.is_some() || in_trait {
+                    let declared = r.trait_methods.entry(&n.name).or_default();
+                    *declared |= in_trait && n.trait_name.is_none();
                 }
             }
         }
@@ -357,9 +355,6 @@ pub(super) fn resolve<'a>(
             }
         }
         r.files.push(imports);
-        for (ty, implemented) in &data.impls {
-            r.traits.entry(ty).or_default().insert(implemented);
-        }
         for t in &data.refs.types {
             let at = Site {
                 file: f,
@@ -666,7 +661,7 @@ impl<'a> Resolver<'a> {
         // argument.
         let holds = |a: &&str| self.types.contains_key(base(peel(a)));
         let derefs = element(whole).is_none() && args(whole).iter().any(holds);
-        let elsewise = || match derefs || self.trait_methods.contains(name) {
+        let elsewise = || match derefs || self.trait_methods.contains_key(name) {
             true => Found::Unmatched(true),
             false => Found::Nothing,
         };
@@ -678,7 +673,9 @@ impl<'a> Resolver<'a> {
         let mut c = of(ty);
         if c.is_empty() {
             return match declared {
-                true if listed(DERIVED, name) && !self.inherited(ty, name) => Found::Nothing,
+                true if listed(DERIVED, name) && self.trait_methods.get(name) != Some(&true) => {
+                    Found::Nothing
+                }
                 false if ty.len() > 1 => elsewise(),
                 _ => Found::Unmatched(true),
             };
@@ -711,13 +708,6 @@ impl<'a> Resolver<'a> {
             c.retain(|&i| self.nodes[i].trait_name.is_none());
         }
         self.found(c, ResolutionTier::ReceiverType)
-    }
-
-    /// Whether a trait of the project that `ty` implements has a method `name`.
-    fn inherited(&self, ty: &str, name: &str) -> bool {
-        let traits = self.traits.get(ty).into_iter().flatten();
-        let mut traits = traits.take(MAX_CANDIDATES);
-        traits.any(|t| self.owned.contains_key(&(*t, name)))
     }
 
     /// The type of a receiver and where it is written, when every step to it is known.
