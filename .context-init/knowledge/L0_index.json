@@ -392,7 +392,7 @@
     {
       "id": "crates_ci-core_analysis_lang_brace",
       "name": "Ci Core Analysis Lang Brace",
-      "summary": "Языковой адаптер для обработки фигурных скобок в анализе кода.",
+      "summary": "Адаптер языков со скобочным синтаксисом: TypeScript, JavaScript, Java, C#, Go.",
       "l1_path": "subsystems/crates_ci-core_analysis_lang_brace.md",
       "tags": [
         "Rust (Cargo)",

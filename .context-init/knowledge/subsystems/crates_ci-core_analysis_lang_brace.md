@@ -17,7 +17,7 @@ freshness:
 
 # Подсистема: Ci Core Analysis Lang Brace (L1)
 
-Языковой адаптер для обработки фигурных скобок в анализе кода.
+Адаптер языков со скобочным синтаксисом: TypeScript, JavaScript, Java, C#, Go.
 
 > **Идентификатор:** `crates_ci-core_analysis_lang_brace`
 > **Теги:** Rust (Cargo), crates_ci-core_analysis_lang_brace
