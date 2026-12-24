@@ -1066,7 +1066,7 @@ impl Scan {
 pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Member> {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let (lang, flavor) = match ext.as_str() {
+    let (lang, mut flavor) = match ext.as_str() {
         "go" => (Lang::Go, Flavor::brace(&ext)),
         "java" | "cs" => (Lang::Jvm, Flavor::brace(&ext)),
         "kt" | "kts" => (Lang::Kotlin, Flavor::kotlin()),
@@ -1077,6 +1077,7 @@ pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Memb
         _ if listed(SCRIPT_EXTENSIONS, &ext) => (Lang::Script, Flavor::brace(&ext)),
         _ => return Vec::new(),
     };
+    flavor.triple_quotes |= ext == "java";
     let text: Vec<char> = blank(source, flavor, true).chars().collect();
     // A blanked literal is neither a blank nor a name: it ends a line like any value.
     let code: Vec<char> = blank(source, flavor, false)
@@ -1512,6 +1513,8 @@ mod tests {
             // The later variants of a union take the visibility of the alias.
             ("ts", "type A =\n  | { a: string }\n  | { b: string }\nexport function g() {}\n", &["export function g()"]),
             ("ts", "type A = { a: string };\nexport { A }\n", &["type A =", "type A = > a: string", "export { A }"]),
+            // Java text blocks are literals.
+            ("java", "public interface A {\n    String Q = \"\"\"\n        update a; run size;\n        \"\"\";\n}\n", &["public interface A", "public interface A > String Q"]),
             // Test-only Rust items.
             ("rs", "#[cfg(test)]\nuse x::Y;\n\npub fn run() {}\n", &["pub fn run()"]),
             ("rs", "#[allow(x)]\n#[cfg(test)]\npub fn a() {}\npub fn run() {}\n", &["pub fn run()"]),
