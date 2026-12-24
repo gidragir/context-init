@@ -1152,8 +1152,9 @@ fn recovery_waits_for_the_sources_and_leaves_a_damaged_index_alone() {
     assert!(diff_of(&before, &snapshot(&main.project)).is_empty());
 }
 
-/// Leaves the main checkout on `two` after a finished conflicting rebase onto `one`, which
-/// keeps `REBASE_HEAD` behind, and adds `three` with a description written by hand.
+/// Leaves the main checkout on `two` after a finished conflicting rebase onto `one` with a
+/// stale `REBASE_HEAD`, and adds `three` with a description written by hand. Older Git keeps
+/// that file, newer Git (seen in 2.98) removes it, so it is put back here.
 fn after_a_finished_rebase(tag: &str) -> (Sandbox, Vec<Place>) {
     let (sb, places) = two_branches_in_one_subsystem(tag);
     let main = &places[0];
@@ -1163,10 +1164,12 @@ fn after_a_finished_rebase(tag: &str) -> (Sandbox, Vec<Place>) {
     });
     sb.git(&main.repo, &["switch", "-q", "two"]);
     git_conflicts(&sb, &main.repo, &["rebase", "one"]);
+    let rebase_head = main.repo.join(".git/REBASE_HEAD");
+    let stale = fs::read(&rebase_head).unwrap();
     update_ok(&sb, main);
     sb.git(&main.repo, &["add", "-A"]);
     sb.git(&main.repo, &["rebase", "--continue"]);
-    assert!(main.repo.join(".git/REBASE_HEAD").is_file());
+    fs::write(&rebase_head, stale).unwrap();
     (sb, places)
 }
 
