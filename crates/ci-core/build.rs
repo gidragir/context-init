@@ -1,4 +1,8 @@
-//! Exposes the VCS build stamp as `CONTEXT_INIT_BUILD` (`<short sha>[-dirty]`, `unknown` on any error).
+//! Exposes the VCS build stamp as `CONTEXT_INIT_BUILD` (`<short sha>[-dirty]`, `unknown` on any error)
+//! and the fingerprint of `src` as `CONTEXT_INIT_SOURCE_FINGERPRINT`.
+
+#[path = "fingerprint.rs"]
+mod fingerprint;
 
 use std::process::Command;
 
@@ -10,6 +14,10 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    let sources = fingerprint::sources_fingerprint(std::path::Path::new("src"))
+        .expect("the crate sources are readable");
+    println!("cargo:rustc-env=CONTEXT_INIT_SOURCE_FINGERPRINT={sources}");
+    println!("cargo:rerun-if-changed=src");
     let build = match git(&["rev-parse", "--short", "HEAD"]).filter(|s| !s.is_empty()) {
         Some(sha) => match git(&["status", "--porcelain"]) {
             Some(status) if !status.is_empty() => format!("{sha}-dirty"),

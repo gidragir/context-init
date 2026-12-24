@@ -9,7 +9,7 @@
 //! Entries of levels 2 and 3 are keyed by `(len, modified_nanos)`. A file modified less than
 //! [`RACY_WINDOW_NANOS`] before its entry was recorded may have changed again within the
 //! mtime granularity, so its content is re-hashed (`sha2::Sha256`) before the entry is used.
-//! Disk entries also carry `ci_core::VERSION`; any mismatch, a missing or corrupted file is a
+//! Disk entries also carry [`CACHE_VERSION`]; any mismatch, a missing or corrupted file is a
 //! plain cache miss.
 
 use crate::analysis::scan::{has_binary_extension, header_is_binary};
@@ -220,6 +220,14 @@ struct DiskFile {
     entries: BTreeMap<String, CachedFileEntry>,
 }
 
+/// Key of the disk cache: the package version and the fingerprint of the crate sources, so
+/// two builds of one version with different analysis code never share metrics.
+const CACHE_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "+",
+    env!("CONTEXT_INIT_SOURCE_FINGERPRINT")
+);
+
 /// Persistent per-project metrics at `<cache_dir>/<project_hash>/metrics_v2.json`.
 #[derive(Debug)]
 pub struct DiskMetricsCache {
@@ -232,9 +240,9 @@ pub struct DiskMetricsCache {
 }
 
 impl DiskMetricsCache {
-    /// Loads the cache of `root` from `cache_dir` for the running `ci_core::VERSION`.
+    /// Loads the cache of `root` from `cache_dir` for the running [`CACHE_VERSION`].
     pub fn load(cache_dir: &Path, root: &Path) -> Self {
-        Self::load_with_version(cache_dir, root, crate::VERSION)
+        Self::load_with_version(cache_dir, root, CACHE_VERSION)
     }
 
     /// [`DiskMetricsCache::load`] from [`StoragePaths::cache_dir`].
@@ -589,7 +597,7 @@ impl AnalyzedFileCache {
                     len,
                     modified_nanos: modified,
                     sha256_hex: c.sha256_hex.to_string(),
-                    ci_core_version: crate::VERSION.to_string(),
+                    ci_core_version: CACHE_VERSION.to_string(),
                     recorded_nanos: 0,
                     metrics: FileMetrics::from_bytes(rel, &c.bytes),
                 },
@@ -663,7 +671,7 @@ mod tests {
 
         let reloaded = DiskMetricsCache::load(cache_dir.path(), root);
         let entry = reloaded.entry("src/lib.rs").expect("persisted entry");
-        assert_eq!(entry.ci_core_version, crate::VERSION);
+        assert_eq!(entry.ci_core_version, CACHE_VERSION);
         assert_eq!(entry.len, original.len() as u64);
         assert_eq!(entry.metrics.bpe_tokens, Some(count_tokens(original)));
 
@@ -695,6 +703,13 @@ mod tests {
         // Another ci-core version invalidates the whole file.
         let other = DiskMetricsCache::load_with_version(cache_dir.path(), root, "0.0.0-other");
         assert!(other.is_empty());
+
+        // So does a file keyed by the package version alone: the analysis code may differ.
+        let plain = DiskMetricsCache::load_with_version(cache_dir.path(), root, crate::VERSION);
+        let plain = AnalyzedFileCache::with_disk(root, plain);
+        assert_eq!(plain.lines("src/lib.rs"), 1);
+        plain.save().unwrap();
+        assert!(DiskMetricsCache::load(cache_dir.path(), root).is_empty());
 
         // A corrupted file is a cache miss, never an error.
         fs::write(&expected, "{not json").unwrap();
