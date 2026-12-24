@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::detector::SOURCE_CODE_EXTENSIONS;
 use crate::analysis::lang::adapter_for_ext;
 use crate::analysis::pack::{is_safe_source, validate_file_patterns};
 use crate::storage::L0Index;
@@ -257,7 +258,7 @@ pub struct Coverage {
     /// Source files of languages without a graph, per extension.
     pub unsupported: BTreeMap<String, usize>,
     /// Files that could not be read.
-    pub unreadable: usize,
+    pub unreadable: Vec<String>,
 }
 
 impl SymbolGraph {
@@ -267,13 +268,11 @@ impl SymbolGraph {
         let mut sources = Vec::new();
         for path in files {
             let ext = path.rsplit_once('.').map_or("", |p| p.1);
-            let Some(adapter) = adapter_for_ext(ext) else {
-                continue;
-            };
-            let graph = adapter.extract_references("", ext, &[]).is_some();
-            if graph {
+            let adapter =
+                adapter_for_ext(ext).filter(|a| a.extract_references("", ext, &[]).is_some());
+            if let Some(adapter) = adapter {
                 sources.push((path.as_str(), ext, adapter));
-            } else {
+            } else if SOURCE_CODE_EXTENSIONS.contains(&ext) {
                 *unsupported.entry(ext.to_string()).or_default() += 1;
             }
         }
@@ -306,6 +305,10 @@ impl SymbolGraph {
             let joined = parts.into_iter().map(|h| h.join().unwrap_or_default());
             joined.flatten().collect()
         });
+        // What was wanted and is not there could not be read.
+        let read: HashSet<&str> = data.iter().map(|f| f.rel_path.as_str()).collect();
+        let lost = sources.iter().filter(|s| !read.contains(s.0));
+        let unreadable = lost.map(|s| s.0.to_string()).collect();
         let subsystems = index.iter().flat_map(|i| &i.subsystems);
         let mut graph = Self::from_files(data);
         graph.subsystems = subsystems
@@ -315,8 +318,7 @@ impl SymbolGraph {
             })
             .collect();
         graph.coverage.unsupported = unsupported;
-        // What was wanted and is not there could not be read.
-        graph.coverage.unreadable = sources.len() - graph.coverage.files;
+        graph.coverage.unreadable = unreadable;
         graph
     }
 
@@ -396,7 +398,8 @@ impl SymbolGraph {
             .symbol
             .trim()
             .trim_end_matches("()")
-            .replace('.', "::");
+            .replace('.', "::")
+            .replace("r#", "");
         let parts: Vec<&str> = symbol.split("::").filter(|p| !p.is_empty()).collect();
         let named = parts.last().and_then(|name| self.named.get(*name));
         let matches: Vec<usize> = named
@@ -410,7 +413,7 @@ impl SymbolGraph {
                 let fits =
                     asked.len() <= full.clone().count() && asked.zip(full).all(|(a, b)| a == b);
                 fits && query.file.as_deref().is_none_or(|wanted| {
-                    let head = n.file.strip_suffix(wanted.trim());
+                    let head = n.file.strip_suffix(wanted.trim().trim_start_matches("./"));
                     head.is_some_and(|h| h.is_empty() || h.ends_with('/'))
                 })
             })
@@ -511,10 +514,8 @@ impl SymbolGraph {
         let mut trait_callers = 0;
         let declared = self.declarations(root).filter(|_| callers && !through);
         let targets = declared.flat_map(|node| self.targets(node));
-        for e in targets
-            .filter(|&to| done.insert(to))
-            .flat_map(|to| self.calls_to(to))
-        {
+        let new = targets.filter(|&to| done.insert(to));
+        for e in new.flat_map(|to| self.calls_to(to)) {
             match trusted(e.tier) {
                 true => trait_callers += 1,
                 false => hidden += 1,

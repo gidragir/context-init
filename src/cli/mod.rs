@@ -135,7 +135,7 @@ enum Commands {
     Pack(pack::PackArgs),
     /// Who calls a Rust function, what it calls, what a change can reach
     ///
-    /// Not seen: calls inside macro bodies, operators, function names in attributes.
+    /// Not seen: calls inside macro_rules! bodies, operators, function names in attributes.
     /// A function passed as a value counts as a call.
     Graph(graph::GraphArgs),
     /// Run the MCP server on stdio

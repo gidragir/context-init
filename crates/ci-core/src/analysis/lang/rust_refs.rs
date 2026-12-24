@@ -252,20 +252,18 @@ impl<'a> Scanner<'a> {
     fn bind(&mut self, name: &'a str, value: Option<Receiver>, temp: bool) {
         self.locals.entry(name).or_default().push(value);
         let frame = self.top();
-        if temp {
-            frame.temp.push(name);
+        let names = if temp {
+            &mut frame.temp
         } else {
-            frame.bound.push(name);
-        }
+            &mut frame.bound
+        };
+        names.push(name);
     }
 
     fn unbind(&mut self, names: Vec<&'a str>) {
         for name in names {
             if let Some(stack) = self.locals.get_mut(name) {
                 stack.pop();
-                if stack.is_empty() {
-                    self.locals.remove(name);
-                }
             }
         }
     }
@@ -493,10 +491,9 @@ impl<'a> Scanner<'a> {
     /// The signature after `fn name`: parameters with their types, and the result type.
     fn signature(&mut self) -> (Vec<Let<'a>>, Option<String>) {
         self.own = self.generics();
-        let params = if self.eat("(") {
-            self.params(")")
-        } else {
-            Vec::new()
+        let params = match self.eat("(") {
+            true => self.params(")"),
+            false => Vec::new(),
         };
         let ret = self.eat("->").then(|| self.until(&["{", "where"]));
         if self.eat("where") {
@@ -557,9 +554,8 @@ impl<'a> Scanner<'a> {
 
     /// Scans a `fn`, `const` or `static` declaration.
     fn declaration(&mut self, kind: &str) {
-        self.cur = None;
-        self.ended = false;
         self.frames.clear();
+        self.reset();
         self.locals = HashMap::new();
         self.own = HashSet::new();
         self.skip_attributes();
@@ -614,14 +610,10 @@ impl<'a> Scanner<'a> {
         self.pos += 1;
         match t {
             "{" => self.open_block(previous),
-            "(" => {
-                let kind = if self.ended {
-                    Kind::Value(None)
-                } else {
-                    Kind::Group
-                };
-                self.open(kind);
-            }
+            "(" => self.open(match self.ended {
+                true => Kind::Value(None),
+                false => Kind::Group,
+            }),
             "[" => {
                 let element = step(self.cur.take(), Step::Elem);
                 self.open(Kind::Index(element));

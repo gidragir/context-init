@@ -21,13 +21,8 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
             list(graph, five, places.len(), &mut out);
         } else {
             let files = count(graph.coverage.files, "Rust file");
-            out += &format!("no function or type `{symbol}` in {files}\n");
-        }
-        let other = graph.coverage.unsupported.iter();
-        let other: Vec<String> = other.map(|(ext, n)| format!("{n} .{ext}")).collect();
-        if !other.is_empty() {
-            let other = other.join(", ");
-            out += &format!("the graph covers Rust only; not covered: {other}: use rg\n");
+            out += &format!("no function or type `{symbol}` in {files} ");
+            out += &format!("(functions inside functions are not listed); try rg -nw {name}\n");
         }
     } else if answer.total > 3 {
         out += &format!("{} declarations of `{name}`\n", answer.total);
@@ -40,9 +35,19 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
             section(graph, query, m, &mut out);
         }
     }
-    let unreadable = graph.coverage.unreadable;
-    if unreadable > 0 {
-        out += &format!("{} could not be read\n", count(unreadable, "file"));
+    // Callers may also be in the files that the graph does not read.
+    let alone = |m: &Match| m.hops.is_empty() && graph.nodes[m.node].kind == "fn";
+    let callers = query.mode != QueryMode::Callees && answer.total <= 3;
+    let other = graph.coverage.unsupported.iter();
+    let other: Vec<String> = other.map(|(ext, n)| format!("{n} .{ext}")).collect();
+    let unseen = answer.total == 0 || callers && answer.matches.iter().any(alone);
+    if unseen && !other.is_empty() {
+        let other = other.join(", ");
+        out += &format!("the graph covers Rust only; not read: {other}\n");
+    }
+    if let Some(first) = graph.coverage.unreadable.first() {
+        let files = count(graph.coverage.unreadable.len(), "file");
+        out += &format!("{files} could not be read, e.g. {first}\n");
     }
     out
 }
@@ -69,19 +74,14 @@ fn list(g: &SymbolGraph, nodes: impl Iterator<Item = usize>, total: usize, out: 
     }
 }
 
-fn mark(tier: ResolutionTier, weak: &mut bool) -> String {
+fn mark(tier: ResolutionTier) -> String {
     let low = tier.confidence() < 0.90;
-    *weak |= low;
     let mark = low.then(|| format!(" ~{:.2}", tier.confidence()));
     mark.unwrap_or_default()
 }
 
-fn joined<'a>(lines: impl IntoIterator<Item = &'a usize>) -> String {
-    lines
-        .into_iter()
-        .map(|l| l.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
+fn joined(lines: impl Iterator<Item = usize>) -> String {
+    lines.map(|l| l.to_string()).collect::<Vec<_>>().join(",")
 }
 
 fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String) {
@@ -115,8 +115,7 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
         if counted(hop) {
             tested.extend(hop.lines.iter().map(|&l| (file, l)));
         }
-        let place = places.entry(file);
-        let place = place.or_insert((BTreeSet::new(), hop.tier));
+        let place = places.entry(file).or_insert((BTreeSet::new(), hop.tier));
         place.0.extend(&hop.lines);
         place.1 = place.1.min(hop.tier);
     }
@@ -129,7 +128,9 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
         *out += &format!("no certain {what}\n");
     } else if m.hops.is_empty() {
         let files = count(graph.coverage.files, "Rust file");
-        *out += &format!("no {what} found in {files}\n");
+        let unread = ["; macro_rules! bodies and attributes are not read", ""];
+        let unread = unread[usize::from(callees)];
+        *out += &format!("no {what} found in {files}{unread}\n");
     } else {
         if impact {
             let depth = query.depth.clamp(1, MAX_DEPTH);
@@ -153,10 +154,12 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
     let mut by: Vec<_> = by.into_iter().collect();
     by.sort_by_key(|s| std::cmp::Reverse(s.1));
     if impact && !by.is_empty() {
+        let unlisted = reached.len() - by.iter().map(|s| s.1).sum::<usize>();
+        by.extend((unlisted > 0).then_some(("unlisted", unlisted)));
         let by: Vec<String> = by.iter().map(|(s, n)| format!("{s} {n}")).collect();
         *out += &format!("subsystems: {}\n", by.join(", "));
     }
-    let mut weak = false;
+    let weak = m.hops.iter().any(|h| !mark(h.tier).is_empty());
     let (mut at_depth, mut at_file) = (1, "");
     for hop in shown {
         let n = &graph.nodes[hop.node];
@@ -168,12 +171,11 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
             at_file = &n.file;
             *out += &format!("{at_file}\n");
         }
-        let lines = joined(&hop.lines);
+        let (lines, mark) = (joined(hop.lines.iter().copied()), mark(hop.tier));
         *out += &match callees {
-            true => format!("  {} {} ({lines})", label(n), n.line),
-            false => format!("  {} {lines}", label(n)),
+            true => format!("  {} {} ({lines}){mark}", label(n), n.line),
+            false => format!("  {} {lines}{mark}", label(n)),
         };
-        *out += &mark(hop.tier, &mut weak);
         if hop.depth > 1 {
             let via = &graph.nodes[hop.via];
             let test = ["", " (in tests)"][usize::from(via.is_test && !callees)];
@@ -184,30 +186,33 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
     if !places.is_empty() {
         *out += ["tests\n", "tests, all depths\n"][usize::from(!tests.iter().all(|h| counted(h)))];
         for (file, (lines, tier)) in places {
-            let lines = joined(&lines);
-            *out += &format!("  {file} {lines}{}\n", mark(tier, &mut weak));
+            *out += &format!("  {file} {}{}\n", joined(lines.into_iter()), mark(tier));
         }
     }
     if weak {
         *out += "~ marks the confidence of a match by name, not by type or import\n";
     }
     if m.hidden > 0 {
-        let hidden = count(m.hidden, "uncertain use");
-        *out += &format!("hidden: {hidden}, e.g. on a receiver of unknown type; --min-confidence 0.4 shows them\n");
+        let (hidden, min) = (count(m.hidden, "use"), query.min_confidence);
+        let hint = ["", "; --min-confidence 0.4 shows them"][usize::from(min > 0.4)];
+        *out += &format!("hidden: {hidden} below confidence {min}, ");
+        *out += &format!("e.g. on a receiver of unknown type{hint}\n");
     }
     if callees {
         return;
     }
-    let declared = graph.declarations(m.node).next();
-    if let Some(declared) = declared.filter(|_| m.trait_callers > 0) {
-        let calls = count(m.trait_callers, "call");
-        let declared = label(&graph.nodes[declared]);
-        *out += &format!("also called through the trait: {calls}, see graph {declared}\n");
-    } else if let Some(t) = root.trait_name.as_ref().filter(|_| m.hops.is_empty()) {
-        *out += &format!("implements `{t}`: calls through the trait may not be seen\n");
+    match &root.trait_name {
+        Some(t) if m.trait_callers > 0 => {
+            let (calls, name) = (count(m.trait_callers, "call"), &root.name);
+            *out += &format!("also called through the trait: {calls}, see graph {t}::{name}\n");
+        }
+        Some(t) if m.hops.is_empty() || graph.declarations(m.node).next().is_none() => {
+            *out += &format!("implements `{t}`: calls through the trait may not be seen\n");
+        }
+        _ => {}
     }
     if m.hops.is_empty() && root.is_public {
-        *out += "public: code outside this repository may call it\n";
+        *out += "if exported, code outside this repository may call it\n";
     }
 }
 
@@ -287,17 +292,17 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
         )]);
         let hidden = ask(&g, "S::save", QueryMode::Callers);
         assert!(hidden.contains("no certain callers\n"), "{hidden}");
-        assert!(hidden.contains("hidden: 1 uncertain use, e.g. on a receiver of unknown type; --min-confidence 0.4 shows them\n"), "{hidden}");
-        assert!(hidden.contains("public: code outside"), "{hidden}");
+        assert!(hidden.contains("hidden: 1 use below confidence 0.6, e.g. on a receiver of unknown type; --min-confidence 0.4 shows them\n"), "{hidden}");
+        assert!(hidden.contains("if exported, code outside"), "{hidden}");
         let none = ask(&g, "go", QueryMode::Callers);
-        assert!(none.contains("no callers found in 1 Rust file\n"), "{none}");
+        assert!(none.contains("no callers found in 1 Rust file; macro_rules! bodies and attributes are not read\n"), "{none}");
         let ty = ask(&g, "S", QueryMode::Callers);
         assert!(ty.contains("the graph links functions"), "{ty}");
         assert!(ty.contains("a/src/lib.rs:3 S::save\n"), "{ty}");
         assert!(ty.contains("rg -nw S\n"), "{ty}");
         assert_eq!(
             ask(&g, "nope", QueryMode::Callers),
-            "no function or type `nope` in 1 Rust file\n"
+            "no function or type `nope` in 1 Rust file (functions inside functions are not listed); try rg -nw nope\n"
         );
         let near = ask(&g, "Z::save", QueryMode::Callers);
         assert!(near.contains("a/src/lib.rs:3 S::save\n"), "{near}");
@@ -412,5 +417,102 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
             "{text}"
         );
         assert!(text.ends_with("new\nnarrow with Type::new or --file <path>\n"));
+    }
+
+    fn ask_at(g: &SymbolGraph, symbol: &str, mode: QueryMode, min_confidence: f64) -> String {
+        let query = GraphQuery {
+            symbol: symbol.into(),
+            file: None,
+            mode,
+            depth: 1,
+            min_confidence,
+        };
+        render(g, &query, &g.query(&query).unwrap())
+    }
+
+    #[test]
+    fn the_hidden_line_is_true_for_the_threshold_in_use() {
+        let source = "struct S;\nimpl S {\n    fn save(&self) {}\n}\nstruct T;\nimpl T {\n    \
+                      fn save(&self) {}\n}\nfn go(x: X) {\n    x.save();\n}\n";
+        let g = graph(&[("a/src/lib.rs", source)]);
+        let text = ask_at(&g, "S::save", QueryMode::Callers, 0.5);
+        assert!(
+            text.contains("hidden: 1 use below confidence 0.5, e.g. on a receiver of unknown type; --min-confidence 0.4 shows them\n"),
+            "{text}"
+        );
+        let text = ask_at(&g, "go", QueryMode::Callees, 0.6);
+        assert!(text.contains("no certain callees\n"), "{text}");
+        let text = ask_at(&g, "S::save", QueryMode::Callees, 0.6);
+        assert!(text.contains("no callees found in 1 Rust file\n"), "{text}");
+        let text = ask_at(&g, "S::save", QueryMode::Callers, 0.95);
+        assert!(text.contains("below confidence 0.95, "), "{text}");
+        let low = ask_at(&g, "S::save", QueryMode::Callers, 0.4);
+        assert!(!low.contains("hidden:"), "{low}");
+    }
+
+    #[test]
+    fn an_external_trait_is_mentioned_next_to_callers_too() {
+        let source =
+            "struct S;\nimpl From<u8> for S {\n    fn from(x: u8) -> S {\n        S\n    }\n}\n\
+                      fn go() {\n    S::from(1);\n}\n";
+        let text = ask(
+            &graph(&[("a/src/lib.rs", source)]),
+            "S::from",
+            QueryMode::Callers,
+        );
+        assert!(text.contains("  go 8\n"), "{text}");
+        assert!(
+            text.contains("implements `From`: calls through the trait may not be seen\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn files_that_are_not_read_are_named() {
+        let mut g = graph(&[(
+            "a/src/lib.rs",
+            "fn lone() {}\nfn used() {}\nfn go() {\n    used();\n}\n",
+        )]);
+        g.coverage.unsupported = [("java".to_string(), 1), ("vue".to_string(), 2)].into();
+        g.coverage.unreadable = vec!["src/a.rs".into(), "src/b.rs".into()];
+        let line = "the graph covers Rust only; not read: 1 .java, 2 .vue\n";
+        for symbol in ["lone", "nope"] {
+            let text = ask(&g, symbol, QueryMode::Callers);
+            assert!(text.contains(line), "{symbol}: {text}");
+            assert!(
+                text.ends_with("2 files could not be read, e.g. src/a.rs\n"),
+                "{text}"
+            );
+        }
+        for (symbol, mode) in [("used", QueryMode::Callers), ("lone", QueryMode::Callees)] {
+            let text = ask(&g, symbol, mode);
+            assert!(!text.contains("Rust only"), "{symbol}: {text}");
+        }
+    }
+
+    #[test]
+    fn impact_counts_what_no_subsystem_lists() {
+        let mut g = graph(&[
+            (
+                "a/src/lib.rs",
+                "pub fn leaf() {}\nfn near() {\n    leaf();\n}\n",
+            ),
+            ("b/src/lib.rs", "fn one() {\n    a::leaf();\n}\n"),
+        ]);
+        g.subsystems.remove("b/src/lib.rs");
+        let text = ask(&g, "leaf", QueryMode::Impact);
+        assert!(text.contains("subsystems: a 1, unlisted 1\n"), "{text}");
+    }
+
+    #[test]
+    fn a_leading_dot_and_a_raw_prefix_are_not_part_of_a_name() {
+        let g = graph(&[(
+            "a/src/lib.rs",
+            "fn r#match() {}\nfn go() {\n    r#match();\n}\n",
+        )]);
+        for (symbol, file) in [("r#match", None), ("match", Some("./a/src/lib.rs"))] {
+            let text = ask_file(&g, symbol, QueryMode::Callers, file);
+            assert!(text.contains("  go 3\n"), "{symbol}: {text}");
+        }
     }
 }

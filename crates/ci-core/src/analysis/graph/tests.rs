@@ -354,14 +354,23 @@ fn build_reads_safe_files_and_counts_the_rest() {
     std::fs::write(dir.path().join("lib.rs"), "fn a() {}\nfn b() { a(); }\n").unwrap();
     std::fs::write(dir.path().join("x.ts"), "function f() {}\n").unwrap();
     std::fs::write(dir.path().join("bad.rs"), [0xff, 0xfe]).unwrap();
-    let files = ["lib.rs", "x.ts", "bad.rs", "gone.rs", "README.md"].map(str::to_string);
+    let files = [
+        "lib.rs",
+        "x.ts",
+        "y.java",
+        "z.vue",
+        "bad.rs",
+        "gone.rs",
+        "README.md",
+    ]
+    .map(str::to_string);
     let g = SymbolGraph::build(dir.path(), &files, None);
     assert_eq!(g.edges().count(), 1);
-    let count = |ext: &str, n| BTreeMap::from([(ext.to_string(), n)]);
+    let count = |exts: [&str; 3]| BTreeMap::from(exts.map(|ext| (ext.to_string(), 1)));
     let coverage = Coverage {
         files: 1,
-        unsupported: count("ts", 1),
-        unreadable: 2,
+        unsupported: count(["java", "ts", "vue"]),
+        unreadable: ["bad.rs", "gone.rs"].map(str::to_string).to_vec(),
     };
     assert_eq!(g.coverage, coverage);
 }

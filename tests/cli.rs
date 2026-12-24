@@ -3149,7 +3149,7 @@ fn cli_graph_modes_without_knowledge_base() {
     assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
     let missing = sb.run(&["graph", "view"]);
     assert!(
-        stdout(&missing).contains("not covered: 1 .ts: use rg"),
+        stdout(&missing).contains("not read: 1 .ts"),
         "{}",
         stdout(&missing)
     );
@@ -3185,6 +3185,8 @@ fn cli_graph_pages_and_checks_arguments() {
         ["graph", "mid", "--cursor", cursor],
         ["graph", "top", "--file", "../lib.rs"],
         ["graph", "top", "--file", "/etc/hosts"],
+        ["graph", "top", "--depth", "0"],
+        ["graph", "top", "--depth", "6"],
     ] {
         assert!(!sb.run(&args).status.success(), "{args:?}");
     }
@@ -3197,5 +3199,25 @@ fn cli_graph_pages_and_checks_arguments() {
         assert!(!out.status.success(), "{}", stdout(&out));
     }
     let help = stdout(&sb.run(&["graph", "--help"]));
-    assert!(help.contains("macro bodies"), "{help}");
+    assert!(help.contains("macro_rules! bodies"), "{help}");
+}
+
+#[test]
+fn cli_graph_refuses_a_file_and_says_when_it_searched_a_part() {
+    let sb = graph_project("graph_part");
+    let file = sb.run(&["graph", "leaf", "src/lib.rs"]);
+    assert!(!file.status.success(), "{}", stdout(&file));
+    assert!(
+        stderr(&file).contains("is a file, not a project directory"),
+        "{}",
+        stderr(&file)
+    );
+    let part = "searched only src, not the whole repository";
+    let below = stdout(&sb.run(&["graph", "leaf", "src"]));
+    assert!(below.trim_end().ends_with(part), "{below}");
+    let whole = stdout(&sb.run(&["graph", "leaf"]));
+    assert!(!whole.contains("searched only"), "{whole}");
+    fs::remove_dir_all(sb.project().join(".git")).unwrap();
+    let plain = stdout(&sb.run(&["graph", "leaf", "src"]));
+    assert!(!plain.contains("searched only"), "{plain}");
 }
