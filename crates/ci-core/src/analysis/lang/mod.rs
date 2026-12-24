@@ -7,6 +7,7 @@ pub mod mdo;
 mod members;
 mod python;
 mod rust;
+mod rust_refs;
 mod text;
 
 use std::path::Path;
@@ -20,6 +21,7 @@ use members::{Member, MEMBER};
 pub use python::PythonAdapter;
 pub use rust::RustAdapter;
 
+use crate::analysis::graph::ExtractedReferences;
 use crate::analysis::pack::CompressOptions;
 
 /// Marker that replaces an elided body in compressed sources.
@@ -81,6 +83,18 @@ pub trait LanguageAdapter: Send + Sync {
     fn extract_symbol_spans(&self, source: &str, ext: &str) -> Vec<SymbolSpan> {
         let _ = (source, ext);
         Vec::new()
+    }
+
+    /// Imports, references and declared types of `source`, whose declarations are `spans`;
+    /// `None` when there is no symbol graph for the language.
+    fn extract_references(
+        &self,
+        source: &str,
+        ext: &str,
+        spans: &[SymbolSpan],
+    ) -> Option<ExtractedReferences> {
+        let _ = (source, ext, spans);
+        None
     }
 }
 

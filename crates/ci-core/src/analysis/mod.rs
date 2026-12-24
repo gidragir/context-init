@@ -5,6 +5,7 @@ pub mod cache;
 pub mod detector;
 pub mod file_kind;
 pub mod generator;
+pub mod graph;
 pub mod lang;
 pub mod pack;
 pub mod recover;
