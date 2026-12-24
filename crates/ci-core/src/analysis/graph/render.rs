@@ -36,7 +36,7 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
         }
     }
     // Callers may also be in the files that the graph does not read.
-    let alone = |m: &Match| m.hops.is_empty() && graph.nodes[m.node].kind == "fn";
+    let alone = |m: &Match| m.hops.len() + m.hidden == 0 && graph.nodes[m.node].kind == "fn";
     let callers = query.mode != QueryMode::Callees && answer.total <= 3;
     let other = graph.coverage.unsupported.iter();
     let other: Vec<String> = other.map(|(ext, n)| format!("{n} .{ext}")).collect();
@@ -434,8 +434,10 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
     fn the_hidden_line_is_true_for_the_threshold_in_use() {
         let source = "struct S;\nimpl S {\n    fn save(&self) {}\n}\nstruct T;\nimpl T {\n    \
                       fn save(&self) {}\n}\nfn go(x: X) {\n    x.save();\n}\n";
-        let g = graph(&[("a/src/lib.rs", source)]);
+        let mut g = graph(&[("a/src/lib.rs", source)]);
+        g.coverage.unsupported = [("java".to_string(), 1)].into();
         let text = ask_at(&g, "S::save", QueryMode::Callers, 0.5);
+        assert!(!text.contains("Rust only"), "{text}");
         assert!(
             text.contains("hidden: 1 use below confidence 0.5, e.g. on a receiver of unknown type; --min-confidence 0.4 shows them\n"),
             "{text}"
