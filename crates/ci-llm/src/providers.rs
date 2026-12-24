@@ -271,6 +271,7 @@ impl LlmProvider for OllamaProvider {
                 schema_error: false,
                 timed_out: true,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in: est_tokens_in,
             }));
         }
@@ -311,6 +312,7 @@ impl LlmProvider for OllamaProvider {
                         schema_error: false,
                         timed_out: true,
                         budget_exceeded: false,
+                        empty_reply: false,
                         tokens_in: est_tokens_in,
                     }));
                 }
@@ -330,6 +332,7 @@ impl LlmProvider for OllamaProvider {
                 schema_error: true,
                 timed_out: false,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in: est_tokens_in,
             })
         })?;
@@ -348,6 +351,7 @@ impl LlmProvider for OllamaProvider {
                 schema_error: true,
                 timed_out: false,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in: est_tokens_in,
             }));
         };
@@ -522,6 +526,7 @@ impl LlmProvider for CommandProvider {
                 schema_error: false,
                 timed_out: true,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in: est_tokens_in,
             }));
         }
@@ -603,6 +608,7 @@ impl LlmProvider for CommandProvider {
                                 schema_error: false,
                                 timed_out: true,
                                 budget_exceeded: false,
+                                empty_reply: false,
                                 tokens_in: est_tokens_in,
                             }));
                         }

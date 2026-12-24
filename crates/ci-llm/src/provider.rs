@@ -214,7 +214,7 @@ impl LlmProvider for Arc<dyn LlmProvider> {
 
 /// Structured error metadata propagated across decorators so telemetry accurately captures
 /// retry counts, schema validation errors, timeouts, and token budgets even on failure.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 pub struct LlmExecutionError {
     /// Human-readable error summary.
     pub message: String,
@@ -226,6 +226,8 @@ pub struct LlmExecutionError {
     pub timed_out: bool,
     /// Whether the failure was caused by exceeding `max_input_tokens`.
     pub budget_exceeded: bool,
+    /// Whether the model replied with nothing but whitespace.
+    pub empty_reply: bool,
     /// Estimated input tokens at the time of failure.
     pub tokens_in: usize,
 }
@@ -246,6 +248,22 @@ pub fn inspect_execution_error(err: &anyhow::Error) -> Option<&LlmExecutionError
         }
     }
     None
+}
+
+/// Owned failure metadata of `err`: what its chain carries, else a guess from its text, so
+/// that errors of providers without metadata are still counted.
+pub(crate) fn execution_error_of(err: &anyhow::Error, req: &LlmRequest) -> LlmExecutionError {
+    if let Some(meta) = inspect_execution_error(err) {
+        return meta.clone();
+    }
+    let message = err.to_string();
+    let lower = message.to_ascii_lowercase();
+    LlmExecutionError {
+        schema_error: lower.contains("schema") || lower.contains("invalid json"),
+        tokens_in: estimate_request_tokens(req),
+        message,
+        ..LlmExecutionError::default()
+    }
 }
 
 /// Estimates the token count of a text snippet using a fast, deterministic heuristic
