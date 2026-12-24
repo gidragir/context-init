@@ -1,6 +1,5 @@
 use super::*;
 
-#[path = "metadata_fixture.rs"]
 mod metadata_fixture;
 
 /// [`discover_subsystems`] over the default scope of `root`.

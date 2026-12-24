@@ -104,6 +104,26 @@ fn push_masked(out: &mut String, chars: &[char]) {
 /// are replaced by spaces, char-for-char, so braces and keywords can be scanned safely and
 /// char columns map 1:1 onto the original lines.
 pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
+    blank(source, f, false)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `source` with comments replaced by spaces, char-for-char; literals stay.
+pub(crate) fn blank_comments(source: &str, f: Flavor) -> String {
+    blank(source, f, true)
+}
+
+fn push_literal(out: &mut String, chars: &[char], keep: bool) {
+    if keep {
+        out.extend(chars);
+    } else {
+        push_masked(out, chars);
+    }
+}
+
+fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
     let chars: Vec<char> = source.chars().collect();
     let at = |k: usize| chars.get(k).copied();
     let mut out = String::with_capacity(source.len());
@@ -234,7 +254,7 @@ pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
                 }
             }
             if taken > 0 {
-                push_masked(&mut out, &chars[i..i + taken]);
+                push_literal(&mut out, &chars[i..i + taken], keep_literals);
                 i += taken;
                 continue;
             }
@@ -248,7 +268,7 @@ pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
                         *d -= 1;
                     }
                 }
-                out.push(' ');
+                push_literal(&mut out, &[c], keep_literals);
                 i += 1;
                 continue;
             }
@@ -302,10 +322,10 @@ pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
             Some(Ctx::Template(_)) | None => {}
         }
         let end = (i + taken).min(chars.len());
-        push_masked(&mut out, &chars[i..end]);
+        push_literal(&mut out, &chars[i..end], keep_literals);
         i = end;
     }
-    out.lines().map(str::to_string).collect()
+    out
 }
 
 // ---------------------------------------------------------------------------------------
@@ -700,7 +720,7 @@ fn expr_end(masked: &[String], line: usize, col: usize) -> usize {
     limit.saturating_sub(1).max(line)
 }
 
-fn is_assign(chars: &[char], k: usize) -> bool {
+pub(crate) fn is_assign(chars: &[char], k: usize) -> bool {
     let next = chars.get(k + 1).copied();
     let prev = if k > 0 { Some(chars[k - 1]) } else { None };
     next != Some('=') && next != Some('>') && !prev.is_some_and(|p| "=!<>+-*/%&|^:".contains(p))
@@ -969,5 +989,14 @@ mod tests {
         let m = mask_code(src, Flavor::rust());
         assert_eq!(m[0].matches('{').count(), 1, "{m:?}");
         assert!(m[0].contains("<'a>"));
+    }
+
+    #[test]
+    fn blanking_comments_keeps_literals() {
+        let src = "const a = \"// x\"; // y\nconst b = `/* ${a /* c */} */`;\n/* d */\n";
+        assert_eq!(
+            blank_comments(src, Flavor::brace("ts")),
+            "const a = \"// x\";     \nconst b = `/* ${a        } */`;\n       \n"
+        );
     }
 }

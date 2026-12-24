@@ -21,8 +21,8 @@ impl LanguageAdapter for RustAdapter {
         extract_rust_symbols(source, false)
     }
 
-    fn extract_all_symbols(&self, source: &str, _ext: &str) -> Vec<String> {
-        extract_rust_symbols_within(source, true, usize::MAX)
+    fn public_signatures(&self, source: &str, _ext: &str) -> Vec<String> {
+        extract_rust_symbols_within(source, true, usize::MAX, true)
     }
 
     fn compress_source(&self, source: &str) -> String {

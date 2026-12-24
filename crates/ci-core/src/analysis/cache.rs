@@ -728,108 +728,206 @@ mod tests {
     }
 
     #[test]
-    fn symbols_digest_sees_every_public_symbol() {
+    fn symbols_digest_moves_only_with_public_declarations() {
+        const GO_RECEIVER: &str =
+            "type ID string\n\nfunc (i ID) Name(a int) string {\n\treturn \"x\"\n}\n";
+        const TS_CONST: &str = "export const LIMIT: number = 5\n\n// note\nfunction hidden(a: number) {\n  return a\n}\n";
+        const TS_CLASS: &str = "export class A {\n  run(a: number): void {\n    go(a)\n  }\n}\n";
+        const TS_ARROW: &str = "export const f = (a: number) => a + 1\n";
+        const TS_LIST: &str = "function a() {}\nfunction b() {}\nexport { a };\n";
+        const TS_FROM: &str = "export {\n  a,\n  b,\n} from './c'\nexport * from './d'\n";
+        const PY: &str =
+            "def f(a):  # note\n    return a\n\nclass _H:\n    def run(self):\n        pass\n";
+        const PY_CLASS: &str =
+            "def one(): return 1\nclass A:\n    def __init__(self):  # note\n        pass\n";
+        const PY_STRING: &str =
+            "def f():\n    x = \"\"\"\nselect 1\n\"\"\"\n    def inner(a):\n        return a\n";
+        const JAVA: &str = "public class A {\n    public int x = 1; // note\n    public void run() {\n        go(new Runnable() {\n            public void call(int a) {\n            }\n        });\n    }\n}\n";
+        const CS: &str =
+            "public class A\n{\n    private int y = 1;\n    public int X() => Compute(1);\n}\n";
+        const KT: &str = "fun a(): Int = 1 // note\nprivate fun b(x: Int) {\n}\nfun c() {\n    fun inner(x: Int) {\n    }\n}\n";
+        const BSL: &str =
+            "// Function V() Export\nFunction W(A) Export // note\n    Return 1;\nEndFunction\n";
+        const RS: &str = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\ntrait P {\n    fn p(&self);\n}\n";
+        const RS_TWO_NEW: &str = "pub struct A;\npub struct B;\nimpl A { pub fn new() -> Self { A } }\nimpl B { pub fn new() -> Self { B } }\n";
         let many: String = (0..40).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
-        assert_ne!(
-            digest_of("a.rs", &many),
-            digest_of("a.rs", &many.replace("f39()", "f39(x: u8)")),
-            "40th function"
+        let late = format!(
+            "{}{}def tail(a):\n    pass\n",
+            "def f():\n    pass\n".repeat(12),
+            "\n".repeat(200)
         );
-        let method = "pub struct S;\nimpl S {\n    pub fn m(&self) {}\n}\n";
-        assert_ne!(
-            digest_of("a.rs", method),
-            digest_of("a.rs", &method.replace("m(&self)", "m(&mut self)")),
-            "public method"
-        );
-        let first: String = (0..12)
-            .map(|i| format!("def f{i}():\n    pass\n"))
-            .collect();
-        let late = format!("{first}{}def tail(a):\n    pass\n", "\n".repeat(200));
-        assert_ne!(
-            digest_of("a.py", &late),
-            digest_of("a.py", &late.replace("tail(a)", "tail(a, b)")),
-            "Python function after line 200 and the 10th symbol"
-        );
-        let class = "class A:\n    def run(self):\n        pass\n";
-        assert_ne!(
-            digest_of("a.py", class),
-            digest_of("a.py", &class.replace("run(self)", "run(self, x)")),
-            "Python method"
-        );
-        let after_one_liner =
-            "def one(): return 1\nclass A:\n    def run(self):  # note\n        pass\n";
-        assert_ne!(
-            digest_of("a.py", after_one_liner),
-            digest_of(
-                "a.py",
-                &after_one_liner.replace("run(self)", "run(self, x)")
+
+        // (file, source, edited text, replacement, whether the digest changes)
+        let cases: &[(&str, &str, &str, &str, bool)] = &[
+            ("a.go", GO_RECEIVER, "a int", "a, b int", true),
+            ("a.go", GO_RECEIVER, "\"x\"", "\"y\"", false),
+            (
+                "a.go",
+                "type ID string\n\n// note\nfunc helper(a int) int {\n\treturn a\n}\n",
+                "// note",
+                "// other",
+                false,
             ),
-            "method after a one-line function"
-        );
-        for (name, source) in [
-            ("a.ts", "export default function f(a) {}\n"),
-            ("a.go", "func Serve(a int) {}\n"),
+            (
+                "a.go",
+                "type ID string\n\nfunc helper(a int) int {\n\treturn a\n}\n",
+                "a int",
+                "a, b int",
+                false,
+            ),
+            ("a.ts", TS_CONST, "LIMIT", "CAP", true),
+            ("a.ts", TS_CONST, ": number =", ": string =", true),
+            ("a.ts", TS_CONST, "= 5", "= 6", false),
+            ("a.ts", TS_CONST, "// note", "// other", false),
+            (
+                "a.ts",
+                TS_CONST,
+                "hidden(a: number)",
+                "hidden(b: number)",
+                false,
+            ),
+            (
+                "a.ts",
+                "export const L = 5; // note\n",
+                "note",
+                "other",
+                false,
+            ),
+            (
+                "a.ts",
+                "export const h: (a: string) => void = noop;\n",
+                "=> void",
+                "=> boolean",
+                true,
+            ),
+            (
+                "a.ts",
+                "export const C = memo((props: P) => {\n  go()\n})\n",
+                "props: P",
+                "props: Q",
+                true,
+            ),
+            (
+                "a.ts",
+                "export * from './b'\nconst x = 1\n",
+                "x = 1",
+                "x = 2",
+                false,
+            ),
+            (
+                "a.ts",
+                "/*\nexport function doc(a) {\n*/\nexport function real(a: number) {\n}\n",
+                "doc(a)",
+                "doc(b)",
+                false,
+            ),
+            ("a.ts", TS_CLASS, "a: number", "a: string", true),
+            ("a.ts", TS_CLASS, "go(a)", "go(a + 1)", false),
+            ("a.ts", TS_ARROW, "a: number", "a: string", true),
+            ("a.ts", TS_ARROW, "a + 1", "a + 2", false),
+            ("a.ts", TS_LIST, "export { a }", "export { a, b }", true),
+            ("a.ts", TS_FROM, "  b,\n", "  c,\n", true),
+            ("a.ts", TS_FROM, "'./d'", "'./e'", true),
+            ("a.ts", "export default f(1);\n", "f(1)", "f(2)", false),
+            (
+                "a.ts",
+                "export default function f(a) {}\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
+            ("a.py", PY, "# note", "# other", false),
+            ("a.py", PY, "f(a)", "f(a, b)", true),
+            ("a.py", PY, "run(self)", "run(self, x)", false),
+            ("a.py", PY, "_H", "_I", false),
+            ("a.py", "def f(): return 1\n", "return 1", "return 2", false),
+            (
+                "a.py",
+                PY_CLASS,
+                "__init__(self)",
+                "__init__(self, x)",
+                true,
+            ),
+            ("a.py", PY_CLASS, "# note", "# other", false),
+            ("a.py", PY_STRING, "inner(a)", "inner(b)", false),
+            (
+                "a.py",
+                "\"\"\"\nclass of things:\n\"\"\"\ndef f():\n    pass\n",
+                "of things",
+                "of stuff",
+                false,
+            ),
+            ("a.py", late.as_str(), "tail(a)", "tail(a, b)", true),
+            ("A.java", JAVA, "run()", "run(int a)", true),
+            ("A.java", JAVA, "call(int a)", "call(int b)", false),
+            ("A.java", JAVA, "// note", "// other", false),
+            ("A.java", "class Helper {\n}\n", "Helper", "Helper2", false),
             (
                 "A.java",
-                "public class A {\n    public void run(int a) {}\n}\n",
+                "public interface A {\n    void run(int a);\n}\n",
+                "int a",
+                "int b",
+                true,
             ),
-        ] {
-            assert_ne!(
-                digest_of(name, source),
-                digest_of(name, &source.replace("(a", "(b").replace("int a", "int b")),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn symbols_digest_ignores_bodies_comments_private_items_order_and_line_endings() {
-        let rust = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\n";
-        let base = digest_of("a.rs", rust);
-        assert_eq!(base.len(), 64);
-        for (what, changed) in [
-            ("body", rust.replace("    x\n}", "    x + 1\n}")),
-            ("comment", format!("// note\n{rust}")),
+            ("A.cs", CS, "X()", "X(int z)", true),
+            ("A.cs", CS, "Compute(1)", "Compute(2)", false),
+            ("A.cs", CS, "y = 1", "y = 2", false),
             (
-                "private function",
-                rust.replace("hidden()", "hidden(y: u8)"),
+                "A.cs",
+                "public class A {\n    public int X() =>\n        Compute(1);\n}\n",
+                "Compute(1)",
+                "Compute(2)",
+                false,
             ),
-            ("CRLF", rust.replace('\n', "\r\n")),
-        ] {
-            assert_eq!(base, digest_of("a.rs", &changed), "{what}");
+            ("A.kt", KT, "a(): Int", "a(): Long", true),
+            ("A.kt", KT, "= 1", "= 2", false),
+            ("A.kt", KT, "note", "other", false),
+            ("A.kt", KT, "b(x", "b(y", false),
+            ("A.kt", KT, "inner(x", "inner(y", false),
+            ("A.bsl", BSL, "W(A)", "W(B)", true),
+            ("A.bsl", BSL, "V()", "Z()", false),
+            ("A.bsl", BSL, "note", "other", false),
+            ("a.rs", many.as_str(), "f39()", "f39(x: u8)", true),
+            ("a.rs", RS, "    x\n}", "    x + 1\n}", false),
+            ("a.rs", RS, "hidden()", "hidden(y: u8)", false),
+            ("a.rs", RS, "p(&self)", "q(&self)", false),
+            (
+                "a.rs",
+                RS_TWO_NEW,
+                "impl B { pub fn new() -> Self { B } }\n",
+                "",
+                true,
+            ),
+            (
+                "a.rs",
+                "pub struct S;\nimpl S {\n    pub fn m(&self) {}\n}\n",
+                "&self",
+                "&mut self",
+                true,
+            ),
+            (
+                "a.rs",
+                "pub trait T {\n    /// note\n    fn a(&self) {}\n}\n",
+                "note",
+                "other",
+                false,
+            ),
+        ];
+        for (file, source, from, to, moves) in cases {
+            assert!(source.contains(from), "{file}: {from}");
+            let base = digest_of(file, source);
+            let edited = digest_of(file, &source.replacen(from, to, 1));
+            assert_eq!(base != edited, *moves, "{file}: {from} -> {to}");
+            let crlf = digest_of(file, &source.replace('\n', "\r\n"));
+            assert_eq!(base, crlf, "{file}: CRLF");
         }
+        assert_eq!(digest_of("a.rs", RS).len(), 64);
+        assert_eq!(digest_of("a.sh", "export FOO=1\necho hello\n"), "");
         assert_eq!(
             digest_of("a.rs", "pub fn a() {}\npub fn b() {}\n"),
             digest_of("a.rs", "pub fn b() {}\npub fn a() {}\n"),
             "reordering"
         );
-
-        let python = "def a(\n    x,\n):\n    return x\n\ndef _hidden():\n    pass\n";
-        let base = digest_of("a.py", python);
-        for (what, changed) in [
-            (
-                "nested function",
-                python.replace(
-                    "    return x",
-                    "    def inner():\n        pass\n    return x",
-                ),
-            ),
-            (
-                "private function",
-                python.replace("_hidden()", "_hidden(y)"),
-            ),
-            ("CRLF", python.replace('\n', "\r\n")),
-        ] {
-            assert_eq!(base, digest_of("a.py", &changed), "{what}");
-        }
-
-        for (name, source) in [
-            ("a.go", "func helper(a int) {}\n"),
-            ("a.ts", "function helper(a) {}\n"),
-            ("a.rs", "fn helper(a: u8) {}\n"),
-        ] {
-            assert_eq!(digest_of(name, source), "", "{name}");
-        }
     }
 
     #[test]

@@ -1,47 +1,7 @@
-use super::text::{apply_options, mask_code, signature_text, Flavor, LineRules};
+use super::text::{apply_options, blank_comments, mask_code, signature_text, Flavor, LineRules};
 use super::{LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::{extract_multiline_symbols, extract_multiline_symbols_within};
+use crate::analysis::detector::extract_multiline_symbols;
 use crate::analysis::pack::CompressOptions;
-
-/// `source` without the lines of function bodies, so that nested definitions are not
-/// taken for public symbols.
-fn without_function_bodies(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut body_of: Option<usize> = None;
-    let mut signature_of: Option<usize> = None;
-    let mut open_brackets: i32 = 0;
-    for line in source.lines() {
-        let code = line.trim_start();
-        let indent = line.len() - code.len();
-        if signature_of.is_none() {
-            let filler = code.is_empty() || code.starts_with('#');
-            if body_of.is_some_and(|def| filler || indent > def) {
-                continue;
-            }
-            body_of = None;
-            if code.starts_with("def ") || code.starts_with("async def ") {
-                signature_of = Some(indent);
-                open_brackets = 0;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-        if signature_of.is_some() {
-            // A signature goes on while a bracket is open or the line is continued.
-            for c in code.chars() {
-                match c {
-                    '(' | '[' | '{' => open_brackets += 1,
-                    ')' | ']' | '}' => open_brackets -= 1,
-                    _ => {}
-                }
-            }
-            if open_brackets <= 0 && !code.ends_with('\\') {
-                body_of = signature_of.take();
-            }
-        }
-    }
-    out
-}
 
 /// Python: top-level `def`/`class` signatures; compression normalizes whitespace.
 pub struct PythonAdapter;
@@ -57,11 +17,6 @@ impl LanguageAdapter for PythonAdapter {
 
     fn extract_symbols(&self, source: &str) -> Vec<String> {
         extract_multiline_symbols(source, "py", false)
-    }
-
-    fn extract_all_symbols(&self, source: &str, _ext: &str) -> Vec<String> {
-        let outside = without_function_bodies(source);
-        extract_multiline_symbols_within(&outside, "py", usize::MAX, usize::MAX)
     }
 
     fn compress_source(&self, source: &str) -> String {
@@ -180,6 +135,10 @@ impl LanguageAdapter for PythonAdapter {
         apply_options(&base, opts, &LineRules::python())
     }
 
+    fn without_comments(&self, source: &str, _ext: &str) -> String {
+        blank_comments(source, Flavor::python())
+    }
+
     fn extract_symbol_spans(&self, source: &str, _ext: &str) -> Vec<SymbolSpan> {
         let masked = mask_code(source, Flavor::python());
         let lines: Vec<&str> = source.lines().collect();
@@ -209,19 +168,20 @@ impl LanguageAdapter for PythonAdapter {
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
             let ind = indent(&masked[i]);
+            // The signature ends at the first `:` outside brackets.
             let mut depth = 0i32;
-            let mut sig_line = i;
-            for (j, m) in masked.iter().enumerate().take(n.min(i + 30)).skip(i) {
-                for c in m.chars() {
+            let (mut sig_line, mut sig_col) = (i, usize::MAX);
+            'signature: for (j, m) in masked.iter().enumerate().take(n.min(i + 30)).skip(i) {
+                for (k, c) in m.chars().enumerate() {
                     match c {
-                        '(' | '[' => depth += 1,
-                        ')' | ']' => depth -= 1,
+                        '(' | '[' | '{' => depth += 1,
+                        ')' | ']' | '}' => depth -= 1,
+                        ':' if depth <= 0 => {
+                            (sig_line, sig_col) = (j, k);
+                            break 'signature;
+                        }
                         _ => {}
                     }
-                }
-                if depth <= 0 && m.trim_end().ends_with(':') {
-                    sig_line = j;
-                    break;
                 }
             }
             let mut end = sig_line;
@@ -235,10 +195,7 @@ impl LanguageAdapter for PythonAdapter {
                     break;
                 }
             }
-            let mut signature = signature_text(&lines, i, sig_line, usize::MAX);
-            if masked[sig_line].trim_end().ends_with(':') {
-                signature = signature.trim_end_matches(':').trim_end().to_string();
-            }
+            let signature = signature_text(&lines, i, sig_line, sig_col);
             let mut start = i;
             while start > 0 && lines[start - 1].trim_start().starts_with('@') {
                 start -= 1;

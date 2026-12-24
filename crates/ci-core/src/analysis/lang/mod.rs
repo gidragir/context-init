@@ -43,10 +43,17 @@ pub trait LanguageAdapter: Send + Sync {
     fn extensions(&self) -> &'static [&'static str];
     /// Exported / public signatures of `source`.
     fn extract_symbols(&self, source: &str) -> Vec<String>;
-    /// Every public signature of a file with extension `ext`, without line or symbol limits.
-    fn extract_all_symbols(&self, source: &str, ext: &str) -> Vec<String> {
+    /// `source` with comments blanked in place; the default suits adapters whose spans do not
+    /// see comments.
+    fn without_comments(&self, source: &str, ext: &str) -> String {
         let _ = ext;
-        self.extract_symbols(source)
+        source.to_string()
+    }
+    /// Signatures of the public declarations of a file with extension `ext`, without comments
+    /// and bodies.
+    fn public_signatures(&self, source: &str, ext: &str) -> Vec<String> {
+        let code = self.without_comments(source, ext);
+        public_chains(&self.extract_symbol_spans(&code, ext))
     }
     /// `source` with bodies elided, keeping signatures, directives and comments.
     fn compress_source(&self, source: &str) -> String;
@@ -69,6 +76,34 @@ pub trait LanguageAdapter: Send + Sync {
         let _ = (source, ext);
         Vec::new()
     }
+}
+
+/// Signatures of the spans that are public together with every span around them, each
+/// prefixed with the signatures of the enclosing ones. A member of an interface is public
+/// unless declared `private`.
+pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String> {
+    // Enclosing spans: last line, kind, chain of signatures when public.
+    let mut open: Vec<(usize, &'static str, Option<String>)> = Vec::new();
+    let mut out = Vec::new();
+    for span in spans {
+        while open.last().is_some_and(|(end, ..)| *end < span.line_start) {
+            open.pop();
+        }
+        let chain = match open.last() {
+            None => span.is_public.then(|| span.signature.clone()),
+            Some((_, kind, parent)) => {
+                let public = span.is_public
+                    || (*kind == "interface" && !span.signature.starts_with("private "));
+                parent
+                    .as_ref()
+                    .filter(|_| public)
+                    .map(|p| format!("{p} > {}", span.signature))
+            }
+        };
+        out.extend(chain.clone());
+        open.push((span.line_end, span.kind, chain));
+    }
+    out
 }
 
 /// Short name of a span's declaration (`handle`, `Repo`, `Service` for `impl X for Service`).

@@ -173,11 +173,7 @@ pub fn render_subsystem_card_okf(
     model: &str,
 ) -> String {
     let entries = sub.files.len().max(sub.key_files.len());
-    let sampled = if sub.files.is_empty() {
-        entries
-    } else {
-        shown_files(sub).len()
-    };
+    let unsampled = sub.files.len() - shown_files(sub).len();
     let source = git_source.unwrap_or_else(|| CardSource {
         kind: "fs".to_string(),
         blob_sha: file_list_sha(sub),
@@ -193,8 +189,8 @@ pub fn render_subsystem_card_okf(
         },
         freshness: CardFreshness {
             total_entries: entries,
-            sampled_entries: sampled,
-            unsampled_entries: entries - sampled,
+            sampled_entries: entries - unsampled,
+            unsampled_entries: unsampled,
             ..CardFreshness::default()
         },
     };

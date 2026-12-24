@@ -1,6 +1,6 @@
 //! End-to-end tests of the `context-init` binary with an isolated HOME/XDG environment.
 
-#[path = "../crates/ci-core/src/analysis/detector/metadata_fixture.rs"]
+#[path = "../crates/ci-core/src/analysis/detector/tests/metadata_fixture.rs"]
 mod metadata_fixture;
 
 use ci_mcp::{ContextInitServer, McpTaskParams};

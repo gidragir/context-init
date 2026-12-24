@@ -1,9 +1,9 @@
 use super::text::{
-    apply_options, brace_spans, go_private, mask_code, span_bodies, DetectFn, Flavor, LineRules,
-    SpanRules,
+    apply_options, blank_comments, brace_spans, go_private, is_assign, mask_code, span_bodies,
+    DetectFn, Flavor, LineRules, SpanRules,
 };
-use super::{LanguageAdapter, SymbolSpan, ELIDED_BODY};
-use crate::analysis::detector::{extract_multiline_symbols, extract_multiline_symbols_within};
+use super::{public_chains, LanguageAdapter, SymbolSpan, ELIDED_BODY};
+use crate::analysis::detector::extract_multiline_symbols;
 use crate::analysis::pack::CompressOptions;
 
 /// Lexical brace-matching adapter for TypeScript, JavaScript, Kotlin, Java, Go, C#, etc.
@@ -34,19 +34,26 @@ impl LanguageAdapter for BraceLangAdapter {
         Vec::new()
     }
 
-    fn extract_all_symbols(&self, source: &str, ext: &str) -> Vec<String> {
-        // The rules are chosen by extension, so that private declarations of one language
-        // are not picked up by the rules of another.
-        let all = |rules| extract_multiline_symbols_within(source, rules, usize::MAX, usize::MAX);
-        match ext {
-            "go" => all("go"),
-            "java" | "cs" => all(""),
-            _ => {
-                let mut exports = all("");
-                exports.retain(|s| s.starts_with("export "));
-                exports
+    fn without_comments(&self, source: &str, ext: &str) -> String {
+        blank_comments(source, Flavor::brace(ext))
+    }
+
+    fn public_signatures(&self, source: &str, ext: &str) -> Vec<String> {
+        let code = self.without_comments(source, ext);
+        let mut spans = self.extract_symbol_spans(&code, ext);
+        let script = !matches!(ext, "go" | "java" | "cs");
+        for span in &mut spans {
+            if script {
+                cut_variable(&mut span.signature, ext);
+            } else if ext == "cs" && span.kind == "method" {
+                cut_expression_body(&mut span.signature, ext);
             }
         }
+        let mut out = public_chains(&spans);
+        if script {
+            out.extend(export_statements(&code, ext));
+        }
+        out
     }
 
     fn compress_with(&self, source: &str, ext: &str, opts: &CompressOptions) -> String {
@@ -216,6 +223,173 @@ impl LanguageAdapter for BraceLangAdapter {
             &["func", "function", "method"],
         )
     }
+}
+
+/// Position of the first `=>` (`arrow`) or assigning `=` outside brackets in masked `code`.
+fn top_level(code: &[char], arrow: bool) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, &c) in code.iter().enumerate() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '=' if depth == 0 => {
+                let found = if arrow {
+                    code.get(k + 1) == Some(&'>')
+                } else {
+                    is_assign(code, k)
+                };
+                if found {
+                    return Some(k);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn masked_chars(signature: &str, ext: &str) -> Vec<char> {
+    mask_code(signature, Flavor::brace(ext))
+        .join(" ")
+        .chars()
+        .collect()
+}
+
+fn cut_at(signature: &mut String, chars: usize) {
+    let head: String = signature.chars().take(chars).collect();
+    *signature = head.trim_end().to_string();
+}
+
+fn cut_expression_body(signature: &mut String, ext: &str) {
+    if let Some(at) = top_level(&masked_chars(signature, ext), true) {
+        cut_at(signature, at);
+    }
+}
+
+/// Words of a declaration after `export`, `default` and `declare`.
+fn after_export(t: &str) -> &str {
+    ["export ", "default ", "declare "]
+        .iter()
+        .fold(t, |s, p| s.strip_prefix(p).map_or(s, str::trim_start))
+}
+
+/// Drops the value of a `const` / `let` declaration: the expression body of an arrow
+/// function, or everything after `=` when the value is not a function.
+fn cut_variable(signature: &mut String, ext: &str) {
+    let s = after_export(signature);
+    if !(s.starts_with("const ") || s.starts_with("let ")) {
+        return;
+    }
+    let code = masked_chars(signature, ext);
+    let Some(assign) = top_level(&code, false) else {
+        return;
+    };
+    let value = &code[assign + 1..];
+    let text: String = value.iter().collect();
+    if let Some(arrow) = top_level(value, true) {
+        cut_at(signature, assign + 1 + arrow);
+    } else if let Some(body) = block_arrow(value) {
+        // A wrapped arrow function (`memo((a) => {`): its parameters stay, its body goes.
+        cut_at(signature, assign + 1 + body);
+    } else if !(text.trim_start().starts_with("function")
+        || text.trim_start().starts_with("async function"))
+    {
+        cut_at(signature, assign);
+    }
+}
+
+/// Position right after the first `=>` that opens a block, at any depth.
+fn block_arrow(code: &[char]) -> Option<usize> {
+    (0..code.len()).find_map(|k| {
+        let arrow = code[k..].starts_with(&['=', '>']);
+        let block = code.get(k + 2..)?.iter().find(|c| !c.is_whitespace()) == Some(&'{');
+        (arrow && block).then_some(k + 2)
+    })
+}
+
+/// Top-level `export` statements that are not declaration spans: variables without their
+/// values, export lists and re-exports, `export default` of an expression.
+fn export_statements(code: &str, ext: &str) -> Vec<String> {
+    let masked = mask_code(code, Flavor::brace(ext));
+    let lines: Vec<&str> = code.lines().collect();
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    for (i, m) in masked.iter().enumerate().take(lines.len()) {
+        let t = m.trim();
+        if depth == 0 && t.starts_with("export ") {
+            let s = after_export(t);
+            let list = ["{", "*", "type {", "type *"]
+                .iter()
+                .any(|p| s.starts_with(p));
+            let variable =
+                s.starts_with("const ") || s.starts_with("let ") || s.starts_with("var ");
+            let block = ["namespace ", "module ", "const enum "]
+                .iter()
+                .any(|p| s.starts_with(p));
+            if list {
+                out.push(statement(&masked, &lines, i, false, false));
+            } else if ts_decl(t, None).is_none() {
+                if t.starts_with("export default ") {
+                    out.push("export default".to_string());
+                } else if variable || block || s.starts_with("import ") || s.starts_with('=') {
+                    out.push(statement(&masked, &lines, i, !block, block));
+                }
+            }
+        }
+        for c in m.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Whitespace-collapsed text of the statement that starts on line `start`: up to `;` or the
+/// end of a line outside brackets, and up to an assigning `=` or a `{` on request.
+fn statement(
+    masked: &[String],
+    lines: &[&str],
+    start: usize,
+    cut_assign: bool,
+    cut_brace: bool,
+) -> String {
+    let mut text = String::new();
+    let mut depth = 0i32;
+    'lines: for (j, m) in masked.iter().enumerate().take(lines.len()).skip(start) {
+        let code: Vec<char> = m.chars().collect();
+        for (k, source) in lines[j].chars().enumerate() {
+            match code.get(k) {
+                Some('{') if cut_brace && depth == 0 => break 'lines,
+                Some('(' | '[' | '{') => depth += 1,
+                Some(')' | ']' | '}') => depth -= 1,
+                Some(';') if depth <= 0 => break 'lines,
+                // `export = x` is the statement itself, not an assignment of a value.
+                Some('=')
+                    if cut_assign
+                        && depth == 0
+                        && is_assign(&code, k)
+                        && text.trim() != "export" =>
+                {
+                    break 'lines
+                }
+                _ => {}
+            }
+            text.push(source);
+        }
+        text.push(' ');
+        let from_follows = masked[j + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            .is_some_and(|l| l.starts_with("from "));
+        if depth <= 0 && !from_follows {
+            break;
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Best-effort language of a brace source when no extension is known.

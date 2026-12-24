@@ -102,9 +102,7 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
             let paths: BTreeSet<&str> = subsystems.iter().flat_map(|s| token_paths(s)).collect();
             let digested: BTreeSet<&str> =
                 subsystems.iter().flat_map(|s| digest_paths(s)).collect();
-            prefetch(cache, &paths.into_iter().collect::<Vec<_>>(), &|p| {
-                digested.contains(p)
-            });
+            prefetch(cache, &paths.into_iter().collect::<Vec<_>>(), &digested);
             for sub in &mut subsystems {
                 sub.tokens = subsystem_tokens_cached(cache, sub);
                 sub.symbols_digest = subsystem_digest(cache, sub);
@@ -165,15 +163,15 @@ fn subsystem_digest(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> Option<St
 
 /// Counts the BPE tokens of `paths` not yet known to `cache` on all cores.
 pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str]) {
-    prefetch(cache, paths, &|_| false);
+    prefetch(cache, paths, &BTreeSet::new());
 }
 
 /// [`prefetch_bpe_tokens`] that also computes the symbols digest of the `digested` paths.
-fn prefetch(cache: &AnalyzedFileCache, paths: &[&str], digested: &(dyn Fn(&str) -> bool + Sync)) {
+fn prefetch(cache: &AnalyzedFileCache, paths: &[&str], digested: &BTreeSet<&str>) {
     let missing: Vec<&str> = paths
         .iter()
         .copied()
-        .filter(|p| !cache.is_prefetched(p, digested(p)))
+        .filter(|p| !cache.is_prefetched(p, digested.contains(p)))
         .collect();
     if missing.len() < 2 {
         return;
@@ -184,7 +182,7 @@ fn prefetch(cache: &AnalyzedFileCache, paths: &[&str], digested: &(dyn Fn(&str) 
         for part in missing.chunks(chunk) {
             scope.spawn(move || {
                 for p in part {
-                    cache.prefetch(p, digested(p));
+                    cache.prefetch(p, digested.contains(p));
                 }
             });
         }

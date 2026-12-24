@@ -6,7 +6,7 @@ use crate::analysis::types::{DiscoveredModule, NameSource, ProjectAnalysis};
 use crate::config::{ScopeConfig, DEFAULT_SPLIT_THRESHOLD_TOKENS};
 use crate::storage::{ProjectCommands, ProjectType, SubsystemFile};
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2137,8 +2137,9 @@ pub(crate) fn compute_symbols(path: &str, content: &str, deep: bool) -> Vec<Stri
     extract_multiline_symbols(content, &ext, deep)
 }
 
-/// Every public symbol of a file, with the fallbacks of [`compute_symbols`] and no limits.
-/// The result does not depend on line endings.
+/// Signatures of the public declarations of a file, without comments, bodies and limits.
+/// The result does not depend on line endings. A language without an adapter (shell, C/C++,
+/// SQL, ...) has no symbols here.
 pub(crate) fn all_public_symbols(path: &str, content: &str) -> Vec<String> {
     let content = content.replace("\r\n", "\n");
     let ext = Path::new(path)
@@ -2146,27 +2147,33 @@ pub(crate) fn all_public_symbols(path: &str, content: &str) -> Vec<String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if let Some(adapter) = crate::analysis::lang::adapter_for_ext(&ext) {
-        let syms = adapter.extract_all_symbols(&content, &ext);
-        if !syms.is_empty() {
-            return syms;
-        }
-    }
-    extract_multiline_symbols_within(&content, &ext, usize::MAX, usize::MAX)
+    crate::analysis::lang::adapter_for_ext(&ext).map_or_else(Vec::new, |adapter| {
+        adapter.public_signatures(&content, &ext)
+    })
 }
 
 pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
-    extract_rust_symbols_within(content, deep, if deep { 30 } else { 10 })
+    extract_rust_symbols_within(content, deep, if deep { 30 } else { 10 }, false)
 }
 
 /// Public items of Rust `content`, with `members` (trait and impl methods) on request;
-/// stops after the item that reaches `max_symbols`.
+/// stops after the item that reaches `max_symbols`. With `qualified`, a method is prefixed
+/// with its trait or `impl` block.
 pub(crate) fn extract_rust_symbols_within(
     content: &str,
     members: bool,
     max_symbols: usize,
+    qualified: bool,
 ) -> Vec<String> {
     let mut symbols = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |symbols: &mut Vec<String>, raw: String| {
+        if let Some(sanitized) = sanitize_symbol(&raw) {
+            if seen.insert(sanitized.clone()) {
+                symbols.push(sanitized);
+            }
+        }
+    };
     let file = match syn::parse_file(content) {
         Ok(f) => f,
         Err(_) => return Vec::new(),
@@ -2183,11 +2190,7 @@ pub(crate) fn extract_rust_symbols_within(
                     let sig = &f.sig;
                     let full = quote::quote!(#vis #sig).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Struct(s) => {
@@ -2197,11 +2200,7 @@ pub(crate) fn extract_rust_symbols_within(
                     let generics = &s.generics;
                     let full = quote::quote!(#vis struct #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Enum(e) => {
@@ -2211,11 +2210,7 @@ pub(crate) fn extract_rust_symbols_within(
                     let generics = &e.generics;
                     let full = quote::quote!(#vis enum #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Trait(t) => {
@@ -2225,23 +2220,20 @@ pub(crate) fn extract_rust_symbols_within(
                     let generics = &t.generics;
                     let full = quote::quote!(#vis trait #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    let cleaned_trait = cleaned.clone();
+                    add(&mut symbols, cleaned);
                     if members {
                         for trait_item in &t.items {
                             if let syn::TraitItem::Fn(trait_fn) = trait_item {
                                 let sig = &trait_fn.sig;
                                 let full = quote::quote!(#sig).to_string();
-                                let cleaned =
-                                    format!("    {}", normalize_signature_whitespace(&full));
-                                if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                                    if !symbols.contains(&sanitized) {
-                                        symbols.push(sanitized);
-                                    }
-                                }
+                                let method = normalize_signature_whitespace(&full);
+                                let cleaned = if qualified {
+                                    format!("{cleaned_trait} > {method}")
+                                } else {
+                                    format!("    {method}")
+                                };
+                                add(&mut symbols, cleaned);
                             }
                         }
                     }
@@ -2255,11 +2247,7 @@ pub(crate) fn extract_rust_symbols_within(
                     let ty = &t.ty;
                     let full = quote::quote!(#vis type #ident #generics = #ty).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Const(c) => {
@@ -2270,14 +2258,15 @@ pub(crate) fn extract_rust_symbols_within(
                     let expr = &c.expr;
                     let full = quote::quote!(#vis const #ident: #ty = #expr).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Impl(imp) if members => {
+                let header = if qualified {
+                    impl_header(&imp)
+                } else {
+                    String::new()
+                };
                 for item in &imp.items {
                     if let syn::ImplItem::Fn(method) = item {
                         if is_syn_pub(&method.vis) {
@@ -2285,10 +2274,10 @@ pub(crate) fn extract_rust_symbols_within(
                             let sig = &method.sig;
                             let full = quote::quote!(#vis #sig).to_string();
                             let cleaned = normalize_signature_whitespace(&full);
-                            if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                                if !symbols.contains(&sanitized) {
-                                    symbols.push(sanitized);
-                                }
+                            if qualified {
+                                add(&mut symbols, format!("{header} > {cleaned}"));
+                            } else {
+                                add(&mut symbols, cleaned);
                             }
                         }
                     }
@@ -2303,6 +2292,17 @@ pub(crate) fn extract_rust_symbols_within(
     }
 
     symbols
+}
+
+/// `impl<G> Trait for Type` of an `impl` block.
+fn impl_header(imp: &syn::ItemImpl) -> String {
+    let generics = &imp.generics;
+    let ty = &imp.self_ty;
+    let full = match &imp.trait_ {
+        Some((_, path, _)) => quote::quote!(impl #generics #path for #ty),
+        None => quote::quote!(impl #generics #ty),
+    };
+    normalize_signature_whitespace(&full.to_string())
 }
 
 fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
@@ -2385,19 +2385,9 @@ fn normalize_signature_whitespace(s: &str) -> String {
 }
 
 pub fn extract_multiline_symbols(content: &str, ext: &str, deep: bool) -> Vec<String> {
+    let mut symbols = Vec::new();
     let max_lines = if deep { usize::MAX } else { 200 };
     let max_symbols = if deep { 30 } else { 10 };
-    extract_multiline_symbols_within(content, ext, max_lines, max_symbols)
-}
-
-/// Public signatures in the first `max_lines` lines of `content`, at most `max_symbols`.
-pub(crate) fn extract_multiline_symbols_within(
-    content: &str,
-    ext: &str,
-    max_lines: usize,
-    max_symbols: usize,
-) -> Vec<String> {
-    let mut symbols = Vec::new();
 
     let lines: Vec<&str> = content.lines().take(max_lines).collect();
     let mut idx = 0;
