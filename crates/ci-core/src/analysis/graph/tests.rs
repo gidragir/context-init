@@ -342,7 +342,7 @@ fn build_reads_safe_files_and_counts_the_rest() {
     let coverage = Coverage {
         files: 1,
         unsupported: count("ts", 1),
-        unreadable: count("rs", 2),
+        unreadable: 2,
     };
     assert_eq!(g.coverage, coverage);
 }

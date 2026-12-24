@@ -259,8 +259,8 @@ pub struct Coverage {
     pub files: usize,
     /// Source files of languages without a graph, per extension.
     pub unsupported: BTreeMap<String, usize>,
-    /// Files that could not be read, per extension.
-    pub unreadable: BTreeMap<String, usize>,
+    /// Files that could not be read.
+    pub unreadable: usize,
 }
 
 impl SymbolGraph {
@@ -310,11 +310,7 @@ impl SymbolGraph {
             joined.flatten().collect()
         });
         // What was wanted and is not there could not be read.
-        let read: HashSet<&str> = data.iter().map(|f| f.rel_path.as_str()).collect();
-        let mut unreadable = BTreeMap::new();
-        for (_, ext, _) in sources.iter().filter(|s| !read.contains(s.0)) {
-            *unreadable.entry(ext.to_string()).or_default() += 1;
-        }
+        let unreadable = sources.len() - data.len();
         let subsystems = index.iter().flat_map(|i| &i.subsystems);
         let mut graph = Self::from_files(data);
         graph.subsystems = subsystems

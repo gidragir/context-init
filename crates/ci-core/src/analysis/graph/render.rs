@@ -43,7 +43,7 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
             section(graph, query, m, &mut out);
         }
     }
-    let unreadable: usize = graph.coverage.unreadable.values().sum();
+    let unreadable = graph.coverage.unreadable;
     if unreadable > 0 {
         out += &format!("{} could not be read\n", count(unreadable, "file"));
     }
