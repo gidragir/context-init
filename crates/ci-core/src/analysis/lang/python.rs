@@ -1,5 +1,5 @@
 use super::text::{apply_options, blank_comments, mask_code, signature_text, Flavor, LineRules};
-use super::{LanguageAdapter, SymbolSpan};
+use super::{LanguageAdapter, SymbolSpan, WHOLE_LINES};
 use crate::analysis::detector::extract_multiline_symbols;
 use crate::analysis::pack::CompressOptions;
 
@@ -206,6 +206,7 @@ impl LanguageAdapter for PythonAdapter {
                 is_public: is_public_name(&name),
                 line_start: start + 1,
                 line_end: end + 1,
+                columns: WHOLE_LINES,
             });
             open.push((end, kind));
         }

@@ -1067,3 +1067,25 @@ fn names_of_patterns_globs_and_variants_keep_their_scope() {
         (&variant, "Run::go", 0.9, "hidden 0"),
     ]);
 }
+
+#[test]
+fn methods_of_one_line_impls_are_found_and_called() {
+    let source = "pub trait Shape { fn area(&self) -> f64; }\n\
+                  pub struct Sq(pub f64);\n\
+                  pub struct Ci(pub f64);\n\
+                  impl Shape for Sq { fn area(&self) -> f64 { self.0 } }\n\
+                  impl Shape for Ci {\n    fn area(&self) -> f64 { self.0 }\n}\n\
+                  pub fn typed(s: &Sq) -> f64 { s.area() }\n\
+                  impl Sq { fn a(&self) { self.b() } fn b(&self) {} } fn free() { b() } fn b() {}\n";
+    let adapter = adapter_for_ext("rs").unwrap();
+    // The source as written: `data` would move declarations to the start of a line.
+    let file = file_data("src/lib.rs", source, "rs", adapter, None).unwrap();
+    let g = SymbolGraph::from_files(vec![file]);
+    for symbol in ["Sq::area", "Ci::area", "Shape::area"] {
+        assert_eq!(ask(&g, symbol, QueryMode::Callers, 1, 0.6).total, 1);
+    }
+    assert_eq!(
+        edges(&g),
+        ["typed>Sq::area:0.98", "Sq::a>Sq::b:0.98", "free>b:0.98"]
+    );
+}

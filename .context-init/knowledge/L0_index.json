@@ -444,8 +444,7 @@
         "crates/ci-core/src/analysis/lang/bsl.rs",
         "crates/ci-core/src/analysis/lang/mdo.rs",
         "crates/ci-core/src/analysis/lang/mod.rs",
-        "crates/ci-core/src/analysis/lang/python.rs",
-        "crates/ci-core/src/analysis/lang/rust.rs"
+        "crates/ci-core/src/analysis/lang/python.rs"
       ],
       "files": [
         {
@@ -463,29 +462,26 @@
         {
           "path": "crates/ci-core/src/analysis/lang/python.rs",
           "is_entrypoint": false
-        },
-        {
-          "path": "crates/ci-core/src/analysis/lang/rust.rs",
-          "is_entrypoint": false
         }
       ],
       "key_symbols": [
         "pub const ELIDED_BODY: &str",
         "pub const INLINE_ELIDED: &str",
         "pub struct SymbolSpan",
+        "pub const WHOLE_LINES: (usize, usize)",
         "pub trait LanguageAdapter",
         "pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String>",
         "pub fn symbol_name(span: &SymbolSpan) -> String",
         "pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>",
         "pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>",
-        "pub struct BslAdapter",
-        "pub struct MdoObject"
+        "pub struct BslAdapter"
       ],
-      "symbols_digest": "a506f1740d7e329f",
+      "symbols_digest": "515e46b9c6148327",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
-      "summary_model": "local"
+      "summary_model": "local",
+      "needs_review": true
     },
     {
       "id": "crates_ci-core_analysis_lang_brace",
@@ -573,6 +569,33 @@
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "llm",
       "summary_model": "local"
+    },
+    {
+      "id": "crates_ci-core_analysis_lang_rust",
+      "name": "Ci Core Analysis Lang Rust",
+      "summary": "Модуль-файл `crates/ci-core/src/analysis/lang/rust.rs`",
+      "l1_path": "subsystems/crates_ci-core_analysis_lang_rust.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_lang_rust"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/lang/rust.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/lang/rust.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct RustAdapter",
+        "pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan>"
+      ],
+      "symbols_digest": "07226b1668d86780",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis_lang",
+      "summary_source": "heuristic"
     },
     {
       "id": "crates_ci-core_analysis_lang_rust_refs",
@@ -2064,6 +2087,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "8ab457a"
+    "build": "a7e9273"
   }
 }

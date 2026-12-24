@@ -1,5 +1,5 @@
 use super::text::{apply_options, LineRules};
-use super::{LanguageAdapter, SymbolSpan, ELIDED_BODY};
+use super::{LanguageAdapter, SymbolSpan, ELIDED_BODY, WHOLE_LINES};
 use crate::analysis::pack::CompressOptions;
 
 /// BSL / OneScript modules (`.bsl`, `.os`): Cyrillic and English keywords, `&Directive`
@@ -210,6 +210,7 @@ impl LanguageAdapter for BslAdapter {
                     signature,
                     line_start: start + 1,
                     line_end: last + 1,
+                    columns: WHOLE_LINES,
                 }
             })
             .collect()

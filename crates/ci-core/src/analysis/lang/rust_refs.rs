@@ -601,6 +601,25 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Past the `;` outside all brackets from the cursor on, or past the body of a `fn`.
+    fn item_end(&self, kind: &str) -> usize {
+        let mut depth = 0usize;
+        for k in self.pos..self.end {
+            match self.at(k) {
+                "{" | "(" | "[" => depth += 1,
+                t @ ("}" | ")" | "]") => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && t == "}" && kind == "fn" {
+                        return k + 1;
+                    }
+                }
+                ";" if depth == 0 => return k + 1,
+                _ => {}
+            }
+        }
+        self.end
+    }
+
     fn token(&mut self) {
         let t = self.peek();
         let previous = self.at(self.pos.wrapping_sub(1));
@@ -1085,19 +1104,34 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
         ..Scanner::default()
     };
     scanner.imports();
-    // The last line of the enclosing `impl` / `trait`.
-    let mut container_end = 0;
+    // Where the enclosing `impl` / `trait` ends.
+    let mut container_end = (0, 0);
+    // Past what is read already; a line may hold several declarations.
+    let mut next = 0;
     for (from, span) in spans.iter().enumerate() {
-        if span.line_start > container_end {
+        if span.start() > container_end {
             scanner.owner = None;
             scanner.outer = HashSet::new();
         }
-        scanner.pos = scanner.tokens.partition_point(|t| t.line < span.line_start);
+        let first = scanner.tokens.partition_point(|t| t.line < span.line_start);
+        scanner.pos = first.max(next);
         scanner.end = scanner.tokens.partition_point(|t| t.line <= span.line_end);
         scanner.from = from;
+        if matches!(span.kind, "fn" | "const" | "static" | "struct") {
+            while scanner.pos < scanner.end && scanner.peek() != span.kind {
+                scanner.pos += 1;
+            }
+            // Another declaration on the last line: read this one only.
+            let shared = spans
+                .get(from + 1)
+                .is_some_and(|n| n.line_start <= span.line_end);
+            if shared {
+                scanner.end = scanner.item_end(span.kind);
+            }
+        }
         match span.kind {
             "impl" | "trait" => {
-                container_end = span.line_end;
+                container_end = span.end();
                 let signature = plain(&span.signature);
                 let name = symbol_name(&SymbolSpan {
                     signature,
@@ -1114,6 +1148,7 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
             }
             _ => {}
         }
+        next = scanner.pos;
     }
     scanner.out
 }
@@ -1397,7 +1432,7 @@ mod tests {
                 "fn f(a: A) { let v = parse::<[u8; 4]>(a); h(v) }",
                 &["parse", "h"],
             ),
-            ("fn a() {} fn b() { c() }", &[]),
+            ("fn a() {} fn b() { c() }", &["c"]),
             (
                 "fn f(a: A) { if a.b == true { g() } match false { Some(v) => h(), _ => {} } }",
                 &["g", "h"],
@@ -1410,7 +1445,7 @@ mod tests {
                 "fn f(o: O) { if let Some(x) = o.a() == false { x.run() } }",
                 &["O|a", "_|run"],
             ),
-            ("const A: u8 = if x() { y() } else { z() }; fn b() { c() }", &["x", "y", "z"]),
+            ("const A: u8 = if x() { y() } else { z() }; fn b() { c() }", &["x", "y", "z", "c"]),
         ]);
     }
 

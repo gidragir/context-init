@@ -1,10 +1,7 @@
 use std::collections::HashSet;
 
 use super::brace::cut_value;
-use super::text::{
-    apply_options, blank, blank_comments, brace_spans, mask_code, strip_annotations, Flavor,
-    LineRules, SpanRules,
-};
+use super::text::{apply_options, blank, blank_comments, strip_annotations, Flavor, LineRules};
 use super::{members, merged, public_chains, rust_refs, LanguageAdapter, SymbolSpan};
 use crate::analysis::detector::extract_rust_symbols;
 use crate::analysis::graph::ExtractedReferences;
@@ -209,20 +206,147 @@ fn rust_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, boo
     Some((kind, public))
 }
 
+/// Where the header that starts at `from` ends: its first `{` or `;` outside `(` / `[`.
+fn header_end(code: &[char], from: usize) -> Option<usize> {
+    // Lines a header may take outside brackets, and in total.
+    let (mut parens, mut bare, mut total) = (0usize, 0, 0);
+    for (at, &c) in code.iter().enumerate().skip(from) {
+        match c {
+            '(' | '[' => parens += 1,
+            ')' | ']' => parens = parens.saturating_sub(1),
+            '{' | ';' if parens == 0 => return Some(at),
+            '\n' => {
+                total += 1;
+                bare += usize::from(parens == 0);
+                if bare == 40 || total == 400 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// For every `{` the position of its `}`; `usize::MAX` elsewhere and when it is not closed.
+fn closing_braces(code: &[char]) -> Vec<usize> {
+    let mut close = vec![usize::MAX; code.len()];
+    let mut open = Vec::new();
+    for (at, &c) in code.iter().enumerate() {
+        match c {
+            '{' => open.push(at),
+            '}' => {
+                if let Some(from) = open.pop() {
+                    close[from] = at;
+                }
+            }
+            _ => {}
+        }
+    }
+    close
+}
+
+/// Whether the text before a `{` opens an `extern` block.
+fn opens_extern(head: &str) -> bool {
+    let mut words = strip_annotations(head.trim()).split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some("extern"), None, _) | (Some("unsafe"), Some("extern"), None)
+    )
+}
+
 /// One pass over the masked source: exact `[line_start-line_end]` of every item, found by
 /// lexical `{}` / `;` boundary scanning (no `syn` span locations needed).
 pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
-    let masked = mask_code(source, Flavor::rust());
-    brace_spans(
-        source,
-        &masked,
-        &SpanRules {
-            detect: &rust_decl,
-            expr_bodies: false,
-            bodyless: false,
-            attr_prefixes: &["#["],
-        },
-    )
+    let masked = blank(source, Flavor::rust(), false);
+    // Masking keeps every char, so positions are the same in both.
+    let code: Vec<char> = masked.chars().collect();
+    let text: Vec<char> = source.chars().collect();
+    let close = closing_braces(&code);
+    let lines: Vec<&str> = source.lines().collect();
+    let breaks = code.iter().enumerate().filter(|(_, &c)| c == '\n');
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(breaks.map(|(at, _)| at + 1))
+        .collect();
+    let mut spans = Vec::new();
+    // Where the last header ends: what it holds, as a `const` parameter, is no item.
+    let mut header_until = 0;
+    // The enclosing spans: position of the last char and kind.
+    let mut open: Vec<(usize, &'static str)> = Vec::new();
+    // For every open `{`, whether it holds items: the body of an `impl`, `trait`, `mod` or
+    // `extern` block. `opaque` counts the others.
+    let mut braces: Vec<bool> = Vec::new();
+    let (mut opaque, mut parens, mut body) = (0usize, 0usize, usize::MAX);
+    for (i, line) in masked.split('\n').enumerate() {
+        let trimmed = line.trim_end();
+        // Whether nothing but blanks is read, and whether a declaration may start here.
+        let (mut first, mut item, mut segment) = (true, true, 0);
+        for (column, (byte, c)) in trimmed.char_indices().enumerate() {
+            let at = starts[i] + column;
+            if item && !c.is_whitespace() {
+                // In the middle of a line only items of the file, of a module and the like
+                // count, not what a body or a macro call holds.
+                let anywhere = std::mem::replace(&mut first, false);
+                item = false;
+                while open.last().is_some_and(|(end, _)| *end < at) {
+                    open.pop();
+                }
+                let parent = open.last().map(|(_, k)| *k);
+                let found = (at >= header_until && (anywhere || (opaque == 0 && parens == 0)))
+                    .then(|| rust_decl(&trimmed[byte..], parent))
+                    .flatten();
+                let from = if anywhere { starts[i] } else { at };
+                let header = found.and_then(|f| Some((f, header_end(&code, from)?)));
+                if let Some(((kind, is_public), sig)) = header {
+                    let header: String = text[from..sig].iter().collect();
+                    let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let signature = header.trim_end_matches('{').trim().to_string();
+                    let end = match code[sig] {
+                        '{' => close[sig].min(code.len() - 1),
+                        _ => sig,
+                    };
+                    let last = (starts.partition_point(|&s| s <= end) - 1).max(i);
+                    let mut start = i;
+                    while anywhere && start > 0 && lines[start - 1].trim().starts_with("#[") {
+                        start -= 1;
+                    }
+                    if !signature.is_empty() {
+                        if code[sig] == '{' && matches!(kind, "impl" | "trait" | "mod") {
+                            body = sig;
+                        }
+                        spans.push(SymbolSpan {
+                            kind,
+                            signature,
+                            is_public,
+                            line_start: start + 1,
+                            line_end: last + 1,
+                            columns: (from - starts[i], end.saturating_sub(starts[last])),
+                        });
+                        open.push((end, kind));
+                        // A `}` on the way means a line of a macro call, not a header.
+                        if !code[from..sig].contains(&'}') {
+                            header_until = sig;
+                        }
+                    }
+                }
+            }
+            match c {
+                '(' | '[' => parens += 1,
+                ')' | ']' => parens = parens.saturating_sub(1),
+                '{' => {
+                    let holds = at == body || opens_extern(&trimmed[segment..byte]);
+                    braces.push(holds);
+                    opaque += usize::from(!holds);
+                }
+                '}' => opaque -= usize::from(braces.pop() == Some(false)),
+                _ => {}
+            }
+            if matches!(c, '{' | '}' | ';') {
+                (item, segment) = (true, byte + 1);
+            }
+        }
+    }
+    spans
 }
 
 #[cfg(test)]
@@ -263,5 +387,91 @@ mod tests {
             .map(|s| (s.kind, s.line_start, s.line_end))
             .collect();
         assert_eq!(got, vec![("const", 1, 3), ("fn", 4, 4)], "{spans:?}");
+    }
+
+    #[test]
+    fn nested_modules_take_linear_time() {
+        const DEPTH: usize = 40_000;
+        let src = format!("{}{}", "mod m {\n".repeat(DEPTH), "}\n".repeat(DEPTH));
+        let started = std::time::Instant::now();
+        let spans = extract_rust_symbol_spans(&src);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert_eq!(spans.len(), DEPTH);
+        assert_eq!((spans[0].line_start, spans[0].line_end), (1, 2 * DEPTH));
+    }
+
+    #[test]
+    fn declarations_in_the_middle_of_a_line_are_found() {
+        let src = "impl S { fn go() {} fn on(&self) {} }\nmod x { pub fn go() {} }\nstruct A; impl A { fn f() {} }\n";
+        let names: Vec<String> = extract_rust_symbol_spans(src)
+            .iter()
+            .map(crate::analysis::lang::symbol_name)
+            .collect();
+        assert_eq!(names, ["S", "go", "on", "x", "go", "A", "A", "f"]);
+        let one_line = "pub mod m { pub struct S { pub a: u8 } pub struct T { pub b: u8 } }\n";
+        assert_eq!(
+            RustAdapter.public_signatures(one_line, "rs"),
+            [
+                "pub mod m",
+                "pub mod m > pub struct S",
+                "pub mod m > pub struct S > pub a: u8",
+                "pub mod m > pub struct T",
+                "pub mod m > pub struct T > pub b: u8",
+            ]
+        );
+        // The attribute marks its whole line, so nothing on it is shown.
+        let hidden = "pub mod m { #[cfg(test)] pub fn t() {} pub fn k() {} }\n";
+        assert!(RustAdapter.public_signatures(hidden, "rs").is_empty());
+    }
+
+    #[test]
+    fn bodies_macros_and_types_give_no_symbols_in_the_middle_of_a_line() {
+        let src = concat!(
+            "fn a() { fn local() {} struct L; }\n",
+            "fn b(f: fn(u8) -> u8, x: impl T) -> impl for<'a> Fn(&'a u8) where u8: Copy { loop {} }\n",
+            "fn c<const N: usize>(p: *const u8, s: &'static str) { unsafe {} const { } }\n",
+            "quote! { fn q() {} impl Q {} }\n",
+            "make!(one; fn r() {});\n",
+            "macro_rules! m { () => { struct M; fn n() {} }; }\n",
+            "const S: &str = \"{ fn s() {} }\"; // ; fn t() {}\n",
+            "static V: u8 = { fn u() {} 1 };\n",
+        );
+        let names: Vec<String> = extract_rust_symbol_spans(src)
+            .iter()
+            .map(crate::analysis::lang::symbol_name)
+            .collect();
+        assert_eq!(names, ["a", "b", "c", "m", "S", "V"]);
+        let spans = extract_rust_symbol_spans("extern \"C\" { fn w(); }\n");
+        assert_eq!(spans.len(), 1, "{spans:?}");
+    }
+
+    #[test]
+    fn many_methods_take_linear_time() {
+        const COUNT: usize = 20_000;
+        for between in [" ", "\n"] {
+            let methods = format!("fn f(&self) {{ g(); }}{between}").repeat(COUNT);
+            let src = format!("impl S {{{between}{methods}}}\n");
+            let started = std::time::Instant::now();
+            let spans = RustAdapter.extract_symbol_spans(&src, "rs");
+            RustAdapter.public_signatures(&src, "rs");
+            RustAdapter.extract_references(&src, "rs", &spans);
+            assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+            assert_eq!(spans.len(), COUNT + 1);
+        }
+    }
+
+    #[test]
+    fn a_const_parameter_hides_no_method() {
+        let params = "<\n    const L: u8,\n>";
+        let src =
+            format!("impl{params} S<L> {{\n    pub fn f{params}() {{}}\n    pub fn g() {{}}\n}}\n");
+        let names: Vec<String> = extract_rust_symbol_spans(&src)
+            .iter()
+            .map(crate::analysis::lang::symbol_name)
+            .collect();
+        assert_eq!(names, ["S", "f", "g"]);
+        let call = "delegate! {\n    impl<T>\n}\n\npub struct A {\n}\n";
+        let spans = extract_rust_symbol_spans(call);
+        assert!(spans.iter().any(|s| s.kind == "struct"), "{spans:?}");
     }
 }

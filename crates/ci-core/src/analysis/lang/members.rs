@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 
 use super::python::is_public_name;
 use super::text::{blank, is_assign, is_ident_char, strip_annotations, Flavor};
-use super::SymbolSpan;
+use super::{SymbolSpan, WHOLE_LINES};
 
 /// A public or private declaration that adapters do not report as a span: a field, property,
 /// interface member, enum variant, constant, variable, alias or re-export.
@@ -311,6 +311,7 @@ struct Scan {
     /// Comments blanked, literals kept.
     text: Vec<char>,
     cs: bool,
+    rust: bool,
     /// Inside a `declare` block, where namespaces need no `export`.
     ambient: bool,
     /// Positions of the line breaks.
@@ -372,7 +373,14 @@ impl Scan {
         signature: String,
         public: bool,
     ) {
+        let column = |at| at - self.offset(self.line(at) - 1);
+        // A Rust line may hold several declarations.
+        let columns = match self.rust {
+            true => (column(at), column(end)),
+            false => WHOLE_LINES,
+        };
         let span = SymbolSpan {
+            columns,
             kind,
             signature,
             is_public: public,
@@ -529,7 +537,11 @@ impl Scan {
             if functions.covers(span.line_start, span.line_end, span.line_end) {
                 continue;
             }
-            let (from, to) = (self.offset(span.line_start - 1), self.offset(span.line_end));
+            let from = self.offset(span.line_start - 1) + span.columns.0;
+            let last = self
+                .offset(span.line_end - 1)
+                .saturating_add(span.columns.1);
+            let to = self.offset(span.line_end).min(last.saturating_add(1));
             // A TS span may end at an object type among the generic arguments of its header.
             let to = match lang {
                 Lang::Script => self.code.len(),
@@ -1104,6 +1116,7 @@ pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Memb
         code,
         text,
         cs: ext == "cs",
+        rust: lang == Lang::Rust,
         ambient: false,
         found: Vec::new(),
     };
