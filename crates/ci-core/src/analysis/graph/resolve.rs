@@ -55,8 +55,8 @@ pub(super) fn file_data(
     let mut nodes = Vec::new();
     let mut impls = Vec::new();
     let mut node_of = vec![None; spans.len()];
-    // The containers around the current span, with their names and whether they are tests.
-    let mut open: Vec<(&SymbolSpan, String, bool)> = Vec::new();
+    // The containers around the current span: name, trait, whether it is a test.
+    let mut open: Vec<(&SymbolSpan, String, Option<String>, bool)> = Vec::new();
     for (i, span) in spans.iter().enumerate() {
         while open.last().is_some_and(|o| o.0.line_end < span.line_start) {
             open.pop();
@@ -67,7 +67,7 @@ pub(super) fn file_data(
             .skip(span.line_start - 1)
             .map(|l| l.trim_start());
         let test = test_file
-            || open.last().is_some_and(|o| o.2)
+            || open.last().is_some_and(|o| o.3)
             || (span.kind == "mod" && matches!(name.as_str(), "tests" | "test"))
             || attributes
                 .take_while(|l| l.starts_with("#["))
@@ -76,14 +76,13 @@ pub(super) fn file_data(
             let (trait_name, ty) = impl_header(&span.signature);
             let owner = Some(name).filter(|n| !n.is_empty());
             let owner = owner.unwrap_or_else(|| base(ty).to_string());
-            if let Some(t) = trait_name {
-                impls.push((owner.clone(), base(t).to_string()));
-            }
-            open.push((span, owner, test));
+            let trait_name = trait_name.map(|t| base(t).to_string());
+            impls.extend(trait_name.clone().map(|t| (owner.clone(), t)));
+            open.push((span, owner, trait_name, test));
             continue;
         }
         if matches!(span.kind, "mod" | "trait") {
-            open.push((span, name.clone(), test));
+            open.push((span, name.clone(), None, test));
         }
         if span.kind == "mod" || name.is_empty() {
             continue;
@@ -101,27 +100,22 @@ pub(super) fn file_data(
         nodes.push(SymbolNode {
             name,
             owner: container.map(|o| o.1.clone()),
-            trait_name: container
-                .filter(|o| o.0.kind == "impl")
-                .and_then(|o| impl_header(&o.0.signature).0)
-                .map(|t| base(t).to_string()),
+            trait_name: container.and_then(|o| o.2.clone()),
             module,
             kind: span.kind.to_string(),
             file: rel_path.to_string(),
             line: span.line_start,
-            line_end: span.line_end,
             is_public: span.is_public,
             is_test: test,
         });
     }
-    refs.refs.retain_mut(|r| {
-        let node = node_of.get(r.from).copied().flatten();
-        r.from = node.unwrap_or_default();
+    let to_node = |span: &mut usize| {
+        let node = node_of.get(*span).copied().flatten();
+        *span = node.unwrap_or_default();
         node.is_some()
-    });
-    for t in &mut refs.types {
-        t.span = t.span.and_then(|s| node_of.get(s).copied().flatten());
-    }
+    };
+    refs.refs.retain_mut(|r| to_node(&mut r.from));
+    refs.results.retain_mut(|r| to_node(&mut r.0));
     Some(FileGraphData {
         rel_path: rel_path.to_string(),
         module,
@@ -257,12 +251,6 @@ enum Found {
     Nothing,
 }
 
-struct File<'a> {
-    /// Name or alias -> the `use` items of that name.
-    imports: HashMap<&'a str, Vec<&'a RawImport>>,
-    has_glob: bool,
-}
-
 /// The place a path or a type is written at.
 #[derive(Clone, Copy)]
 struct Site<'a> {
@@ -285,7 +273,8 @@ enum Head {
 struct Resolver<'a> {
     nodes: &'a [SymbolNode],
     data: &'a [FileGraphData],
-    files: Vec<File<'a>>,
+    /// Per file: name or alias -> the `use` items of that name, `*` of the globs.
+    files: Vec<HashMap<&'a str, Vec<&'a RawImport>>>,
     file_of: Vec<usize>,
     /// Functions and values outside `impl` and `trait`, by name.
     free: HashMap<&'a str, Vec<usize>>,
@@ -352,17 +341,10 @@ pub(super) fn resolve<'a>(
                 }
             }
         }
-        let mut file = File {
-            imports: HashMap::new(),
-            has_glob: false,
-        };
+        let mut imports: HashMap<&str, Vec<&RawImport>> = HashMap::new();
         for import in &data.refs.imports {
-            if import.name == "*" {
-                file.has_glob = true;
-                continue;
-            }
             let known_as = import.alias.as_deref().unwrap_or(&import.name);
-            file.imports.entry(known_as).or_default().push(import);
+            imports.entry(known_as).or_default().push(import);
         }
         let modules = data.nodes.iter().map(|n| &n.module);
         for module in modules.chain([&data.module]) {
@@ -374,23 +356,22 @@ pub(super) fn resolve<'a>(
                 r.module_names.insert(&module[end - 1]);
             }
         }
-        r.files.push(file);
+        r.files.push(imports);
         for (ty, implemented) in &data.impls {
             r.traits.entry(ty).or_default().insert(implemented);
         }
         for t in &data.refs.types {
-            if let Some(owner) = &t.owner {
-                let at = Site {
-                    file: f,
-                    line: t.line,
-                    module: &data.module,
-                };
-                let facts = r.fields.entry((owner, &t.name)).or_default();
-                facts.push((at, &t.ty));
-            } else if let Some(span) = t.span {
-                r.results.insert(offset + span, &t.ty);
-            }
+            let at = Site {
+                file: f,
+                line: t.line,
+                module: &data.module,
+            };
+            let facts = r.fields.entry((&t.owner, &t.name)).or_default();
+            facts.push((at, &t.ty));
         }
+        let results = data.refs.results.iter();
+        r.results
+            .extend(results.map(|(i, ty)| (offset + i, ty.as_str())));
     }
     let mut edges = Vec::new();
     let mut numbers = HashMap::new();
@@ -399,7 +380,8 @@ pub(super) fn resolve<'a>(
         for reference in &data.refs.refs {
             let from = offset + reference.from;
             let line = reference.line;
-            let (targets, tier) = match r.reference(reference, from) {
+            let (name, found) = r.reference(reference, from);
+            let (targets, tier) = match found {
                 // A constant gives a type to a receiver but is not called.
                 Found::Targets(mut c, tier) => {
                     c.retain(|&to| nodes[to].kind == "fn");
@@ -407,7 +389,7 @@ pub(super) fn resolve<'a>(
                 }
                 Found::Ambiguous(owner, method) => {
                     let method = method || owner.is_some();
-                    let meaning = (reference.name.clone(), owner, method);
+                    let meaning = (name.to_string(), owner, method);
                     let to = number(&mut numbers, nodes.len(), meaning);
                     (vec![to], ResolutionTier::Ambiguous)
                 }
@@ -455,18 +437,28 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn reference(&mut self, reference: &'a UnresolvedRef, from: usize) -> Found {
+    /// What a reference means, and the name behind an alias.
+    fn reference(&mut self, reference: &'a UnresolvedRef, from: usize) -> (&'a str, Found) {
         let file = self.file_of[from];
         let at = Site {
             file,
             line: reference.line,
             module: &self.nodes[from].module,
         };
-        let name = reference.name.as_str();
+        let mut name = reference.name.as_str();
         let found = match &reference.target {
-            RefTarget::Path(q) => self.path(q, name, at),
+            RefTarget::Path(q) => {
+                let found = self.path(q, name, at);
+                let import = self.import(at, name).flatten().filter(|_| q.is_empty());
+                name = import.map_or(name, |i| &i.name);
+                found
+            }
             RefTarget::Method(receiver) => {
                 match receiver.as_ref().and_then(|r| self.eval(r, at)) {
+                    // `self` in `impl Trait for Box<T>`: the method can be that of `T`.
+                    Some((ty, _)) if ty == "Option" || listed(WRAPPERS, &ty) => {
+                        Found::Unmatched(true)
+                    }
                     // A single letter that no type has is a generic parameter.
                     Some((ty, at)) if base(&ty).len() > 1 || self.types.contains_key(base(&ty)) => {
                         self.method(&ty, name, at)
@@ -475,20 +467,18 @@ impl<'a> Resolver<'a> {
                 }
             }
         };
-        match found {
+        let found = match found {
             Found::Unmatched(true) => self.by_name(name),
             Found::Unmatched(false) => {
                 let bucket = capped(self.free.get(name)).to_vec();
                 self.found(bucket, ResolutionTier::UniqueGlobal)
             }
-            // The type was written in the target's file, not here.
-            Found::Targets(c, ResolutionTier::SameFile)
-                if c.iter().any(|&i| self.file_of[i] != file) =>
-            {
-                Found::Targets(c, ResolutionTier::ReceiverType)
+            Found::Targets(c, _) if c.iter().all(|&i| self.file_of[i] == file) => {
+                Found::Targets(c, ResolutionTier::SameFile)
             }
             found => found,
-        }
+        };
+        (name, found)
     }
 
     /// A method of a receiver of unknown type.
@@ -528,7 +518,7 @@ impl<'a> Resolver<'a> {
     /// The `use` that brings `name` to `at`: of the innermost block. `None` when that block
     /// has several.
     fn import(&self, at: Site, name: &str) -> Option<Option<&'a RawImport>> {
-        let all = self.files[at.file].imports.get(name).into_iter().flatten();
+        let all = self.files[at.file].get(name).into_iter().flatten();
         let visible = all
             .take(MAX_CANDIDATES)
             .filter(|i| i.lines.0 <= at.line && at.line <= i.lines.1);
@@ -546,7 +536,7 @@ impl<'a> Resolver<'a> {
     /// when the imports of that segment disagree.
     fn expand(&self, at: Site, path: &[String]) -> Option<Vec<String>> {
         let mut path = path.to_vec();
-        let module = at.module;
+        let mut module = at.module;
         for _ in 0..MAX_HOPS {
             let Some(head) = path.first().cloned() else {
                 break;
@@ -564,6 +554,9 @@ impl<'a> Resolver<'a> {
                     let Some(import) = self.import(at, &head)? else {
                         break;
                     };
+                    if import.lines.1 == usize::MAX {
+                        module = &self.data[at.file].module;
+                    }
                     let same = import.path.first().unwrap_or(&import.name) == &head;
                     let full = import.path.iter().chain([&import.name]).cloned();
                     path.splice(..1, full);
@@ -597,7 +590,8 @@ impl<'a> Resolver<'a> {
 
     /// What `q::name` means at `at`.
     fn path(&self, q: &[String], name: &str, at: Site) -> Found {
-        let conflict = || Found::Ambiguous(None, false);
+        let of_type = q.last().is_some_and(|t| t.starts_with(char::is_uppercase));
+        let conflict = || Found::Ambiguous(None, of_type);
         if !q.is_empty() {
             let expanded = self.expand(at, q);
             return expanded.map_or_else(conflict, |q| self.qualified(&q, name, at));
@@ -620,7 +614,7 @@ impl<'a> Resolver<'a> {
             _ => match local {
                 Some(_) => self.found(capped(local).to_vec(), ResolutionTier::SameFile),
                 // Without a glob import, a name that is not visible here is not of the project.
-                None if self.files[at.file].has_glob => Found::Unmatched(false),
+                None if self.files[at.file].contains_key("*") => Found::Unmatched(false),
                 None => Found::Nothing,
             },
         }
@@ -635,24 +629,28 @@ impl<'a> Resolver<'a> {
             return self.method(&q.join("::"), name, at);
         }
         match self.head(&q[0], at) {
+            // `u32::name`: a method of a trait of the project.
+            Head::External if self.owned.contains_key(&(last, name)) => {
+                return Found::Unmatched(true);
+            }
             Head::External => return Found::Nothing,
             Head::Elsewhere => return Found::Ambiguous(None, false),
             Head::Ours => {}
         }
         let c = by_module(capped(self.free.get(name)), self.nodes, q);
-        let same = c.iter().all(|&i| self.file_of[i] == at.file);
-        let tier = match same {
-            true => ResolutionTier::SameFile,
-            false => ResolutionTier::ExplicitImport,
-        };
         match c.is_empty() {
             true => Found::Unmatched(false),
-            false => self.found(c, tier),
+            // Below the module: it may re-export the name.
+            false if !self.nodes[c[0]].module.ends_with(q) => {
+                self.found(c, ResolutionTier::UniqueGlobal)
+            }
+            false => self.found(c, ResolutionTier::ExplicitImport),
         }
     }
 
     /// What `ty::name` means; `ty` is written at `at`, maybe with its path.
     fn method(&self, ty: &str, name: &str, at: Site) -> Found {
+        let whole = ty;
         let written = ty.split('<').next().unwrap_or_default();
         let written: Vec<String> = written.split("::").map(str::to_string).collect();
         let Some(full) = self.expand(at, &written) else {
@@ -664,8 +662,11 @@ impl<'a> Resolver<'a> {
         let ty = ty.as_str();
         let head = prefix.first().map_or(Head::Ours, |h| self.head(h, at));
         let declared = self.types.contains_key(ty);
-        // For an external type only a trait implementation can add methods.
-        let elsewise = || match self.trait_methods.contains(name) {
+        // An external type has methods of the project only by a trait, or by `Deref` to an
+        // argument.
+        let holds = |a: &&str| self.types.contains_key(base(peel(a)));
+        let derefs = element(whole).is_none() && args(whole).iter().any(holds);
+        let elsewise = || match derefs || self.trait_methods.contains(name) {
             true => Found::Unmatched(true),
             false => Found::Nothing,
         };
@@ -675,10 +676,6 @@ impl<'a> Resolver<'a> {
         }
         let of = |owner: &str| capped(self.owned.get(&(owner, name))).to_vec();
         let mut c = of(ty);
-        // An inherent method wins over one of a trait.
-        if c.iter().any(|&i| self.nodes[i].trait_name.is_none()) {
-            c.retain(|&i| self.nodes[i].trait_name.is_none());
-        }
         if c.is_empty() {
             return match declared {
                 true if listed(DERIVED, name) && !self.inherited(ty, name) => Found::Nothing,
@@ -704,24 +701,22 @@ impl<'a> Resolver<'a> {
                     c.retain(own);
                 } else if c.iter().any(near) {
                     c.retain(near);
+                } else {
+                    return Found::Ambiguous(None, true);
                 }
             }
         }
-        let tier = match c.iter().all(|&i| self.file_of[i] == at.file) {
-            true => ResolutionTier::SameFile,
-            false => ResolutionTier::ReceiverType,
-        };
-        self.found(c, tier)
+        // An inherent method wins over one of a trait.
+        if c.iter().any(|&i| self.nodes[i].trait_name.is_none()) {
+            c.retain(|&i| self.nodes[i].trait_name.is_none());
+        }
+        self.found(c, ResolutionTier::ReceiverType)
     }
 
     /// Whether a trait of the project that `ty` implements has a method `name`.
     fn inherited(&self, ty: &str, name: &str) -> bool {
-        let mut traits = self
-            .traits
-            .get(ty)
-            .into_iter()
-            .flatten()
-            .take(MAX_CANDIDATES);
+        let traits = self.traits.get(ty).into_iter().flatten();
+        let mut traits = traits.take(MAX_CANDIDATES);
         traits.any(|t| self.owned.contains_key(&(*t, name)))
     }
 
@@ -746,12 +741,13 @@ impl<'a> Resolver<'a> {
                 Step::Elem => element(t)?.to_string(),
                 Step::Field(field) => {
                     let facts = self.fields.get(&(base(t), field.as_str()))?;
-                    let here = facts
-                        .iter()
-                        .take(MAX_CANDIDATES)
-                        .find(|f| f.0.file == at.file);
-                    let one = facts.first().filter(|_| facts.len() == 1);
-                    let fact = here.or(one)?;
+                    let here = |f: &&(Site, _)| f.0.file == at.file && !t.contains("::");
+                    let mut here = facts.iter().take(MAX_CANDIDATES).filter(here);
+                    let fact = match (here.next(), here.next()) {
+                        (Some(one), None) => one,
+                        (None, _) if facts.len() == 1 => &facts[0],
+                        _ => return None,
+                    };
                     at = fact.0;
                     fact.1.to_string()
                 }
@@ -783,7 +779,7 @@ impl<'a> Resolver<'a> {
             Found::Ambiguous(..) => return None,
             Found::Unmatched(_) | Found::Nothing => {}
         }
-        let unwraps = name.starts_with("unwrap") || name == "expect";
+        let unwraps = name.starts_with("unwrap") && name != "unwrap_err" || name == "expect";
         unwraps.then(|| (inside(ty).to_string(), at))
     }
 }

@@ -618,6 +618,14 @@ fn packages_are_named_by_their_manifests() {
             "crates/cli/src/main.rs",
             "fn main() {\n    grep_searcher::scan();\n}\n",
         ),
+        // A package with its own manifest below `examples/`.
+        ("examples/demo/Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("examples/demo/src/lib.rs", "pub mod part;\n"),
+        ("examples/demo/src/part.rs", "pub fn only() {}\n"),
+        (
+            "examples/demo/src/main.rs",
+            "fn run() {\n    demo::part::only();\n}\n",
+        ),
     ];
     for (path, text) in files {
         let path = dir.path().join(path);
@@ -627,7 +635,11 @@ fn packages_are_named_by_their_manifests() {
     let g = SymbolGraph::build(dir.path(), &files.map(|f| f.0.to_string()), None);
     assert_eq!(
         targets(&g),
-        ["main>crates/searcher/src/lib.rs", "t>src/util.rs"]
+        [
+            "main>crates/searcher/src/lib.rs",
+            "run>examples/demo/src/part.rs",
+            "t>src/util.rs"
+        ]
     );
     let scan = g.nodes().iter().find(|n| n.name == "scan").unwrap();
     assert_eq!(scan.module, ["grep_searcher"]);
@@ -753,4 +765,239 @@ fn imports_modules_and_trait_walks_do_not_grow_quadratically() {
     };
     let (small, big) = (time(2_000), time(8_000));
     assert!(big < small * 10.0 + 0.5, "{small} -> {big}");
+}
+
+/// Files, the symbol asked for, the confidence, and the callers with the hidden count.
+type Case<'a> = (Files<'a>, &'a str, f64, &'a str);
+
+fn check_callers(table: &[Case]) {
+    for &(files, symbol, min, want) in table {
+        let got = reached(&graph(files), symbol, QueryMode::Callers, 1, min);
+        assert_eq!(got, want, "{symbol}: {files:?}");
+    }
+}
+
+#[test]
+fn calls_through_unclear_imports_and_types_are_counted() {
+    const OS: &str = "pub struct Os;\nimpl Os {\n    pub fn open() -> Os { Os }\n}\n";
+    check_callers(&[
+        // An alias of a re-exported name that two functions have.
+        (
+            &[
+                ("src/lib.rs", "mod a;\nmod b;\nmod c;\n"),
+                ("src/a.rs", "pub use crate::c::inner::count;\n"),
+                ("src/b.rs", "pub fn count() {}\n"),
+                ("src/c/inner.rs", "pub fn count() {}\n"),
+                ("src/u.rs", "use crate::a::count as ct;\nfn top() {\n    ct();\n}\n"),
+            ],
+            "inner::count",
+            0.6,
+            "hidden 1",
+        ),
+        // Two `use` of one type name, as with `cfg`.
+        (
+            &[
+                ("src/lib.rs", "use unix::Os;\nuse win::Os;\nfn top() {\n    Os::open();\n}\n"),
+                ("src/unix.rs", OS),
+                ("src/win.rs", OS),
+            ],
+            "unix::Os::open",
+            0.6,
+            "hidden 1",
+        ),
+        // Two structs of one name in two inline modules, each with a field `x`.
+        (
+            &[(
+                "src/lib.rs",
+                "struct A;\nimpl A { fn go(&self) {} }\nstruct B;\nimpl B { fn go(&self) {} }\n\
+                 mod p {\n    struct S { x: super::A }\n    fn f(s: &S) {\n        s.x.go();\n    }\n}\n\
+                 mod q {\n    struct S { x: super::B }\n    fn f(s: &S) {\n        s.x.go();\n    }\n}\n",
+            )],
+            "A::go",
+            0.6,
+            "hidden 2",
+        ),
+        // A type declared inside a function has the name of a project type.
+        (
+            &[
+                (
+                    "src/lib.rs",
+                    "mod g;\nfn t() {\n    struct Guard;\n    impl Guard { fn go(&self) {} }\n    let g = Guard;\n    g.go();\n}\n",
+                ),
+                ("src/g.rs", "pub struct Guard;\nimpl Guard {\n    pub fn go(&self) {}\n}\n"),
+            ],
+            "Guard::go",
+            0.9,
+            "hidden 1",
+        ),
+        // A private namesake of a re-exported external function is only a guess.
+        (
+            &[
+                ("src/lib.rs", "mod a;\npub use ext::go;\nfn top() {\n    crate::go();\n}\n"),
+                ("src/a.rs", "fn go() {}\n"),
+            ],
+            "a::go",
+            0.9,
+            "hidden 1",
+        ),
+    ]);
+}
+
+#[test]
+fn receivers_that_may_be_another_type_keep_the_call() {
+    check_callers(&[
+        // An external wrapper that derefs to its argument.
+        (
+            &[(
+                "src/lib.rs",
+                "struct Foo;\nimpl Foo { fn go(&self) {} }\nstatic G: Lazy<Foo> = Lazy::new(|| Foo);\n\
+                 fn top() {\n    G.go();\n}\nfn other(y: std::mem::ManuallyDrop<Foo>) {\n    y.go();\n}\n",
+            )],
+            "Foo::go",
+            0.6,
+            "top<Foo::go other<Foo::go hidden 0",
+        ),
+        // An associated type of a generic parameter.
+        (
+            &[(
+                "src/lib.rs",
+                "struct Se;\nimpl Se {\n    fn find<C: Col>(&self, c: &C) -> Result<C::Fruit, u8> { q() }\n}\n\
+                 struct Cnt;\nimpl Cnt { fn get_it(&self) {} }\n\
+                 fn top(s: Se) {\n    let c = s.find(&x()).unwrap();\n    c.get_it();\n}\n",
+            )],
+            "Cnt::get_it",
+            0.6,
+            "top<Cnt::get_it hidden 0",
+        ),
+        // `unwrap_err` does not give the success value.
+        (
+            &[(
+                "src/lib.rs",
+                "struct Er;\nimpl Er { fn code(&self) {} }\nstruct Va;\nimpl Va { fn code(&self) {} }\n\
+                 fn v() -> Result<Va, Er> { x() }\nfn top() {\n    v().unwrap_err().code();\n}\n",
+            )],
+            "Er::code",
+            0.6,
+            "hidden 1",
+        ),
+        // A method of a project trait on a primitive, called by its path.
+        (
+            &[(
+                "src/lib.rs",
+                "trait Rd {\n    fn rd(&self);\n}\nimpl Rd for u32 { fn rd(&self) {} }\nfn top() {\n    u32::rd(&1);\n}\n",
+            )],
+            "Rd::rd",
+            0.6,
+            "top<Rd::rd hidden 0",
+        ),
+        // Of two types of a name, the one in this file gets it from a trait.
+        (
+            &[
+                ("src/a.rs", "pub struct Config;\nimpl Config {\n    pub fn run(&self) {}\n}\n"),
+                (
+                    "src/b.rs",
+                    "pub trait Rn {\n    fn run(&self);\n}\npub struct Config;\nimpl Rn for Config { fn run(&self) {} }\n\
+                     fn top(c: Config) {\n    c.run();\n}\n",
+                ),
+            ],
+            "b::Config::run",
+            0.6,
+            "top<Config::run hidden 0",
+        ),
+    ]);
+}
+
+#[test]
+fn a_function_used_as_a_value_is_a_use() {
+    let forms = [
+        "let t = [alpha, other];",
+        "let t = &[alpha];",
+        "let t = vec![alpha];",
+        "let t = { alpha };",
+        "let t = if c { other } else { alpha };",
+        "let g = &alpha;",
+        "let x = alpha as fn();",
+        "v.map(|_| alpha);",
+    ];
+    for form in forms {
+        let source =
+            format!("fn alpha() {{}}\nfn other() {{}}\nfn top(c: bool, v: V) {{\n    {form}\n}}\n");
+        let g = graph(&[("src/lib.rs", &source)]);
+        let got = reached(&g, "alpha", QueryMode::Callers, 1, 0.6);
+        assert_eq!(got, "top<alpha hidden 0", "{form}");
+    }
+}
+
+#[test]
+fn operators_after_a_block_are_not_a_closure() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "fn a() -> u8 { 1 }\nfn leaf() -> u8 { 1 }\nfn top() {\n    let x = unsafe { a() } | leaf();\n}\n",
+    )]);
+    assert_eq!(edges(&g), ["top>a:0.98", "top>leaf:0.98"]);
+}
+
+#[test]
+fn a_wrapper_does_not_call_itself() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "trait Prov {\n    fn comp(&self);\n}\nimpl Prov for Box<dyn Prov> {\n    fn comp(&self) {\n        (**self).comp()\n    }\n}\n",
+    )]);
+    assert_eq!(
+        reached(&g, "Box::comp", QueryMode::Callers, 1, 0.4),
+        "hidden 0"
+    );
+    assert_eq!(
+        reached(&g, "Prov::comp", QueryMode::Callers, 1, 0.6),
+        "Box::comp<Prov::comp hidden 0"
+    );
+}
+
+#[test]
+fn a_file_level_super_import_is_read_from_the_file() {
+    let a = "use super::leaf;\nmod inner {\n    pub fn leaf() {}\n}\nmod tests {\n    use super::*;\n    fn t() {\n        leaf();\n    }\n}\n";
+    check_callers(&[(
+        &[
+            ("src/lib.rs", "pub fn leaf() {}\nmod a;\n"),
+            ("src/a.rs", a),
+        ],
+        "crate::leaf",
+        0.6,
+        "t<leaf hidden 0",
+    )]);
+}
+
+#[test]
+fn a_crowd_above_the_limit_gives_no_sure_edge() {
+    let twin = "pub fn run() {}\n";
+    let mut files = vec![data("src/lib.rs", "fn top() {\n    crate::run();\n}\n")];
+    files.extend((0..300).map(|i| data(&format!("src/m{i:03}.rs"), twin)));
+    let g = SymbolGraph::from_files(files);
+    assert!(g.edges().all(|e| e.tier.confidence() < 0.9));
+}
+
+#[test]
+fn traits_of_one_name_are_counted_once() {
+    const VIS: &str = "pub trait Vis {\n    fn go(&self);\n}\n";
+    let a = format!("{VIS}pub struct X;\nimpl Vis for X {{ fn go(&self) {{}} }}\n");
+    let b = format!("{VIS}fn user(v: &dyn Vis) {{\n    v.go();\n}}\n");
+    let g = graph(&[("src/a.rs", &a), ("src/b.rs", &b)]);
+    for (min, hidden, through) in [(0.6, 1, 0), (0.4, 0, 1)] {
+        let found = &ask(&g, "X::go", QueryMode::Callers, 1, min).matches[0];
+        let seen = (found.hidden, found.trait_callers + found.hops.len());
+        assert_eq!(seen, (hidden, through), "{min}");
+    }
+}
+
+#[test]
+fn an_implementation_that_calls_nothing_has_no_callees() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "trait Job {\n    fn exec(&self);\n}\nstruct X;\nimpl Job for X { fn exec(&self) {} }\n\
+         fn top(j: &dyn Job) {\n    j.exec();\n}\n",
+    )]);
+    assert_eq!(
+        reached(&g, "X::exec", QueryMode::Callees, 1, 0.6),
+        "hidden 0"
+    );
 }

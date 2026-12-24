@@ -72,13 +72,11 @@ pub struct UnresolvedRef {
     pub line: usize,
 }
 
-/// The declared type of a field, a constant, or a function result.
+/// The declared type of a field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeFact {
-    /// The struct of a field.
-    pub owner: Option<String>,
-    /// The span of a function or constant.
-    pub span: Option<usize>,
+    /// The struct.
+    pub owner: String,
     pub name: String,
     pub ty: String,
     pub line: usize,
@@ -90,6 +88,8 @@ pub struct ExtractedReferences {
     pub imports: Vec<RawImport>,
     pub refs: Vec<UnresolvedRef>,
     pub types: Vec<TypeFact>,
+    /// The span of a function or constant, and its type.
+    pub results: Vec<(usize, String)>,
 }
 
 /// Matches listed in one answer.
@@ -109,7 +109,6 @@ pub struct SymbolNode {
     pub kind: String,
     pub file: String,
     pub line: usize,
-    pub line_end: usize,
     pub is_public: bool,
     pub is_test: bool,
 }
@@ -123,7 +122,7 @@ pub struct FileGraphData {
     pub nodes: Vec<SymbolNode>,
     /// Type and trait of each trait implementation.
     pub impls: Vec<(String, String)>,
-    /// `from` and `span` are indexes into `nodes`.
+    /// `from` and the numbers of `results` are indexes into `nodes`.
     pub refs: ExtractedReferences,
 }
 
@@ -440,6 +439,12 @@ impl SymbolGraph {
         all.filter(|&i| self.nodes[i].trait_name.is_none())
     }
 
+    /// The node and the numbers of what an ambiguous reference to it says.
+    fn targets(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        let all = meanings(&self.nodes[node]);
+        std::iter::once(node).chain(all.filter_map(|m| self.numbers.get(&m).copied()))
+    }
+
     /// Breadth-first search from `root`; a visited node is not expanded again.
     fn walk(&self, root: usize, query: &GraphQuery) -> Match {
         let callers = query.mode != QueryMode::Callees;
@@ -485,17 +490,11 @@ impl SymbolGraph {
                 }
                 let declared = self.declarations(at).filter(|_| through);
                 for node in std::iter::once(at).chain(declared) {
-                    let all = meanings(&self.nodes[node]);
-                    let all = all.filter_map(|m| self.numbers.get(&m).copied());
-                    for to in std::iter::once(node).chain(all) {
-                        if !done.insert(to) {
-                            continue;
-                        }
-                        for e in self.calls_to(to) {
-                            match trusted(e.tier) {
-                                true => reach(e.from, at, e.line, e.tier),
-                                false => hidden += 1,
-                            }
+                    let new = self.targets(node).filter(|&to| done.insert(to));
+                    for e in new.flat_map(|to| self.calls_to(to)) {
+                        match trusted(e.tier) {
+                            true => reach(e.from, at, e.line, e.tier),
+                            false => hidden += 1,
                         }
                     }
                 }
@@ -512,15 +511,15 @@ impl SymbolGraph {
         }
         // Not walked through, the calls of the trait's declaration are only counted.
         let mut trait_callers = 0;
-        for declared in self.declarations(root).filter(|_| !through) {
-            let first = meanings(&self.nodes[declared]).next();
-            let first = first.and_then(|m| self.numbers.get(&m).copied());
-            let targets = std::iter::once(declared).chain(first);
-            for e in targets.flat_map(|to| self.calls_to(to)) {
-                match trusted(e.tier) {
-                    true => trait_callers += 1,
-                    false => hidden += usize::from(callers),
-                }
+        let declared = self.declarations(root).filter(|_| callers && !through);
+        let targets = declared.flat_map(|node| self.targets(node));
+        for e in targets
+            .filter(|&to| done.insert(to))
+            .flat_map(|to| self.calls_to(to))
+        {
+            match trusted(e.tier) {
+                true => trait_callers += 1,
+                false => hidden += 1,
             }
         }
         Match {
@@ -534,14 +533,13 @@ impl SymbolGraph {
 
 /// The directory, with its slash, whose manifest names the crate of `path`.
 fn package_dir(path: &str) -> Option<&str> {
-    let mut at = 0;
-    for part in path.split('/') {
-        if matches!(part, "src" | "tests" | "benches" | "examples") {
-            return Some(&path[..at]);
-        }
-        at += part.len() + 1;
-    }
-    None
+    let before = |name: &str| {
+        let mut starts = path.match_indices(name).map(|m| m.0);
+        starts.find(|&at| at == 0 || path[..at].ends_with('/'))
+    };
+    let other = ["tests/", "benches/", "examples/"];
+    let at = before("src/").or_else(|| other.into_iter().filter_map(before).min())?;
+    Some(&path[..at])
 }
 
 /// The crate name that a manifest declares.

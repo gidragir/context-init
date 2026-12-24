@@ -431,12 +431,13 @@ impl<'a> Scanner<'a> {
                 "," if out.ends_with('<') => {}
                 "," | ";" => out = out + t + " ",
                 "=" | "->" => out = format!("{out} {t} "),
-                "Self" => {
-                    if self.tokens.get(k + 1).is_some_and(|n| n.text == "::") {
-                        return None;
-                    }
-                    out += self.owner.as_deref()?;
+                // An associated type.
+                _ if (t == "Self" || self.is_generic(t))
+                    && self.tokens.get(k + 1).is_some_and(|n| n.text == "::") =>
+                {
+                    return None;
                 }
+                "Self" => out += self.owner.as_deref()?,
                 _ => {
                     if t.starts_with(is_word) && out.ends_with(is_word) {
                         out.push(' ');
@@ -520,13 +521,8 @@ impl<'a> Scanner<'a> {
         }
         self.outer = self.generics();
         // `impl<T> Ext for T`: `Self` is no type.
-        if self
-            .owner
-            .as_deref()
-            .is_some_and(|o| self.outer.contains(o))
-        {
-            self.owner = None;
-        }
+        let owner = self.owner.take();
+        self.owner = owner.filter(|o| !self.outer.contains(o.as_str()));
     }
 
     fn fields(&mut self) {
@@ -550,8 +546,7 @@ impl<'a> Scanner<'a> {
             let ty = ty.and_then(|t| self.type_of(t));
             if let Some((name, ty)) = pattern.names.first().zip(ty) {
                 self.out.types.push(TypeFact {
-                    owner: Some(owner.clone()),
-                    span: None,
+                    owner: owner.clone(),
                     name: plain(name),
                     ty,
                     line,
@@ -573,8 +568,6 @@ impl<'a> Scanner<'a> {
         }
         self.pos += 1;
         self.eat("mut");
-        let name = plain(self.peek());
-        let line = self.tokens.get(self.pos).map_or(0, |t| t.line);
         self.pos += 1;
         let ty = if kind == "fn" {
             // Names of nested functions hide outer ones in the whole body.
@@ -587,19 +580,19 @@ impl<'a> Scanner<'a> {
             for binding in params {
                 self.bind_let(binding, None);
             }
+            // The methods of local types are no declarations of the graph.
+            for k in self.pos..self.end {
+                if matches!(self.at(k), "struct" | "enum") {
+                    self.own.insert(self.at(k + 1));
+                }
+            }
             ret
         } else {
             let span = self.eat(":").then(|| self.until(&["="]));
             span.and_then(|s| self.type_of(s))
         };
         if let Some(ty) = ty {
-            self.out.types.push(TypeFact {
-                owner: None,
-                span: Some(self.from),
-                name,
-                ty,
-                line,
-            });
+            self.out.results.push((self.from, ty));
         }
         if kind == "fn" && self.peek() != "{" {
             return;
@@ -630,12 +623,8 @@ impl<'a> Scanner<'a> {
                 self.open(kind);
             }
             "[" => {
-                let indexed = if self.ended {
-                    step(self.cur.take(), Step::Elem)
-                } else {
-                    None
-                };
-                self.open(Kind::Index(indexed));
+                let element = step(self.cur.take(), Step::Elem);
+                self.open(Kind::Index(element));
             }
             ")" | "]" | "}" => self.close(),
             "." => self.member(),
@@ -664,7 +653,7 @@ impl<'a> Scanner<'a> {
                     self.skip_group();
                 }
             }
-            "|" => self.pipe(),
+            "|" => self.pipe(previous),
             ".." => {
                 if let Kind::Index(result) = &mut self.top().kind {
                     *result = None;
@@ -836,8 +825,8 @@ impl<'a> Scanner<'a> {
     }
 
     /// `|params|` of a closure, or the operator.
-    fn pipe(&mut self) {
-        if self.ended {
+    fn pipe(&mut self, previous: &str) {
+        if self.ended || matches!(previous, "}" | ")") {
             if !self.eat("|") {
                 self.eat("=");
             }
@@ -971,14 +960,15 @@ impl<'a> Scanner<'a> {
         let camel = |s: &str| s.starts_with(char::is_uppercase) && !is_screaming(s);
         let variant = matches!(path[..], [.., a, b] if camel(a) && camel(b));
         let written = &path[..path.len() - usize::from(variant)];
-        let type_path = || typed(Some(plain(&written.join("::"))).filter(|p| p.len() <= MAX_TYPE));
+        let generic = self.is_generic(first);
+        let type_path =
+            || typed(Some(plain(&written.join("::"))).filter(|p| p.len() <= MAX_TYPE && !generic));
         match self.peek() {
             "(" => {
-                let kind = if matches!(name, "Some" | "Ok" | "Err") {
-                    Kind::Value(None)
-                } else if upper {
+                let wraps = matches!(name, "Some" | "Ok" | "Err");
+                let kind = if upper && !wraps {
                     Kind::Value(type_path())
-                } else if local.is_some() || name == "self" {
+                } else if wraps || local.is_some() || name == "self" {
                     Kind::Value(None)
                 } else {
                     let open = self.is_open(&path);
@@ -1013,8 +1003,10 @@ impl<'a> Scanner<'a> {
                     // A unit struct.
                     self.value(type_path());
                 } else {
-                    let stands = matches!(previous, "(" | "," | "&" | "=" | ":" | "=>" | "return")
-                        && matches!(next, ")" | "," | ";" | "}" | "]");
+                    let stands = matches!(
+                        previous,
+                        "(" | "[" | "{" | "|" | "," | "&" | "=" | ":" | "=>" | "return"
+                    ) && matches!(next, ")" | "," | ";" | "}" | "]" | "as");
                     if is_lower(name) && (!single || stands) {
                         self.emit_path(&path);
                     }
@@ -1307,10 +1299,10 @@ mod tests {
                 "fn f(r: R) { match r.get() { Ok(x) if x.ok() => x.run(), Err(E { code, .. }) => { code.run() } x => x.run(), } }",
                 &["R|get", "_|ok", "_|run", "_|run", "_|run"],
             ),
-            ("fn f(a: A) { let x = if c { a } else { b }; x.run() }", &["_|run"]),
+            ("fn f(a: A, b: A) { let x = if c { a } else { b }; x.run() }", &["_|run"]),
             // A `let` waits for its `;`, past the blocks of its value.
             (
-                "fn f() { let a = if c { x } else { y }; let b = match d { _ => 0 }; g(a, b) }",
+                "fn f(x: X, y: X) { let a = if c { x } else { y }; let b = match d { _ => 0 }; g(a, b) }",
                 &["g"],
             ),
             (
@@ -1517,26 +1509,25 @@ mod tests {
             .iter()
             .map(|t| format!("{:?} {} {}", t.owner, t.name, t.ty))
             .collect();
-        assert_eq!(facts, ["Some(\"struct\") in mod::X", "None move mod::Y"]);
+        assert_eq!(facts, ["\"struct\" in mod::X"]);
     }
 
     #[test]
     fn declared_types() {
         let source = "pub struct S<'a, T> {\n    #[serde(default)]\n    pub(crate) a: &'a [Foo],\n    b: HashMap<String, Vec<u8>>,\n    c: T,\n}\nstruct P(pub A, B);\nimpl S<'_, u8> {\n    fn make() -> Result<Self, E> { x() }\n    fn item(&self) -> Self::Out { x() }\n}\nconst N: usize = 1;\nstatic mut M: &str = \"\";\n";
-        let got: Vec<String> = run(source)
+        let found = run(source);
+        let mut got: Vec<String> = found
             .types
             .iter()
-            .map(|t| {
-                let owner = t.owner.as_deref().unwrap_or("-");
-                format!("{owner} {:?} {} {}", t.span, t.name, t.ty)
-            })
+            .map(|t| format!("{} {} {}", t.owner, t.name, t.ty))
             .collect();
+        got.extend(found.results.iter().map(|(i, t)| format!("{i} {t}")));
         let want = [
-            "S None a [Foo]",
-            "S None b HashMap<String, Vec<u8>>",
-            "- Some(3) make Result<S, E>",
-            "- Some(5) N usize",
-            "- Some(6) M str",
+            "S a [Foo]",
+            "S b HashMap<String, Vec<u8>>",
+            "3 Result<S, E>",
+            "5 usize",
+            "6 str",
         ];
         assert_eq!(got, want);
     }
