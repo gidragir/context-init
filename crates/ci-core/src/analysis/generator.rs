@@ -521,6 +521,20 @@ pub fn generate(
     Ok(())
 }
 
+/// Whether the entry `existing` stands for the detected module `detected` under another
+/// layout (`api` for `src_api`, `core` for `main`). An entry still detected under its own
+/// id is never taken by an alias.
+fn is_layout_alias(
+    existing: &str,
+    detected: &str,
+    detected_ids: &std::collections::HashSet<&str>,
+) -> bool {
+    !detected_ids.contains(existing)
+        && (detected.strip_prefix("src_") == Some(existing)
+            || existing == detected.trim_start_matches("src_")
+            || (existing == "core" && matches!(detected, "src_core" | "main" | "src_main")))
+}
+
 /// Compares the knowledge base in `knowledge_dir` against the analyzed source tree.
 pub fn audit(analysis: &ProjectAnalysis, knowledge_dir: &Path) -> Result<DriftReport> {
     audit_with_cache(analysis, knowledge_dir, &mut CardCache::new())
@@ -550,6 +564,9 @@ pub fn audit_with_cache(
         .map(|m| m.id.clone())
         .collect();
 
+    let detected_ids: std::collections::HashSet<&str> =
+        fs_module_ids.iter().map(String::as_str).collect();
+
     let mut missing_in_fs = Vec::new();
     let mut up_to_date_count = 0;
     let mut format_issues = Vec::new();
@@ -562,7 +579,10 @@ pub fn audit_with_cache(
         }
         let exists = if sub.parent.is_some() {
             // A split-off module lives only while its crate is still split.
-            fs_module_ids.contains(&sub.id)
+            detected_ids.contains(sub.id.as_str())
+                || fs_module_ids
+                    .iter()
+                    .any(|id| is_layout_alias(&sub.id, id, &detected_ids))
         } else if !sub.files.is_empty() {
             sub.files
                 .iter()
@@ -599,15 +619,12 @@ pub fn audit_with_cache(
     }
 
     let mut untracked_in_knowledge = Vec::new();
-    for fs_id in fs_module_ids {
-        let is_tracked = existing_sub_ids.contains(&fs_id)
-            || existing_sub_ids.iter().any(|ex| {
-                fs_id == format!("src_{}", ex)
-                    || ex == fs_id.trim_start_matches("src_")
-                    || ex == &fs_id
-            });
+    for fs_id in &fs_module_ids {
+        let is_tracked = existing_sub_ids
+            .iter()
+            .any(|ex| ex == fs_id || is_layout_alias(ex, fs_id, &detected_ids));
         if !is_tracked {
-            untracked_in_knowledge.push(fs_id);
+            untracked_in_knowledge.push(fs_id.clone());
         }
     }
 
@@ -839,17 +856,10 @@ pub fn plan_update(
     let detected_ids: std::collections::HashSet<&str> =
         new_subsystems.iter().map(|s| s.id.as_str()).collect();
     for new_sub in new_subsystems {
-        // An exact id wins over the layout aliases (`src_api` for `api`, `main` for `core`),
-        // and an entry still detected under its own id is never taken by an alias.
+        // An exact id wins over the layout aliases.
         let alias = |s: &SubsystemInfo| {
             !matched_existing_ids.contains(&s.id)
-                && !detected_ids.contains(s.id.as_str())
-                && (new_sub.id == format!("src_{}", s.id)
-                    || s.id == new_sub.id.trim_start_matches("src_")
-                    || (s.id == "core"
-                        && (new_sub.id == "src_core"
-                            || new_sub.id == "main"
-                            || new_sub.id == "src_main")))
+                && is_layout_alias(&s.id, &new_sub.id, &detected_ids)
         };
         let pos = index
             .subsystems
@@ -875,7 +885,7 @@ pub fn plan_update(
         let keep = if opts.prune {
             matched_existing_ids.contains(&s.id)
         } else {
-            s.parent.is_none() || new_subsystems.iter().any(|n| n.id == s.id)
+            s.parent.is_none() || matched_existing_ids.contains(&s.id)
         };
         if !keep {
             superseded.push(s.l1_path.clone());
@@ -2243,6 +2253,74 @@ mod tests {
         .unwrap();
         assert!(plan.is_empty(), "second update is not a noop");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// [`deterministic`] with a split threshold small enough to split `src`.
+    fn deterministic_split(root: &Path) -> (ProjectAnalysis, Vec<SubsystemInfo>) {
+        let analysis = analyze_at(root, 1_200);
+        let subs = crate::analysis::subsystems::build_deterministic(&analysis);
+        (analysis, subs)
+    }
+
+    #[test]
+    fn audit_reports_new_src_dir_next_to_same_named_dir() {
+        let root = quiet_root("auditname");
+        let kd = root.join(".context-init/knowledge");
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::write(root.join("tools/gen.rs"), "pub fn gen_tool() {}\n").unwrap();
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &agents_opts()).unwrap();
+
+        fs::create_dir_all(root.join("src/tools")).unwrap();
+        fs::write(root.join("src/tools/mod.rs"), "pub fn run_tools() {}\n").unwrap();
+        let (analysis, _) = deterministic(&root);
+        let report = audit(&analysis, &kd).unwrap();
+        assert_eq!(report.untracked_in_knowledge, ["src_tools"]);
+        assert!(report.missing_in_fs.is_empty(), "{report:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_keeps_entry_matched_through_layout_alias() {
+        for prune in [false, true] {
+            let root = quiet_root(if prune { "aliasprune" } else { "aliaskeep" });
+            let kd = root.join(".context-init/knowledge");
+            let big: String = (0..400)
+                .map(|i| format!("pub fn gen_{i}() {{}}\n"))
+                .collect();
+            fs::create_dir_all(root.join("tools")).unwrap();
+            fs::write(root.join("tools/gen.rs"), big).unwrap();
+            let (analysis, subs) = deterministic_split(&root);
+            generate(&analysis, &subs, &kd, &agents_opts()).unwrap();
+
+            fs::rename(root.join("tools/gen.rs"), root.join("src/tools.rs")).unwrap();
+            fs::remove_dir(root.join("tools")).unwrap();
+            let (analysis, subs) = deterministic_split(&root);
+            assert!(subs
+                .iter()
+                .any(|s| s.id == "src_tools" && s.parent.as_deref() == Some("src")));
+            let opts = |prune| PlanOptions {
+                agents_md: Some(StorageMode::Repo),
+                prune,
+            };
+            apply_plan(&plan_update(&analysis, &subs, &kd, &opts(prune)).unwrap()).unwrap();
+
+            let index = L0Index::load_from_file(&kd.join("L0_index.json")).unwrap();
+            let owners = index
+                .subsystems
+                .iter()
+                .filter(|s| s.files.iter().any(|f| f.path == "src/tools.rs"))
+                .count();
+            assert_eq!(owners, 1, "prune={prune}");
+            for mode in [false, true] {
+                let plan = plan_update(&analysis, &subs, &kd, &opts(mode)).unwrap();
+                assert!(plan.is_empty(), "prune={prune}: plan({mode}) not empty");
+            }
+            let report = audit(&analysis, &kd).unwrap();
+            assert!(report.missing_in_fs.is_empty(), "{report:?}");
+            assert!(report.untracked_in_knowledge.is_empty(), "{report:?}");
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
