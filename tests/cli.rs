@@ -3170,7 +3170,6 @@ fn cli_graph_pages_and_checks_arguments() {
     )
     .unwrap();
     let first = stdout(&sb.run(&["graph", "top"]));
-    assert!(first.contains("or --file to narrow"), "{first}");
     let cursor = first.split("next_cursor: \"").nth(1).expect(&first);
     let cursor = cursor.split('"').next().unwrap();
     let next = sb.run(&["graph", "top", "--cursor", cursor]);
@@ -3199,6 +3198,11 @@ fn cli_graph_pages_and_checks_arguments() {
         let out = sb.run(&["graph", "top", "--file", "src/out.rs"]);
         assert!(!out.status.success(), "{}", stdout(&out));
     }
+    // The full footer names an option of this command.
+    let config = sb.project().join(".context-init.toml");
+    fs::write(config, "max_response_tokens = 300\n").unwrap();
+    let page = stdout(&sb.run(&["graph", "top"]));
+    assert!(page.contains("or --file to narrow"), "{page}");
     let help = stdout(&sb.run(&["graph", "--help"]));
     assert!(help.contains("macro_rules! bodies"), "{help}");
 }
