@@ -1,5 +1,6 @@
 //! The symbol graph: declarations, the calls between them, and who reaches whom.
 
+mod render;
 mod resolve;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::lang::adapter_for_ext;
 use crate::analysis::pack::{is_safe_source, validate_file_patterns};
 use crate::storage::L0Index;
+pub use render::render;
 
 /// A name brought into a file: `use a::b::name as alias;`. A glob has the name `*`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

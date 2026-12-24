@@ -3098,3 +3098,104 @@ fn cli_root_src_files_are_packed_and_checked() {
     assert!(again.status.success(), "{}", stderr(&again));
     assert_eq!(git(&["status", "--porcelain", "--", ".context-init"]), "");
 }
+
+/// A project with calls, a test, a TypeScript file and no knowledge base.
+fn graph_project(tag: &str) -> Sandbox {
+    let sb = Sandbox::new(tag);
+    let root = sb.project();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"g\"\n").unwrap();
+    let mut lib =
+        "pub fn leaf() {}\nfn mid() {\n    leaf();\n}\nfn top() {\n    mid();\n}\n".to_string();
+    for i in 0..60 {
+        lib += &format!("fn caller_number_{i}() {{\n    top();\n}}\n");
+    }
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    fs::write(root.join("src/view.ts"), "export function view() {}\n").unwrap();
+    sb.git_in(&root, &["init", "-q"]);
+    sb.git_in(&root, &["add", "."]);
+    sb.git_in(&root, &["commit", "-qm", "init"]);
+    sb
+}
+
+#[test]
+fn cli_graph_modes_without_knowledge_base() {
+    let sb = graph_project("graph");
+    for (mode, expected) in [
+        (
+            "callers",
+            "callers: 1 function, 1 call\nsrc/lib.rs\n  mid 3\n",
+        ),
+        ("callees", "callees: 0 functions"),
+        (
+            "impact",
+            "impact (depth 2): 2 functions\nsrc/lib.rs\n  mid 3\ndepth 2\nsrc/lib.rs\n  top 6 -> mid\n",
+        ),
+    ] {
+        let args = ["graph", "leaf", "--mode", mode];
+        let (first, second) = (sb.run(&args), sb.run(&args));
+        assert!(first.status.success(), "{}", stderr(&first));
+        assert_eq!(first.stdout, second.stdout);
+        let text = stdout(&first);
+        if mode == "callees" {
+            assert!(
+                text.contains("no callees found in 1 Rust file\n"),
+                "{expected}: {text}"
+            );
+        } else {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+    assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
+    let missing = sb.run(&["graph", "view"]);
+    assert!(
+        stdout(&missing).contains("not covered: 1 .ts: use rg"),
+        "{}",
+        stdout(&missing)
+    );
+    let ts = sb.run(&["graph", "view", "--file", "src/view.ts"]);
+    assert!(
+        stdout(&ts).contains("not built for .ts files"),
+        "{}",
+        stdout(&ts)
+    );
+}
+
+#[test]
+fn cli_graph_pages_and_checks_arguments() {
+    let sb = graph_project("graph_pages");
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "max_response_tokens = 128\n",
+    )
+    .unwrap();
+    let first = stdout(&sb.run(&["graph", "top"]));
+    let cursor = first.split("next_cursor: \"").nth(1).expect(&first);
+    let cursor = cursor.split('"').next().unwrap();
+    let next = sb.run(&["graph", "top", "--cursor", cursor]);
+    assert!(next.status.success(), "{}", stderr(&next));
+    assert!(
+        stdout(&next).contains("caller_number_"),
+        "{}",
+        stdout(&next)
+    );
+    assert_ne!(stdout(&next), first);
+    for args in [
+        ["graph", "top", "--cursor", "junk"],
+        ["graph", "mid", "--cursor", cursor],
+        ["graph", "top", "--file", "../lib.rs"],
+        ["graph", "top", "--file", "/etc/hosts"],
+    ] {
+        assert!(!sb.run(&args).status.success(), "{args:?}");
+    }
+    #[cfg(unix)]
+    {
+        let outside = sb.dir.join("outside.rs");
+        fs::write(&outside, "fn top() {}\n").unwrap();
+        std::os::unix::fs::symlink(&outside, sb.project().join("src/out.rs")).unwrap();
+        let out = sb.run(&["graph", "top", "--file", "src/out.rs"]);
+        assert!(!out.status.success(), "{}", stdout(&out));
+    }
+    let help = stdout(&sb.run(&["graph", "--help"]));
+    assert!(help.contains("macro bodies"), "{help}");
+}
