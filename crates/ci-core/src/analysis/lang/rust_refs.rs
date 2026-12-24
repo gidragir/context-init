@@ -155,12 +155,10 @@ enum Kind {
     /// Its value is known before the contents.
     Value(Option<Receiver>),
     Block,
-    /// The body of a `match`.
+    /// The body of a `match`, or `matches!(..)`: after a `,` comes a pattern.
     Match,
     /// `v[..]`: an element of `v`, or unknown when the index is a range.
     Index(Option<Receiver>),
-    /// `matches!(value, pattern)`.
-    Matches,
 }
 
 #[derive(Default)]
@@ -660,7 +658,7 @@ impl<'a> Scanner<'a> {
             "?" => self.cur = step(self.cur.take(), Step::Unwrap),
             ";" => self.statement(),
             "," => {
-                if matches!(self.top().kind, Kind::Match | Kind::Matches) {
+                if matches!(self.top().kind, Kind::Match) {
                     self.arm();
                 } else {
                     // Closure parameters end here. A tuple or an argument list has no type.
@@ -780,7 +778,6 @@ impl<'a> Scanner<'a> {
         match frame.kind {
             Kind::Group => self.value(value),
             Kind::Value(result) | Kind::Index(result) => self.value(result),
-            Kind::Matches => self.value(None),
             Kind::Block | Kind::Match => {
                 self.cur = None;
                 self.ended = false;
@@ -1014,11 +1011,9 @@ impl<'a> Scanner<'a> {
                 self.pos += 1;
                 if matches!(self.peek(), "(" | "[" | "{") {
                     self.pos += 1;
-                    let matches = name == "matches";
-                    self.open(if matches {
-                        Kind::Matches
-                    } else {
-                        Kind::Value(None)
+                    self.open(match name {
+                        "matches" => Kind::Match,
+                        _ => Kind::Value(None),
                     });
                 }
             }
@@ -1268,6 +1263,11 @@ mod tests {
             (
                 "fn f(a: A) { matches!(a, A::B(x) | A::C { y, z } if ok(y)); }",
                 &["ok"],
+            ),
+            // No name of a pattern is a reference or keeps an outer type.
+            (
+                "fn f(a: A, path: P) { matches!(a, Some(path) if path.ok()); path.go() }",
+                &["_|ok", "P|go"],
             ),
         ]);
     }
