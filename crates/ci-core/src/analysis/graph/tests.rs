@@ -235,12 +235,16 @@ fn types_of_one_name_are_told_apart() {
 }
 
 #[test]
-fn only_cfg_twins_are_both_linked() {
+fn several_declarations_of_one_name_are_counted() {
     let twins = "#[cfg(unix)]\nfn os() {}\n#[cfg(windows)]\nfn os() {}\nfn top() {\n    os();\n}\n";
-    let g = graph(&[("src/lib.rs", twins)]);
-    assert_eq!(edges(&g), ["top>os:0.98", "top>os:0.98"]);
-    let args = "struct W<T>(T);\nimpl W<Open> {\n    fn go(&self) {}\n}\nimpl W<Shut> {\n    fn go(&self) {}\n}\nfn top(w: W<Open>) {\n    w.go();\n}\n";
-    assert!(edges(&graph(&[("src/lib.rs", args)])).is_empty());
+    let args = "struct W<T>(T);\nimpl W<Open> {\n    fn os(&self) {}\n}\nimpl W<Shut> {\n    fn os(&self) {}\n}\nfn top(w: W<Open>) {\n    w.os();\n}\n";
+    for source in [twins, args] {
+        let g = graph(&[("src/lib.rs", source)]);
+        assert!(edges(&g).is_empty());
+        let answer = ask(&g, "os", QueryMode::Callers, 1, 0.6);
+        assert_eq!(answer.total, 2);
+        assert!(answer.matches.iter().all(|m| m.hidden == 1), "{answer:?}");
+    }
 }
 
 #[test]

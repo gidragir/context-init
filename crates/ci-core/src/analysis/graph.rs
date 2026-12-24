@@ -111,7 +111,7 @@ pub struct SymbolNode {
     pub name: String,
     /// The type or trait the declaration belongs to.
     pub owner: Option<String>,
-    /// The trait, with its arguments, of `impl Trait for Owner`.
+    /// The trait of `impl Trait for Owner`.
     pub trait_name: Option<String>,
     /// The crate, then the modules.
     pub module: Vec<String>,
@@ -121,8 +121,6 @@ pub struct SymbolNode {
     pub line_end: usize,
     pub is_public: bool,
     pub is_test: bool,
-    /// Declared under a `#[cfg(..)]` attribute, so it may have a twin.
-    pub is_cfg: bool,
 }
 
 /// What one file adds to the graph.
@@ -463,10 +461,10 @@ impl SymbolGraph {
     /// The declarations in the trait of the method that `node` implements.
     fn declarations(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         let n = &self.nodes[node];
-        let meaning = n.trait_name.as_deref().map(|t| {
-            let owner = Some(resolve::base(t).to_string());
-            (n.name.clone(), owner, true)
-        });
+        let meaning = n
+            .trait_name
+            .as_deref()
+            .map(|t| (n.name.clone(), Some(t.to_string()), true));
         let all = meaning.and_then(|m| self.meant.get(&m));
         let all = all.into_iter().flatten().copied();
         all.filter(|&i| self.nodes[i].trait_name.is_none())

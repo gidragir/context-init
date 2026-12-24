@@ -11,8 +11,6 @@ use crate::analysis::lang::{symbol_name, LanguageAdapter, SymbolSpan};
 
 /// Candidates of one name above this are not told apart, which bounds the work per reference.
 const MAX_CANDIDATES: usize = 256;
-/// The most `cfg` variants linked as one target.
-const MAX_TWINS: usize = 8;
 /// Bound of import chains followed.
 const MAX_HOPS: usize = 4;
 
@@ -74,12 +72,11 @@ pub(super) fn file_data(
             .iter()
             .skip(span.line_start - 1)
             .map(|l| l.trim_start());
-        let mut attributes = attributes.take_while(|l| l.starts_with("#["));
         let test = test_file
             || open.last().is_some_and(|o| o.2)
             || (span.kind == "mod" && matches!(name.as_str(), "tests" | "test"))
             || attributes
-                .clone()
+                .take_while(|l| l.starts_with("#["))
                 .any(|l| l.contains("cfg(test)") || l.starts_with("#[test]"));
         if span.kind == "impl" {
             let (trait_name, ty) = impl_header(&span.signature);
@@ -113,7 +110,7 @@ pub(super) fn file_data(
             trait_name: container
                 .filter(|o| o.0.kind == "impl")
                 .and_then(|o| impl_header(&o.0.signature).0)
-                .map(str::to_string),
+                .map(|t| base(t).to_string()),
             module,
             kind: span.kind.to_string(),
             file: rel_path.to_string(),
@@ -121,7 +118,6 @@ pub(super) fn file_data(
             line_end: span.line_end,
             is_public: span.is_public,
             is_test: test,
-            is_cfg: attributes.any(|l| l.starts_with("#[cfg(")),
         });
     }
     refs.refs.retain_mut(|r| {
@@ -445,24 +441,13 @@ pub(super) fn resolve<'a>(
 /// A bucket cut to the size that is still seen as ambiguous.
 fn capped(bucket: Option<&Vec<usize>>) -> &[usize] {
     match bucket {
-        Some(b) if b.len() > MAX_CANDIDATES => &b[..=MAX_TWINS],
+        Some(b) if b.len() > MAX_CANDIDATES => &b[..2],
         Some(b) => b,
         None => &[],
     }
 }
 
 impl<'a> Resolver<'a> {
-    /// True for one declaration, or its `cfg` variants.
-    fn one_target(&self, c: &[usize]) -> bool {
-        let key = |&i: &usize| {
-            let n = &self.nodes[i];
-            (self.file_of[i], &n.module, &n.owner, &n.trait_name)
-        };
-        let twins = || c.iter().all(|&i| self.nodes[i].is_cfg);
-        let same = || c.windows(2).all(|w| key(&w[0]) == key(&w[1]));
-        c.len() == 1 || (c.len() <= MAX_TWINS && twins() && same())
-    }
-
     fn near(&self, file: usize, target: usize) -> ResolutionTier {
         let own = &self.files[file].subsystem;
         match own.is_some() && *own == self.files[self.file_of[target]].subsystem {
@@ -481,10 +466,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn found(&self, c: Vec<usize>, tier: ResolutionTier) -> Found {
-        match c.first() {
-            None => Found::Nothing,
-            Some(_) if !self.one_target(&c) => self.unsure(&c),
-            Some(_) => Found::Targets(c, tier),
+        match c.len() {
+            0 => Found::Nothing,
+            1 => Found::Targets(c, tier),
+            _ => self.unsure(&c),
         }
     }
 
@@ -536,20 +521,20 @@ impl<'a> Resolver<'a> {
         if !self.unknown.contains_key(name) {
             let of_trait = |i: usize| {
                 let n = &self.nodes[i];
-                n.trait_name.as_deref().map(base).or(n.owner.as_deref())
+                n.trait_name.as_deref().or(n.owner.as_deref())
             };
-            let answer = if self.one_target(all) {
-                Some(all.clone())
-            } else if all.iter().all(|&i| of_trait(i) == of_trait(all[0])) {
-                // The declaration in the trait stands for all its implementations.
-                let declared = all.iter().copied().filter(|&i| {
-                    let n = &self.nodes[i];
-                    n.trait_name.is_none() && n.owner.as_deref() == of_trait(all[0])
-                });
-                let declared: Vec<usize> = declared.take(MAX_TWINS + 1).collect();
-                (!declared.is_empty() && self.one_target(&declared)).then_some(declared)
-            } else {
-                None
+            // One method, or the one declaration in a trait that stands for its implementations.
+            let answer = match all[..] {
+                [_] => Some(all.clone()),
+                _ if all.iter().all(|&i| of_trait(i) == of_trait(all[0])) => {
+                    let declared = all.iter().copied().filter(|&i| {
+                        let n = &self.nodes[i];
+                        n.trait_name.is_none() && n.owner.as_deref() == of_trait(all[0])
+                    });
+                    let declared: Vec<usize> = declared.take(2).collect();
+                    (declared.len() == 1).then_some(declared)
+                }
+                _ => None,
             };
             self.unknown.insert(name, answer);
         }
