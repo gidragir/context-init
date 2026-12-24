@@ -534,11 +534,11 @@
         "pub fn compress_source_with(content: &str, ext: &str, opts: &CompressOptions) -> String",
         "pub struct PackedSubsystems",
         "pub fn pack_subsystem(root: &Path, knowledge_dir: &Path, index: &L0Index, subsystem_id: &str, compress: bool, style: PackStyle, ) -> Result<PackedSubsystems>",
-        "pub struct FileMatcher",
-        "pub fn validate_file_patterns(patterns: &[String]) -> Result<FileMatcher>",
+        "pub struct InvalidFilePattern",
+        "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>",
         "pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool"
       ],
-      "symbols_digest": "1ab2cdb92b9fc1e9",
+      "symbols_digest": "ea57e0541fc63182",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -1931,6 +1931,6 @@
   ],
   "generator": {
     "version": "0.8.0",
-    "build": "b3df252-dirty"
+    "build": "34aba7b"
   }
 }
