@@ -744,9 +744,9 @@ const HEADER_LINES: usize = 40;
 /// Lines a declaration header may take in total, bracketed parameter lists included.
 const BRACKETED_HEADER_LINES: usize = 400;
 
-/// Whether `line` opens a clause that continues the type or method header above it.
 const HEADER_CLAUSES: [&str; 4] = ["extends", "implements", "permits", "throws"];
 
+/// Whether `line` opens a clause that continues the type or method header above it.
 fn starts_header_clause(line: &str) -> bool {
     HEADER_CLAUSES.iter().any(|k| {
         line.strip_prefix(k)

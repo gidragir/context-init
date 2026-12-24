@@ -200,11 +200,10 @@ impl LanguageAdapter for PythonAdapter {
             while start > 0 && lines[start - 1].trim_start().starts_with('@') {
                 start -= 1;
             }
-            let dunder = name.starts_with("__") && name.ends_with("__");
             spans.push(SymbolSpan {
                 kind,
                 signature,
-                is_public: dunder || !name.starts_with('_'),
+                is_public: is_public_name(&name),
                 line_start: start + 1,
                 line_end: end + 1,
             });
@@ -212,4 +211,9 @@ impl LanguageAdapter for PythonAdapter {
         }
         spans
     }
+}
+
+/// A dunder name or one without a leading underscore.
+pub(super) fn is_public_name(name: &str) -> bool {
+    !name.starts_with('_') || (name.starts_with("__") && name.ends_with("__"))
 }

@@ -2505,18 +2505,13 @@ fn find_param_parens(s: &str) -> Option<(usize, usize)> {
 
 pub(crate) fn clean_multiline_signature(raw: &str, ext: &str) -> String {
     let mut head = raw.trim().to_string();
-    if ext != "py" {
-        crate::analysis::lang::cut_value(&mut head, ext);
-    }
-    let mut sig = head.as_str();
-    if ext == "py" {
-        sig = sig.trim_end_matches(':').trim();
+    let sig = if ext == "py" {
+        head.trim_end_matches(':').trim()
     } else {
-        if let Some(pos) = sig.find('{') {
-            sig = &sig[..pos];
-        }
-        sig = sig.trim_end_matches(';').trim();
-    }
+        crate::analysis::lang::cut_value(&mut head, ext);
+        let sig = head.split('{').next().unwrap_or(&head);
+        sig.trim_end_matches(';').trim()
+    };
     let words: Vec<&str> = sig.split_whitespace().collect();
     let joined = words.join(" ");
     if joined.len() > 280 {

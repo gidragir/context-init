@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 
+use super::python::is_public_name;
 use super::text::{blank, is_assign, is_ident_char, strip_annotations, Flavor};
 use super::SymbolSpan;
 
@@ -43,7 +44,7 @@ fn listed(list: &str, word: &str) -> bool {
 }
 
 /// Where an entry of a block ends, besides `;` and a closing `}`.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Split {
     comma: bool,
     newline: bool,
@@ -79,6 +80,14 @@ const SCRIPT: Split = Split {
 const OBJECT: Split = Split {
     newline: true,
     ..LIST
+};
+const COMMA: Split = Split {
+    comma: true,
+    ..NONE
+};
+const ALIAS: Split = Split {
+    angles: true,
+    ..LINES
 };
 const PYTHON: Split = Split {
     python: true,
@@ -278,6 +287,11 @@ fn top(
     None
 }
 
+/// The first assigning `=` at depth 0.
+fn assign(code: &[char], from: usize, to: usize) -> Option<usize> {
+    top(code, from, to, |k| code[k] == '=' && is_assign(code, k))
+}
+
 /// The bracket that closes the one at `open`; `to` when there is none.
 fn closing(code: &[char], open: usize, to: usize) -> usize {
     top(code, open + 1, to, |k| matches!(code[k], ')' | ']' | '}')).unwrap_or(to)
@@ -357,6 +371,14 @@ impl Scan {
     fn word(&self, from: usize, to: usize) -> (String, usize, usize) {
         let (at, end) = ident(&self.code, from, to);
         (string(&self.code[at..end]), at, end)
+    }
+
+    /// Where the 0-based `line` starts.
+    fn offset(&self, line: usize) -> usize {
+        match line {
+            0 => 0,
+            _ => self.breaks.get(line - 1).map_or(self.code.len(), |k| k + 1),
+        }
     }
 
     fn line(&self, at: usize) -> usize {
@@ -490,7 +512,7 @@ impl Scan {
 
     /// Entries of a class-like block or of a Kotlin file.
     fn class_body(&mut self, from: usize, to: usize, kotlin: bool) {
-        let split = if kotlin { LINES } else { Split::default() };
+        let split = if kotlin { LINES } else { NONE };
         for (start, end) in entries(&self.code, from, to, split) {
             if kotlin {
                 self.property(start, end);
@@ -502,12 +524,8 @@ impl Scan {
 
     /// Variants up to the first `;`, then the rest of the block by the class rules.
     fn enum_body(&mut self, mut from: usize, to: usize, kotlin: bool) {
-        let split = Split {
-            comma: true,
-            ..Split::default()
-        };
         while let Some(start) = next_code(&self.code, from, to) {
-            let (end, next) = entry(&self.code, start, to, split);
+            let (end, next) = entry(&self.code, start, to, COMMA);
             let (at, after) = ident(&self.code, skip_annotations(&self.code, start, end), end);
             if at < after {
                 self.push((at, after), at, after, true);
@@ -521,21 +539,13 @@ impl Scan {
 
     /// Java, C#, Kotlin, TS and Rust: the blocks of the container spans outside functions.
     fn containers(&mut self, spans: &[SymbolSpan], lang: Lang) {
-        // Where the 0-based `line` starts.
-        let offset = |scan: &Self, line: usize| match line {
-            0 => 0,
-            _ => scan.breaks.get(line - 1).map_or(scan.code.len(), |k| k + 1),
-        };
         let functions = spans.iter().filter(|s| FUNCTION_KINDS.contains(&s.kind));
         let functions = Nesting::new(functions);
         for span in spans.iter().filter(|s| CONTAINER_KINDS.contains(&s.kind)) {
             if functions.covers(span.line_start, span.line_end, span.line_end) {
                 continue;
             }
-            let (from, to) = (
-                offset(self, span.line_start - 1),
-                offset(self, span.line_end),
-            );
+            let (from, to) = (self.offset(span.line_start - 1), self.offset(span.line_end));
             // A TS span may end at an object type among the generic arguments of its header.
             let to = match lang {
                 Lang::Script => self.code.len(),
@@ -669,20 +679,12 @@ impl Scan {
         let close = closing(&self.code, at, end);
         // Each name has the statement without the other names as its header.
         let (head, tail) = (self.collapse(start, at + 1), self.collapse(close, stmt_end));
-        for (mut from, to) in pieces(&self.code, at + 1, close, LIST) {
-            let signature = format!("{head} {} {tail}", self.collapse(from, to));
+        for (from, to) in pieces(&self.code, at + 1, close, LIST) {
             // The exported name is the last word: `a as c`.
-            let mut found = None;
-            loop {
-                let (name, at, after) = self.word(from, to);
-                if name.is_empty() {
-                    break;
-                }
-                found = Some((name, at));
-                from = after;
-            }
-            if let Some((name, at)) = found {
-                self.add(at, name, signature, true);
+            let (at, after) = self.last_word(from, to);
+            if at < after {
+                let signature = format!("{head} {} {tail}", self.collapse(from, to));
+                self.add(at, string(&self.code[at..after]), signature, true);
             }
         }
     }
@@ -732,7 +734,7 @@ impl Scan {
     /// `exports.NAME =`, `module.exports.NAME =` and `module.exports = { a, b: x }`.
     fn commonjs(&mut self, start: usize, end: usize) {
         let code = &self.code;
-        let Some(assign) = top(code, start, end, |k| code[k] == '=' && is_assign(code, k)) else {
+        let Some(assign) = assign(code, start, end) else {
             return;
         };
         let path = string(&code[start..assign]);
@@ -814,14 +816,10 @@ impl Scan {
 
     /// The members of every object type of the `type` statement at `from`.
     fn alias(&mut self, from: usize) {
-        let split = Split {
-            angles: true,
-            ..LINES
-        };
-        let (end, _) = entry(&self.code, from, self.code.len(), split);
+        let (end, _) = entry(&self.code, from, self.code.len(), ALIAS);
         let code = &self.code;
-        if let Some(assign) = top(code, from, end, |k| code[k] == '=' && is_assign(code, k)) {
-            self.objects(assign + 1, end);
+        if let Some(at) = assign(code, from, end) {
+            self.objects(at + 1, end);
         }
     }
 
@@ -870,14 +868,9 @@ impl Scan {
                 }
             }
             "enum" => {
-                let split = Split {
-                    comma: true,
-                    ..NONE
-                };
-                for (start, end) in entries(&self.code, from, to, split) {
+                for (start, end) in entries(&self.code, from, to, COMMA) {
                     let (name, at, _) = self.word(start, end);
-                    let code = &self.code;
-                    let cut = top(code, start, end, |k| code[k] == '=' && is_assign(code, k));
+                    let cut = assign(&self.code, start, end);
                     let signature = self.collapse(start, cut.unwrap_or(end));
                     if !name.is_empty() {
                         self.add(at, name, signature, true);
@@ -937,10 +930,7 @@ impl Scan {
         // `(indent, is a def, indent of the body)` of the enclosing classes and functions.
         let mut open: Vec<(usize, bool, Option<usize>)> = Vec::new();
         for (start, end) in pieces(&self.code, 0, self.code.len(), PYTHON) {
-            let line_start = match self.line(start) {
-                1 => 0,
-                line => self.breaks[line - 2] + 1,
-            };
+            let line_start = self.offset(self.line(start) - 1);
             // The lines of a multi-line literal do not close a class or a function.
             if self.code[start] == '\0' {
                 continue;
@@ -970,8 +960,7 @@ impl Scan {
         let annotated = code[at] == ':';
         let mut targets = vec![(start, at)];
         if !annotated {
-            let next = |from| top(code, from, end, |k| code[k] == '=' && is_assign(code, k));
-            while let Some(found) = next(at + 1) {
+            while let Some(found) = assign(code, at + 1, end) {
                 targets.push((at + 1, found));
                 at = found;
             }
@@ -984,9 +973,7 @@ impl Scan {
                     && !listed("else try finally except lambda", &name)
                     && next_code(&self.code, after, part_end).is_none()
                 {
-                    let public =
-                        !name.starts_with('_') || (name.starts_with("__") && name.ends_with("__"));
-                    self.push((start, end), at, after, public);
+                    self.push((start, end), at, after, is_public_name(&name));
                 }
             }
         }
@@ -1310,7 +1297,7 @@ mod tests {
             ),
             (
                 "go",
-                "package m\n\nvar (\n\tErrA = fmt.Errorf(\n\t\t\"x %s\",\n\t\tBaseName,\n\t)\n\tErrB = errors.New(\"b\")\n\trootCmd = &cobra.Command{\n\t\tRunE: run,\n\t}\n\tHandler = func(a int) {\n\t\tvar inner = a\n\t}\n\tverbose bool\n)\n",
+                "package m\n\nvar (\n\tErrA = fmt.Errorf(\n\t\t\"x %s\",\n\t\tBaseName,\n\t)\n\tErrB = errors.New(\"b\")\n\trootCmd = &cli.Command{\n\t\tRunE: run,\n\t}\n\tHandler = func(a int) {\n\t\tvar inner = a\n\t}\n\tverbose bool\n)\n",
                 &[
                     ("ErrA", 4, "ErrA", true),
                     ("ErrB", 8, "ErrB", true),

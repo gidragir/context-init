@@ -1062,7 +1062,7 @@ mod tests {
             ("go", "package m\n\nfunc f() {\n\tvar limit = 1\n}\n\nvar limit int\n", "limit", 7),
             ("go", "package m\n\nvar (\n\tErrA = fmt.Errorf(\n\t\t\"x %s\",\n\t\tBaseName,\n\t)\n\tErrB = errors.New(\"b\")\n)\n", "ErrB", 8),
             ("go", "package m\n\nvar (\n\tReqTotal = prometheus.NewCounterVec(\n\t\topts,\n\t)\n\tReqSeconds = 1\n)\n", "ReqSeconds", 7),
-            ("go", "package m\n\nvar (\n\trootCmd = &cobra.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "verbose", 7),
+            ("go", "package m\n\nvar (\n\trootCmd = &cli.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "verbose", 7),
             ("py", "def f():\n    RETRIES = 1\n\nRETRIES = 2\n", "RETRIES", 4),
             ("py", "TIMEOUT: int = 3\n", "TIMEOUT", 1),
             (
@@ -1107,7 +1107,7 @@ mod tests {
             ("rs", "pub fn Load() {}\n", "load"),
             ("go", "package m\n\nvar (\n\tErrA = fmt.Errorf(\n\t\t\"x %s\",\n\t\tBaseName,\n\t)\n\tErrB = errors.New(\"b\")\n)\n", "BaseName"),
             ("go", "package m\n\nvar (\n\tReqTotal = prometheus.NewCounterVec(\n\t\topts,\n\t)\n\tReqSeconds = 1\n)\n", "opts"),
-            ("go", "package m\n\nvar (\n\trootCmd = &cobra.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "RunE"),
+            ("go", "package m\n\nvar (\n\trootCmd = &cli.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "RunE"),
             ("java", "public class A extends Base {\n}\n", "Base"),
             ("java", "public class A extends Base\n{\n}\n", "Base"),
             ("java", "public interface A extends X {\n}\n", "X"),
