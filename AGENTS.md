@@ -28,7 +28,7 @@
 
 Ответ с `truncated: true` — повторите вызов с `cursor` из футера или сузьте `files`.
 
-Без доступа к MCP (субагенты, скрипты): `rtk context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor "cur_..."`) и `rtk context-init check --compact`.
+Без доступа к MCP (субагенты, скрипты): `rtk context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor "cur_..."`) и `rtk context-init check --compact`. Кто вызывает функцию Rust и что затронет её правка: `rtk context-init graph <имя>` (`--mode impact`), а не `rg`.
 
 ### 📦 Подсистемы
 

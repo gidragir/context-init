@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/pack.rs
 source:
   kind: git
-  blob_sha: f491577c80ac8ee15449d1e436604d84a9d666a0
-  commit_sha: 34aba7b0724ff0c53b4e9b72dcf4bc9bf231c389
+  blob_sha: 31f6bbab4d30b5f55d0a2155359387d093dd20da
+  commit_sha: 8ab457a23b0d7ed143ced99c8077196345b1dcde
 generated_by:
   component: context-init
   role: update
@@ -38,8 +38,8 @@ pub fn compress_source_with(content: &str, ext: &str, opts: &CompressOptions) ->
 pub struct PackedSubsystems
 pub fn pack_subsystem(root: &Path, knowledge_dir: &Path, index: &L0Index, subsystem_id: &str, compress: bool, style: PackStyle, ) -> Result<PackedSubsystems>
 pub struct InvalidFilePattern
+pub(crate) fn names_path(literal: &str, path: &str) -> bool
 pub fn validate_file_patterns(patterns: &[String]) -> Result<()>
-pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool
 ```
 
 ## 🧪 Запуск и тестирование
