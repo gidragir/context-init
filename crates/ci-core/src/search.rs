@@ -191,7 +191,7 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
                     (span.line_start, kind, name)
                 }),
         );
-        let defined: Vec<usize> = out[before..].iter().map(|d| d.0).collect();
+        let defined: HashSet<usize> = out[before..].iter().map(|d| d.0).collect();
         let others = others.get_or_insert_with(|| members(source, ext, &spans));
         out.extend(
             others
@@ -493,8 +493,8 @@ impl Bm25Retriever {
 impl Bm25Retriever {
     /// [`Retriever::search`] with the subsystems that declare an identifier of `query` in
     /// front: those with nothing but namesake values last, test subsystems after source ones,
-    /// `impl`-only ones after definitions, then in BM25 order with the unmatched last. Values of a plain word only add their addresses, see
-    /// [`Self::search_values`].
+    /// `impl`-only ones after definitions, then in BM25 order with the unmatched last. Values
+    /// of a plain word only add their addresses, see [`Self::search_values`].
     pub fn search_declared(
         &self,
         root: &Path,

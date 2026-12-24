@@ -2,12 +2,12 @@
 directory: crates/ci-core
 source:
   kind: git
-  blob_sha: b05113a2315cf6eaf60dafb021b61dd3ea5d559f98309339e77b5c999754434e
-  commit_sha: f0f9b5a79fe252f7445b4960e4530ec7b4ecbfeb
+  blob_sha: 0c7587fed42a20ac94d99260ce0aae462710d7a27e88dc5a33b83c1e1875ab67
+  commit_sha: b0e8ce80a48428f7580c2ee2f727908e3e0b2f5a
 generated_by:
   component: context-init
-  role: llm
-  model: local
+  role: update
+  model: none
 freshness:
   total_entries: 5
   sampled_entries: 5
@@ -17,10 +17,10 @@ freshness:
 
 # Подсистема: Ci Core (L1)
 
-Библиотека на Rust, предоставляющая функции для сборки информации о крейте, вычисления контрольной суммы исходного кода и подсчета токенов текста.
+Подсистема `crates/ci-core` с ключевыми точками входа: crates/ci-core/Cargo.toml, crates/ci-core/src/lib.rs
 
 > **Идентификатор:** `crates_ci-core`
-> **Теги:** cargo, cli, knowledge-base, rust, source-fingerprint, token-count
+> **Теги:** Rust (Cargo), crates_ci-core
 
 ## 📁 Точки входа и структура файлов
 
@@ -37,7 +37,7 @@ freshness:
 pub const VERSION: &str
 pub const BUILD: &str
 pub fn crate_info() -> &'static str
-pub fn sources_fingerprint(dir: &Path) -> io :: Result<String>
+pub(crate) fn sources_fingerprint(dir: &Path) -> io :: Result<String>
 pub fn count_tokens(text: &str) -> usize
 ```
 

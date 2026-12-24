@@ -27,7 +27,7 @@ fn mix(hash: u64, bytes: &[u8]) -> u64 {
 
 /// Hex digest of the `.rs` files under `dir`: paths relative to it with `/` separators and
 /// contents with LF line ends, in path order.
-pub fn sources_fingerprint(dir: &Path) -> io::Result<String> {
+pub(crate) fn sources_fingerprint(dir: &Path) -> io::Result<String> {
     let mut files = Vec::new();
     collect(dir, "", &mut files)?;
     files.sort();

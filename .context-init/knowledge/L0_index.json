@@ -32,15 +32,11 @@
     {
       "id": "crates_ci-core",
       "name": "Ci Core",
-      "summary": "Библиотека на Rust, предоставляющая функции для сборки информации о крейте, вычисления контрольной суммы исходного кода и подсчета токенов текста.",
+      "summary": "Подсистема `crates/ci-core` с ключевыми точками входа: crates/ci-core/Cargo.toml, crates/ci-core/src/lib.rs",
       "l1_path": "subsystems/crates_ci-core.md",
       "tags": [
-        "cargo",
-        "cli",
-        "knowledge-base",
-        "rust",
-        "source-fingerprint",
-        "token-count"
+        "Rust (Cargo)",
+        "crates_ci-core"
       ],
       "entrypoints": [
         "crates/ci-core/Cargo.toml",
@@ -79,13 +75,12 @@
         "pub const VERSION: &str",
         "pub const BUILD: &str",
         "pub fn crate_info() -> &'static str",
-        "pub fn sources_fingerprint(dir: &Path) -> io :: Result<String>",
+        "pub(crate) fn sources_fingerprint(dir: &Path) -> io :: Result<String>",
         "pub fn count_tokens(text: &str) -> usize"
       ],
-      "symbols_digest": "2f9b929758d92905",
+      "symbols_digest": "d307c93dba12769f",
       "test_command": "rtk cargo test -p ci-core",
-      "summary_source": "llm",
-      "summary_model": "local"
+      "summary_source": "heuristic"
     },
     {
       "id": "crates_ci-core_analysis",
@@ -1946,6 +1941,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "f0f9b5a-dirty"
+    "build": "b0e8ce8-dirty"
   }
 }
