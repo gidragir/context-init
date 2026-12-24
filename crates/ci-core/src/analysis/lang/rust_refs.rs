@@ -699,7 +699,20 @@ impl<'a> Scanner<'a> {
             }
             // Unary `&` and `*` keep the start of the expression.
             "&" | "*" if !self.ended => {}
-            "::" if previous == ">" => self.qualified_self(),
+            // `<T as Trait>::name`: a method of a type that is not read.
+            "::" if previous == ">" => {
+                while is_ident(self.peek()) && self.at(self.pos + 1) == "::" {
+                    self.pos += 2;
+                }
+                let name = self.peek();
+                self.pos += 1;
+                if is_lower(name) {
+                    let call = self.peek() == "(";
+                    let kind = [EdgeKind::References, EdgeKind::Calls][usize::from(call)];
+                    self.emit(name, RefTarget::Method(None), kind);
+                }
+                self.value(None);
+            }
             "::" => {}
             _ if t.starts_with(|c: char| c == '"' || c.is_ascii_digit()) => self.value(None),
             _ if t.starts_with(is_word) => self.word(t, previous),
@@ -708,35 +721,6 @@ impl<'a> Scanner<'a> {
                 self.eat("=");
                 self.taint();
             }
-        }
-    }
-
-    /// The `name` of `<T as Trait>::name`; without a plain trait, of an unknown type.
-    fn qualified_self(&mut self) {
-        // The cursor is behind `Trait>::`.
-        let of = self.at(self.pos.wrapping_sub(3));
-        let mut path = vec![of];
-        while is_ident(self.peek()) {
-            path.push(self.peek());
-            self.pos += 1;
-            if !self.eat("::") {
-                break;
-            }
-        }
-        let Some(&name) = path.last().filter(|n| path.len() > 1 && is_lower(n)) else {
-            return self.value(None);
-        };
-        let call = self.peek() == "(";
-        let kind = [EdgeKind::References, EdgeKind::Calls][usize::from(call)];
-        match path.len() == 2 && is_ident(of) {
-            true => self.emit_path(&path, kind),
-            false => self.emit(name, RefTarget::Method(None), kind),
-        }
-        if call {
-            self.pos += 1;
-            self.open(Kind::Value(None));
-        } else {
-            self.value(None);
         }
     }
 
@@ -1256,7 +1240,7 @@ mod tests {
             ),
             (
                 "fn f() { <S as T>::make(); ::std::mem::drop(1) }",
-                &["T::make", "std::mem::drop"],
+                &["_|make", "std::mem::drop"],
             ),
             (
                 "fn f() { make().run(); a::make().x.run() }",
@@ -1633,7 +1617,7 @@ mod tests {
             ),
             (
                 "fn f<T>() { <T as a::Trait>::name(1); <A as From<u8>>::from(1); <T>::new() }",
-                &["Trait::name", "_|from", "_|new"],
+                &["_|name", "_|from", "_|new"],
             ),
             (
                 "impl<T> Ext for T {\n fn f(&self) { Self::x() }\n}",
