@@ -335,9 +335,13 @@ impl Scan {
         one_line(&self.text[from..to])
     }
 
-    /// The identifier at or after `from`, as text, with its position.
+    /// The identifier or quoted name at or after `from`, as text, with its position.
     fn word(&self, from: usize, to: usize) -> (String, usize, usize) {
-        let (at, end) = ident(&self.code, from, to);
+        let (at, mut end) = ident(&self.code, from, to);
+        // A quoted name is the run of its blanked literal.
+        while at < to && self.code[at] == '\0' && end < to && self.code[end] == '\0' {
+            end += 1;
+        }
         (string(&self.code[at..end]), at, end)
     }
 
@@ -382,7 +386,7 @@ impl Scan {
     fn lone_name(&self, from: usize, to: usize) -> Option<String> {
         let (name, _, after) = self.word(from, to);
         let alone = next_code(&self.code, after, to).is_none_or(|k| self.code[k] == ';');
-        let value = name.starts_with(|c: char| c.is_ascii_digit())
+        let value = name.starts_with(|c: char| c == '\0' || c.is_ascii_digit())
             || listed("true false null undefined", &name);
         (alone && !name.is_empty() && !value).then_some(name)
     }
@@ -391,7 +395,7 @@ impl Scan {
     fn push(&mut self, (from, to): (usize, usize), at: usize, end: usize, public: bool) {
         let cut = self.cut(from, to);
         let mut signature = self.collapse(from, cut);
-        let name = string(&self.code[at..end]);
+        let name = string(&self.text[at..end]).replace(['\'', '"'], "");
         if at >= cut {
             signature = format!("{signature}, {name}");
         }
@@ -494,7 +498,7 @@ impl Scan {
     fn enum_body(&mut self, mut from: usize, to: usize, kotlin: bool) {
         while let Some(start) = next_code(&self.code, from, to) {
             let (end, next) = entry(&self.code, start, to, COMMA);
-            let (at, after) = ident(&self.code, skip_annotations(&self.code, start, end), end);
+            let (_, at, after) = self.word(skip_annotations(&self.code, start, end), end);
             if at < after {
                 self.push((at, after), at, after, true);
             }
@@ -759,7 +763,7 @@ impl Scan {
                  async get set",
                 &word,
             ) && next_code(&self.code, after, end)
-                .is_some_and(|k| is_ident_char(self.code[k]) || "#[*".contains(self.code[k]));
+                .is_some_and(|k| is_ident_char(self.code[k]) || "#[*\0".contains(self.code[k]));
             if !modifier {
                 break (word, at, after);
             }
@@ -1515,6 +1519,11 @@ mod tests {
             ("ts", "type A = { a: string };\nexport { A }\n", &["type A =", "type A = > a: string", "export { A }"]),
             // Java text blocks are literals.
             ("java", "public interface A {\n    String Q = \"\"\"\n        update a; run size;\n        \"\"\";\n}\n", &["public interface A", "public interface A > String Q"]),
+            // Quoted names of TS members.
+            ("ts", "export interface H {\n  'x-id': string\n}\n", &["export interface H", "export interface H > 'x-id': string"]),
+            ("ts", "export class C {\n  static 'a-b' = 1\n}\n", &["export class C", "export class C > static 'a-b'"]),
+            ("ts", "export enum E { 'a-b' = 1 }\n", &["export enum E", "export enum E > 'a-b'"]),
+            ("js", "module.exports = 'text'\n", &[]),
             // Test-only Rust items.
             ("rs", "#[cfg(test)]\nuse x::Y;\n\npub fn run() {}\n", &["pub fn run()"]),
             ("rs", "#[allow(x)]\n#[cfg(test)]\npub fn a() {}\npub fn run() {}\n", &["pub fn run()"]),
