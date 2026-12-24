@@ -342,13 +342,9 @@ impl SymbolGraph {
         let nodes: Vec<SymbolNode> = files.iter().flat_map(|f| f.nodes.clone()).collect();
         let (edges, mut numbers) = resolve::resolve(&nodes, &files);
         let into = grouped(edges.iter().enumerate().map(|(i, e)| (e.to, i)));
-        let mut meant: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate().filter(|n| n.1.kind == "fn") {
-            for meaning in meanings(n) {
-                let to = number(&mut numbers, nodes.len(), meaning);
-                meant.entry(to).or_default().push(i);
-            }
-        }
+        let functions = nodes.iter().enumerate().filter(|n| n.1.kind == "fn");
+        let said = functions.flat_map(|(i, n)| meanings(n).map(move |m| (m, i)));
+        let meant = grouped(said.map(|(m, i)| (number(&mut numbers, nodes.len(), m), i)));
         let named = grouped(nodes.iter().enumerate().map(|(i, n)| (n.name.clone(), i)));
         Self {
             nodes,
