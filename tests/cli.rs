@@ -590,6 +590,31 @@ fn cli_pack_files_without_budget_comes_in_pages() {
     assert!(extract_cursor(&all).is_none());
 }
 
+#[test]
+fn cli_pack_output_dash_is_stdout() {
+    let sb = Sandbox::new("pack_output_dash");
+    write_long_fixture(&sb);
+    run_ok(&sb, &["init", ".", "--compact"]);
+    let dash = sb.project().join("-");
+    let files = ["pack", "all", ".", "--files", "src/long/mod.rs"];
+    let all = ["pack", "all", "."];
+
+    for base in [&all[..], &files[..]] {
+        let plain = run_ok(&sb, base);
+        for flag in [&["-o", "-"][..], &["--output=-"]] {
+            let args = [base, flag].concat();
+            assert_eq!(run_ok(&sb, &args), plain, "{args:?}");
+            assert!(!dash.exists(), "{args:?} created a file");
+        }
+    }
+    let paged = run_ok(&sb, &[&files[..], &["-o", "-"]].concat());
+    assert!(extract_cursor(&paged).is_some(), "{paged}");
+
+    // An explicit path still means a file.
+    run_ok(&sb, &[&all[..], &["-o", "./-"]].concat());
+    assert_eq!(fs::read_to_string(dash).unwrap(), run_ok(&sb, &all));
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_pack_files_repomix_fallback_comes_in_pages() {
