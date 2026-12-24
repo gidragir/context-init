@@ -222,20 +222,14 @@ fn args(ty: &str) -> Vec<&str> {
 const WRAPPERS: &str = "\
     Box Rc Arc Cow Pin MutexGuard RwLockReadGuard RwLockWriteGuard Ref RefMut LazyLock LazyCell";
 
-/// The first bound of `A + Send`, also in parentheses.
-fn first_bound(ty: &str) -> &str {
-    let ty = ty.trim();
-    let inner = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
-    let ty = inner
-        .filter(|t| outside_brackets(t, " + ").is_some())
-        .unwrap_or(ty);
-    outside_brackets(ty, " + ").map_or(ty, |at| &ty[..at])
-}
-
-/// The type behind smart pointers and guards.
+/// The type behind smart pointers, guards and parentheses.
 fn peel(mut ty: &str) -> &str {
     loop {
-        ty = first_bound(ty);
+        ty = ty.trim();
+        let inner = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
+        if let Some(inner) = inner.filter(|t| outside_brackets(t, ",").is_none()) {
+            ty = inner;
+        }
         match args(ty).last() {
             Some(inner) if listed(WRAPPERS, base(ty)) => ty = inner,
             _ => return ty,
@@ -313,10 +307,9 @@ struct Resolver<'a> {
     methods: HashMap<&'a str, Vec<usize>>,
     /// Methods of traits and of their implementations.
     trait_methods: HashSet<&'a str>,
-    /// How many structs, enums and unions have the name.
+    /// Names of the declared types and traits, with how many structs, enums and unions.
     types: HashMap<&'a str, usize>,
-    /// Names of the types and traits that the project declares.
-    declared: HashSet<&'a str>,
+
     traits: HashMap<&'a str, BTreeSet<&'a str>>,
     /// Every module with its parents, and their names.
     modules: HashSet<&'a [String]>,
@@ -340,36 +333,36 @@ pub(super) fn resolve<'a>(
         data: files,
         ..Resolver::default()
     };
-    let traits: HashSet<&str> = nodes
-        .iter()
-        .filter(|n| n.kind == "trait")
-        .map(|n| n.name.as_str())
-        .collect();
-    for (i, n) in nodes.iter().enumerate() {
-        if matches!(
-            n.kind.as_str(),
-            "struct" | "enum" | "union" | "trait" | "type"
-        ) {
-            r.declared.insert(&n.name);
-        }
-        match (n.kind.as_str(), &n.owner) {
-            ("fn" | "const" | "static", None) => r.free.entry(&n.name).or_default().push(i),
-            ("fn" | "const" | "static", Some(owner)) => {
-                r.owned.entry((owner, &n.name)).or_default().push(i);
-                if n.kind == "fn" {
-                    r.methods.entry(&n.name).or_default().push(i);
-                    if n.trait_name.is_some() || traits.contains(owner.as_str()) {
-                        r.trait_methods.insert(&n.name);
-                    }
-                }
-            }
-            ("struct" | "enum" | "union", _) => *r.types.entry(&n.name).or_default() += 1,
-            _ => {}
-        }
-    }
+    // A trait stands before its methods.
+    let mut traits = HashSet::new();
     for (f, data) in files.iter().enumerate() {
         let offset = r.file_of.len();
         r.file_of.resize(offset + data.nodes.len(), f);
+        for (i, n) in (offset..).zip(&data.nodes) {
+            let data_type = matches!(n.kind.as_str(), "struct" | "enum" | "union");
+            if data_type || matches!(n.kind.as_str(), "trait" | "type") {
+                *r.types.entry(&n.name).or_default() += usize::from(data_type);
+            }
+            if n.kind == "trait" {
+                traits.insert(n.name.as_str());
+            }
+            if !matches!(n.kind.as_str(), "fn" | "const" | "static") {
+                continue;
+            }
+            let Some(owner) = &n.owner else {
+                r.free.entry(&n.name).or_default().push(i);
+                let key = (f, n.module.as_slice(), n.name.as_str());
+                r.scoped.entry(key).or_default().push(i);
+                continue;
+            };
+            r.owned.entry((owner, &n.name)).or_default().push(i);
+            if n.kind == "fn" {
+                r.methods.entry(&n.name).or_default().push(i);
+                if n.trait_name.is_some() || traits.contains(owner.as_str()) {
+                    r.trait_methods.insert(&n.name);
+                }
+            }
+        }
         let mut file = File {
             imports: HashMap::new(),
             has_glob: false,
@@ -394,12 +387,6 @@ pub(super) fn resolve<'a>(
             }
         }
         r.files.push(file);
-        for (i, n) in data.nodes.iter().enumerate() {
-            if n.owner.is_none() && matches!(n.kind.as_str(), "fn" | "const" | "static") {
-                let key = (f, n.module.as_slice(), n.name.as_str());
-                r.scoped.entry(key).or_default().push(offset + i);
-            }
-        }
         for (ty, implemented) in &data.impls {
             r.traits.entry(ty).or_default().insert(implemented);
         }
@@ -436,14 +423,15 @@ pub(super) fn resolve<'a>(
                         tier,
                     }));
                 }
-                Found::Ambiguous(owner, method) => ambiguous.push(AmbiguousRef {
-                    name: reference.name.clone(),
-                    from,
-                    line,
-                    kind,
-                    owner,
-                    method,
-                }),
+                Found::Ambiguous(owner, method) => {
+                    let method = method || owner.is_some();
+                    ambiguous.push(AmbiguousRef {
+                        from,
+                        line,
+                        kind,
+                        meaning: (reference.name.clone(), owner, method),
+                    });
+                }
                 Found::Unmatched(_) | Found::Nothing => {}
             }
         }
@@ -513,7 +501,7 @@ impl<'a> Resolver<'a> {
             RefTarget::Method(receiver) => {
                 match receiver.as_ref().and_then(|r| self.eval(r, at)) {
                     // A single letter that no type has is a generic parameter.
-                    Some((ty, at)) if base(&ty).len() > 1 || self.declared.contains(base(&ty)) => {
+                    Some((ty, at)) if base(&ty).len() > 1 || self.types.contains_key(base(&ty)) => {
                         self.method(&ty, name, at)
                     }
                     _ => Found::Unmatched(true),
@@ -706,7 +694,7 @@ impl<'a> Resolver<'a> {
         };
         let ty = ty.as_str();
         let head = prefix.first().map_or(Head::Ours, |h| self.head(h, at));
-        let declared = self.declared.contains(ty);
+        let declared = self.types.contains_key(ty);
         // For an external type only a trait implementation can add methods.
         let elsewise = || match self.trait_methods.contains(name) {
             true => Found::Unmatched(true),

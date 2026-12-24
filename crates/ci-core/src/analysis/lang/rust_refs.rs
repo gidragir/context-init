@@ -391,48 +391,51 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The first bound of `dyn A + Send`, without `&`, `mut`, `dyn` or `impl`.
-    fn bound(&self, (mut start, end): Span) -> Option<Span> {
-        let prefix = ["&", "mut", "*", "const", "dyn", "impl"];
-        while start < end && prefix.contains(&self.tokens[start].text) {
-            start += 1;
-        }
-        let mut depth = 0i32;
-        let plus = (start..end).find(|&k| {
-            match self.tokens[k].text {
-                "(" | "[" | "<" => depth += 1,
-                ")" | "]" | ">" => depth -= 1,
-                _ => {}
-            }
-            depth == 0 && self.tokens[k].text == "+"
-        });
-        Some((start, plus.unwrap_or(end))).filter(|s| s.0 < s.1)
-    }
-
     fn is_generic(&self, name: &str) -> bool {
         self.own.contains(name) || self.outer.contains(name)
     }
 
     /// A type as written, from the tokens of `span`; a generic parameter is unknown.
-    fn type_of(&self, span: Span) -> Option<String> {
-        let (start, end) = self.bound(span)?;
-        if self.is_generic(self.tokens[start].text) {
+    fn type_of(&self, (mut start, end): Span) -> Option<String> {
+        let prefix = ["&", "mut", "*", "const", "dyn", "impl"];
+        while start < end && prefix.contains(&self.tokens[start].text) {
+            start += 1;
+        }
+        if start == end || self.is_generic(self.tokens[start].text) {
             return None;
         }
         self.written((start, end))
     }
 
+    /// Where the bounds that follow a `+` end: at a `,` or a bracket that closes around them.
+    fn after_bounds(&self, mut k: usize, end: usize) -> usize {
+        let mut depth = 0usize;
+        while k < end {
+            match self.tokens[k].text {
+                "(" | "[" | "<" => depth += 1,
+                ")" | "]" | ">" | "," if depth == 0 => break,
+                ")" | "]" | ">" => depth -= 1,
+                _ => {}
+            }
+            k += 1;
+        }
+        k
+    }
+
     fn written(&self, (start, end): Span) -> Option<String> {
         let mut out = String::new();
-        for k in start..end {
+        let mut next = start;
+        while next < end {
+            let k = next;
+            next += 1;
             let t = self.tokens[k].text;
             match t {
                 "mut" | "dyn" | "impl" | "&" | "\"" => {}
-                // The `+` before a dropped lifetime.
-                "+" if matches!(self.at(k + 1), "" | ">" | ")" | ",") => {}
+                // Of `A + Send` the first bound is the type.
+                "+" => next = self.after_bounds(next, end),
                 "," if out.ends_with('<') => {}
                 "," | ";" => out = out + t + " ",
-                "=" | "+" | "->" => out = format!("{out} {t} "),
+                "=" | "->" => out = format!("{out} {t} "),
                 "Self" => {
                     if self.tokens.get(k + 1).is_some_and(|n| n.text == "::") {
                         return None;

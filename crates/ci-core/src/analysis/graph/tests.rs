@@ -711,18 +711,6 @@ fn a_crowd_of_one_name_keeps_the_local_call() {
 }
 
 #[test]
-fn a_panicking_worker_loses_only_its_part() {
-    let items: Vec<usize> = (0..64).collect();
-    let done = on_all_cores(&items, |&i| {
-        assert!(i != 5, "boom");
-        Some(i)
-    });
-    assert_eq!(done.len(), items.len());
-    assert_eq!(done[5], None);
-    assert_eq!(done[63], Some(63));
-}
-
-#[test]
 fn imports_modules_and_trait_walks_do_not_grow_quadratically() {
     let time = |n: usize| {
         let mut source = String::from("trait Job {\n    fn exec(&self);\n}\nfn helper() {}\n");

@@ -3,6 +3,7 @@
 mod resolve;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 use std::path::Path;
 
 use anyhow::Result;
@@ -168,19 +169,24 @@ pub struct GraphEdge {
 /// A use of a name that several declarations can be meant by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AmbiguousRef {
-    name: String,
     from: usize,
     line: usize,
     kind: EdgeKind,
-    /// The type whose method is meant, when known.
-    owner: Option<String>,
-    /// `receiver.name(..)`.
-    method: bool,
+    meaning: Meaning,
 }
 
 /// What an ambiguous reference can mean: the name, the type when known, and whether it is a
 /// method.
 type Meaning = (String, Option<String>, bool);
+
+/// Indexes by key, each group in the order given.
+fn grouped<K: Hash + Eq>(pairs: impl Iterator<Item = (K, usize)>) -> HashMap<K, Vec<usize>> {
+    let mut out: HashMap<K, Vec<usize>> = HashMap::new();
+    for (key, i) in pairs {
+        out.entry(key).or_default().push(i);
+    }
+    out
+}
 
 /// The meanings that a declaration can be.
 fn meanings(node: &SymbolNode) -> impl Iterator<Item = Meaning> + '_ {
@@ -251,7 +257,7 @@ pub struct SymbolGraph {
     nodes: Vec<SymbolNode>,
     edges: Vec<GraphEdge>,
     /// Edge indexes by target; the edges themselves are sorted by source.
-    into: Vec<Vec<usize>>,
+    into: HashMap<usize, Vec<usize>>,
     /// Ambiguous references by source, and their indexes by what they can mean.
     ambiguous: Vec<AmbiguousRef>,
     guessed: HashMap<Meaning, Vec<usize>>,
@@ -304,17 +310,27 @@ impl SymbolGraph {
                 packages.entry(dir).or_insert_with(read);
             }
         }
-        let read = on_all_cores(&sources, |&(path, ext, adapter)| {
+        let read_one = |&(path, ext, adapter): &(&str, &str, _)| {
             let package = package_dir(path).and_then(|d| packages[d].as_deref());
             resolve::file_data(path, &manifest_text(path)?, ext, adapter, package)
+        };
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+        // More parts than workers would not help: a part is small next to a thread.
+        let chunk = sources.len().div_ceil(workers).max(1);
+        let data: Vec<FileGraphData> = std::thread::scope(|scope| {
+            let parts = sources.chunks(chunk).map(|part| {
+                let read_one = &read_one;
+                scope.spawn(move || part.iter().filter_map(read_one).collect::<Vec<_>>())
+            });
+            let parts: Vec<_> = parts.collect();
+            let joined = parts.into_iter().map(|h| h.join().unwrap_or_default());
+            joined.flatten().collect()
         });
+        // What was wanted and is not there could not be read.
+        let read: HashSet<&str> = data.iter().map(|f| f.rel_path.as_str()).collect();
         let mut unreadable = BTreeMap::new();
-        let mut data = Vec::new();
-        for (&(_, ext, _), file) in sources.iter().zip(read) {
-            match file {
-                Some(file) => data.push(file),
-                None => *unreadable.entry(ext.to_string()).or_default() += 1,
-            }
+        for (_, ext, _) in sources.iter().filter(|s| !read.contains(s.0)) {
+            *unreadable.entry(ext.to_string()).or_default() += 1;
         }
         let subsystems = index.iter().flat_map(|i| &i.subsystems);
         let subsystem_of: HashMap<&str, &String> = subsystems
@@ -338,26 +354,12 @@ impl SymbolGraph {
         let nodes: Vec<SymbolNode> = files.iter().flat_map(|f| f.nodes.clone()).collect();
         let (edges, mut ambiguous) = resolve::resolve(&nodes, &files, &subsystem_of);
         ambiguous.sort_by_key(|r| r.from);
-        let mut into = vec![Vec::new(); nodes.len()];
-        for (i, e) in edges.iter().enumerate() {
-            into[e.to].push(i);
-        }
-        let mut guessed: HashMap<Meaning, Vec<usize>> = HashMap::new();
-        for (i, r) in ambiguous.iter().enumerate() {
-            let method = r.method || r.owner.is_some();
-            let meaning = (r.name.clone(), r.owner.clone(), method);
-            guessed.entry(meaning).or_default().push(i);
-        }
-        let mut meant: HashMap<Meaning, Vec<usize>> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate().filter(|n| n.1.kind == "fn") {
-            for meaning in meanings(n) {
-                meant.entry(meaning).or_default().push(i);
-            }
-        }
-        let mut named: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate() {
-            named.entry(n.name.clone()).or_default().push(i);
-        }
+        let into = grouped(edges.iter().enumerate().map(|(i, e)| (e.to, i)));
+        let guessed = ambiguous.iter().enumerate();
+        let guessed = grouped(guessed.map(|(i, r)| (r.meaning.clone(), i)));
+        let functions = nodes.iter().enumerate().filter(|n| n.1.kind == "fn");
+        let meant = grouped(functions.flat_map(|(i, n)| meanings(n).map(move |m| (m, i))));
+        let named = grouped(nodes.iter().enumerate().map(|(i, n)| (n.name.clone(), i)));
         let subsystems = files
             .iter()
             .filter_map(|f| Some((f.rel_path.clone(), subsystem_of(&f.rel_path)?)))
@@ -401,7 +403,8 @@ impl SymbolGraph {
     }
 
     fn calls_to(&self, node: usize) -> impl Iterator<Item = &GraphEdge> {
-        self.into[node].iter().map(|&i| &self.edges[i])
+        let all = self.into.get(&node).into_iter().flatten();
+        all.map(|&i| &self.edges[i])
     }
 
     /// Calls between subsystems: (caller, callee) -> their number.
@@ -514,12 +517,10 @@ impl SymbolGraph {
                     }
                     let start = self.ambiguous.partition_point(|r| r.from < at);
                     for r in self.ambiguous[start..].iter().take_while(|r| r.from == at) {
-                        let method = r.method || r.owner.is_some();
-                        let meaning = (r.name.clone(), r.owner.clone(), method);
                         if !follow {
                             hidden += 1;
-                        } else if read.insert(meaning.clone()) {
-                            for &to in self.meant.get(&meaning).into_iter().flatten() {
+                        } else if read.insert(r.meaning.clone()) {
+                            for &to in self.meant.get(&r.meaning).into_iter().flatten() {
                                 reach(to, at, r.line, r.kind, guess);
                             }
                         }
@@ -579,29 +580,6 @@ impl SymbolGraph {
             trait_callers,
         }
     }
-}
-
-/// `work` on every item, on all cores; `None` for the items of a worker that panicked.
-fn on_all_cores<T: Sync, R: Send>(
-    items: &[T],
-    work: impl Fn(&T) -> Option<R> + Sync,
-) -> Vec<Option<R>> {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-    // More parts than workers would not help: a part is small next to a thread.
-    let chunk = items.len().div_ceil(workers).max(1);
-    let work = &work;
-    std::thread::scope(|scope| {
-        let parts = items.chunks(chunk).map(|part| {
-            let worker = scope.spawn(move || part.iter().map(work).collect::<Vec<_>>());
-            (part.len(), worker)
-        });
-        let parts: Vec<_> = parts.collect();
-        let joined = parts.into_iter().flat_map(|(len, worker)| {
-            let lost = |_| (0..len).map(|_| None).collect();
-            worker.join().unwrap_or_else(lost)
-        });
-        joined.collect()
-    })
 }
 
 /// The directory, with its slash, whose manifest names the crate of `path`.
