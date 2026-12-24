@@ -783,12 +783,10 @@ fn symbol_matches(
     };
     let last = container.rsplit(['.', ':']).next().unwrap_or(container);
     let me = &spans[idx];
-    spans.iter().enumerate().any(|(j, s)| {
-        j != idx
-            && s.line_start <= me.line_start
-            && me.line_end <= s.line_end
-            && eq(&names[j], last)
-    })
+    spans
+        .iter()
+        .enumerate()
+        .any(|(j, s)| j != idx && s.contains(me) && eq(&names[j], last))
 }
 
 /// Spans of `content` with their names, selected by `req.symbols` when it is non-empty.
@@ -812,12 +810,7 @@ fn selected_spans(
     let ignore_case = matches!(ext.to_ascii_lowercase().as_str(), "bsl" | "os");
     let mut out = Vec::new();
     for idx in 0..spans.len() {
-        let depth = (0..idx)
-            .filter(|&j| {
-                spans[j].line_start <= spans[idx].line_start
-                    && spans[idx].line_end <= spans[j].line_end
-            })
-            .count();
+        let depth = (0..idx).filter(|&j| spans[j].contains(&spans[idx])).count();
         if !symbols.is_empty()
             && !symbols
                 .iter()

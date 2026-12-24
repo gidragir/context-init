@@ -246,6 +246,15 @@ fn closing_braces(code: &[char]) -> Vec<usize> {
     close
 }
 
+/// Whether the text before a `{` opens an `extern` block.
+fn opens_extern(head: &str) -> bool {
+    let mut words = strip_annotations(head.trim()).split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some("extern"), None, _) | (Some("unsafe"), Some("extern"), None)
+    )
+}
+
 /// One pass over the masked source: exact `[line_start-line_end]` of every item, found by
 /// lexical `{}` / `;` boundary scanning (no `syn` span locations needed).
 pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
@@ -260,46 +269,76 @@ pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
         .chain(breaks.map(|(at, _)| at + 1))
         .collect();
     let mut spans = Vec::new();
-    // The enclosing spans: last line and kind.
+    // The enclosing spans: position of the last char and kind.
     let mut open: Vec<(usize, &'static str)> = Vec::new();
-    for (i, line) in masked.lines().enumerate() {
-        while open.last().is_some_and(|(end, _)| *end < i) {
-            open.pop();
+    // For every open `{`, whether it holds items: the body of an `impl`, `trait`, `mod` or
+    // `extern` block. `opaque` counts the others.
+    let mut braces: Vec<bool> = Vec::new();
+    let (mut opaque, mut parens, mut body) = (0usize, 0usize, usize::MAX);
+    for (i, line) in masked.split('\n').enumerate() {
+        let trimmed = line.trim_end();
+        // Whether nothing but blanks is read, and whether a declaration may start here.
+        let (mut first, mut item, mut segment) = (true, true, 0);
+        for (column, (byte, c)) in trimmed.char_indices().enumerate() {
+            let at = starts[i] + column;
+            if item && !c.is_whitespace() {
+                // In the middle of a line only items of the file, of a module and the like
+                // count, not what a body or a macro call holds.
+                let anywhere = std::mem::replace(&mut first, false);
+                item = false;
+                while open.last().is_some_and(|(end, _)| *end < at) {
+                    open.pop();
+                }
+                let parent = open.last().map(|(_, k)| *k);
+                let found = (anywhere || (opaque == 0 && parens == 0))
+                    .then(|| rust_decl(&trimmed[byte..], parent))
+                    .flatten();
+                let from = if anywhere { starts[i] } else { at };
+                let header = found.and_then(|f| Some((f, header_end(&code, from)?)));
+                if let Some(((kind, is_public), sig)) = header {
+                    let header: String = text[from..sig].iter().collect();
+                    let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let signature = header.trim_end_matches('{').trim().to_string();
+                    let end = match code[sig] {
+                        '{' => close[sig].min(code.len() - 1),
+                        _ => sig,
+                    };
+                    let last = (starts.partition_point(|&s| s <= end) - 1).max(i);
+                    let mut start = i;
+                    while anywhere && start > 0 && lines[start - 1].trim().starts_with("#[") {
+                        start -= 1;
+                    }
+                    if !signature.is_empty() {
+                        if code[sig] == '{' && matches!(kind, "impl" | "trait" | "mod") {
+                            body = sig;
+                        }
+                        spans.push(SymbolSpan {
+                            kind,
+                            signature,
+                            is_public,
+                            line_start: start + 1,
+                            line_end: last + 1,
+                            columns: (from - starts[i], end.saturating_sub(starts[last])),
+                        });
+                        open.push((end, kind));
+                    }
+                }
+            }
+            match c {
+                '(' | '[' => parens += 1,
+                ')' | ']' => parens = parens.saturating_sub(1),
+                '{' => {
+                    let holds = at == body || opens_extern(&trimmed[segment..byte]);
+                    braces.push(holds);
+                    opaque += usize::from(!holds);
+                }
+                '}' => opaque -= usize::from(braces.pop() == Some(false)),
+                _ => {}
+            }
+            if matches!(c, '{' | '}' | ';') {
+                (item, segment) = (true, byte + 1);
+            }
         }
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let parent = open.last().map(|(_, k)| *k);
-        let Some((kind, is_public)) = rust_decl(t, parent) else {
-            continue;
-        };
-        let Some(sig) = header_end(&code, starts[i]) else {
-            continue;
-        };
-        let header: String = text[starts[i]..sig].iter().collect();
-        let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
-        let signature = header.trim_end_matches('{').trim().to_string();
-        if signature.is_empty() {
-            continue;
-        }
-        let end = match code[sig] {
-            '{' => close[sig].min(code.len() - 1),
-            _ => sig,
-        };
-        let end = (starts.partition_point(|&s| s <= end) - 1).max(i);
-        let mut start = i;
-        while start > 0 && lines[start - 1].trim().starts_with("#[") {
-            start -= 1;
-        }
-        spans.push(SymbolSpan {
-            kind,
-            signature,
-            is_public,
-            line_start: start + 1,
-            line_end: end + 1,
-        });
-        open.push((end, kind));
     }
     spans
 }
@@ -353,5 +392,65 @@ mod tests {
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         assert_eq!(spans.len(), DEPTH);
         assert_eq!((spans[0].line_start, spans[0].line_end), (1, 2 * DEPTH));
+    }
+
+    #[test]
+    fn declarations_in_the_middle_of_a_line_are_found() {
+        let src = "impl S { fn go() {} fn on(&self) {} }\nmod x { pub fn go() {} }\nstruct A; impl A { fn f() {} }\n";
+        let names: Vec<String> = extract_rust_symbol_spans(src)
+            .iter()
+            .map(crate::analysis::lang::symbol_name)
+            .collect();
+        assert_eq!(names, ["S", "go", "on", "x", "go", "A", "A", "f"]);
+        let one_line = "pub mod m { pub struct S { pub a: u8 } pub struct T { pub b: u8 } }\n";
+        assert_eq!(
+            RustAdapter.public_signatures(one_line, "rs"),
+            [
+                "pub mod m",
+                "pub mod m > pub struct S",
+                "pub mod m > pub struct S > pub a: u8",
+                "pub mod m > pub struct T",
+                "pub mod m > pub struct T > pub b: u8",
+            ]
+        );
+        // The attribute marks its whole line, so nothing on it is shown.
+        let hidden = "pub mod m { #[cfg(test)] pub fn t() {} pub fn k() {} }\n";
+        assert!(RustAdapter.public_signatures(hidden, "rs").is_empty());
+    }
+
+    #[test]
+    fn bodies_macros_and_types_give_no_symbols_in_the_middle_of_a_line() {
+        let src = concat!(
+            "fn a() { fn local() {} struct L; }\n",
+            "fn b(f: fn(u8) -> u8, x: impl T) -> impl for<'a> Fn(&'a u8) where u8: Copy { loop {} }\n",
+            "fn c<const N: usize>(p: *const u8, s: &'static str) { unsafe {} const { } }\n",
+            "quote! { fn q() {} impl Q {} }\n",
+            "make!(one; fn r() {});\n",
+            "macro_rules! m { () => { struct M; fn n() {} }; }\n",
+            "const S: &str = \"{ fn s() {} }\"; // ; fn t() {}\n",
+            "static V: u8 = { fn u() {} 1 };\n",
+        );
+        let names: Vec<String> = extract_rust_symbol_spans(src)
+            .iter()
+            .map(crate::analysis::lang::symbol_name)
+            .collect();
+        assert_eq!(names, ["a", "b", "c", "m", "S", "V"]);
+        let spans = extract_rust_symbol_spans("extern \"C\" { fn w(); }\n");
+        assert_eq!(spans.len(), 1, "{spans:?}");
+    }
+
+    #[test]
+    fn many_methods_take_linear_time() {
+        const COUNT: usize = 20_000;
+        for between in [" ", "\n"] {
+            let methods = format!("fn f(&self) {{ g(); }}{between}").repeat(COUNT);
+            let src = format!("impl S {{{between}{methods}}}\n");
+            let started = std::time::Instant::now();
+            let spans = RustAdapter.extract_symbol_spans(&src, "rs");
+            RustAdapter.public_signatures(&src, "rs");
+            RustAdapter.extract_references(&src, "rs", &spans);
+            assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+            assert_eq!(spans.len(), COUNT + 1);
+        }
     }
 }

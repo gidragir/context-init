@@ -40,6 +40,29 @@ pub struct SymbolSpan {
     pub is_public: bool,
     pub line_start: usize,
     pub line_end: usize,
+    /// Chars before the declaration on its first line and before its end on the last one;
+    /// [`WHOLE_LINES`] for a language that finds one declaration per line.
+    pub columns: (usize, usize),
+}
+
+/// The `columns` of a span that takes its lines whole.
+pub const WHOLE_LINES: (usize, usize) = (0, usize::MAX);
+
+impl SymbolSpan {
+    /// `(line, column)` of the first char.
+    pub fn start(&self) -> (usize, usize) {
+        (self.line_start, self.columns.0)
+    }
+
+    /// `(line, column)` of the last char.
+    pub fn end(&self) -> (usize, usize) {
+        (self.line_end, self.columns.1)
+    }
+
+    /// Whether `other` lies inside this span.
+    pub fn contains(&self, other: &SymbolSpan) -> bool {
+        self.start() <= other.start() && other.end() <= self.end()
+    }
 }
 
 /// Per-language knowledge: which files it owns, their public symbols and a compressed view.
@@ -102,7 +125,7 @@ pub trait LanguageAdapter: Send + Sync {
 fn merged(mut spans: Vec<SymbolSpan>, members: Vec<Member>) -> Vec<SymbolSpan> {
     spans.extend(members.into_iter().map(|m| m.span));
     // A namespace covers what is declared on its first line.
-    spans.sort_by_key(|s| (s.line_start, s.kind != members::NAMESPACE));
+    spans.sort_by_key(|s| (s.start(), s.kind != members::NAMESPACE));
     spans
 }
 
@@ -110,11 +133,11 @@ fn merged(mut spans: Vec<SymbolSpan>, members: Vec<Member>) -> Vec<SymbolSpan> {
 /// prefixed with the signatures of the enclosing ones. A member of an interface is public
 /// unless declared `private`.
 pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String> {
-    // Enclosing spans: last line, kind, chain of signatures when public.
-    let mut open: Vec<(usize, &'static str, Option<String>)> = Vec::new();
+    // Enclosing spans: end, kind, chain of signatures when public.
+    let mut open: Vec<((usize, usize), &'static str, Option<String>)> = Vec::new();
     let mut out = Vec::new();
     for span in spans {
-        while open.last().is_some_and(|(end, ..)| *end < span.line_start) {
+        while open.last().is_some_and(|(end, ..)| *end < span.start()) {
             open.pop();
         }
         let chain = match open.last() {
@@ -130,7 +153,7 @@ pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String> {
         };
         out.extend(chain.clone());
         if span.kind != MEMBER {
-            open.push((span.line_end, span.kind, chain));
+            open.push((span.end(), span.kind, chain));
         }
     }
     out

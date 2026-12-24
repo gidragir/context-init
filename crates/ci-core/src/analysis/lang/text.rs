@@ -1,7 +1,7 @@
 //! Shared lexical helpers for adapters: literal/comment masking, line-wise application of
 //! [`CompressOptions`], brace-delimited declaration spans and symbol names.
 
-use super::{SymbolSpan, ELIDED_BODY, INLINE_ELIDED};
+use super::{SymbolSpan, ELIDED_BODY, INLINE_ELIDED, WHOLE_LINES};
 use crate::analysis::pack::CompressOptions;
 
 // ---------------------------------------------------------------------------------------
@@ -887,6 +887,7 @@ pub(crate) fn brace_spans(
             is_public,
             line_start: start + 1,
             line_end: scan.end.max(i) + 1,
+            columns: WHOLE_LINES,
         });
         open.push((scan.end.max(i), kind));
     }
@@ -1098,6 +1099,7 @@ mod tests {
             is_public: true,
             line_start: 0,
             line_end: 1,
+            columns: WHOLE_LINES,
         }];
         let bodies = span_bodies("fn a() {}\nfn b() {}\n", &spans, &["fn"]);
         assert_eq!(bodies.len(), 1);

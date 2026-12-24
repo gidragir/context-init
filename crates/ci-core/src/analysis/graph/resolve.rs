@@ -57,12 +57,15 @@ pub(super) fn file_data(
     // The containers around the current span: name, trait, whether it is a test.
     let mut open: Vec<(&SymbolSpan, String, Option<String>, bool)> = Vec::new();
     for (i, span) in spans.iter().enumerate() {
-        while open.last().is_some_and(|o| o.0.line_end < span.line_start) {
+        while open.last().is_some_and(|o| o.0.end() < span.start()) {
             open.pop();
         }
         let name = symbol_name(span);
         let attributes = lines.iter().skip(span.line_start - 1);
+        // An attribute in the middle of a line begins the signature.
+        let marked = ["#[cfg(test)]", "#[test]"];
         let test = test_file
+            || marked.iter().any(|m| span.signature.starts_with(m))
             || open.last().is_some_and(|o| o.3)
             || (span.kind == "mod" && matches!(name.as_str(), "tests" | "test"))
             || attributes
