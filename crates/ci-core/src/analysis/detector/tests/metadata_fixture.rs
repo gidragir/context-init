@@ -1,4 +1,4 @@
-//! A 1C metadata project larger than `key_files`, shared by the unit and CLI tests.
+//! A metadata (`.mdo`) project larger than `key_files`, shared by the unit and CLI tests.
 
 use std::collections::BTreeSet;
 use std::path::Path;

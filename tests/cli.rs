@@ -392,7 +392,7 @@ fn cli_check_reports_a_public_symbol_change_in_any_subsystem_file() {
 
 #[test]
 fn cli_check_reports_a_public_symbol_change_in_a_large_metadata_subsystem() {
-    let sb = Sandbox::new("digest_drift_1c");
+    let sb = Sandbox::new("digest_drift_mdo");
     fs::create_dir_all(sb.project()).unwrap();
     metadata_fixture::write_billing_project(&sb.project());
     init_committed(&sb);
