@@ -461,13 +461,30 @@ impl ContextHandler {
         }
         let cache = project.metrics_cache();
 
+        // An MCP client is told the tool call; the card file keeps the CLI command.
+        let cli = generator::toc_cli_command(&sub.id);
+        let mcp = format!(
+            "`context_pack` with `subsystem_id=\"{}\"`, `mode=\"toc\"`",
+            sub.id
+        );
+
         // Try reading markdown card file (provenance frontmatter is for tooling, not for agents)
         let mut card_content = if let Some(card) = project.card_file(sub) {
             let text = fs::read_to_string(&card)?;
-            match OkfCard::parse(&text) {
+            let body = match OkfCard::parse(&text) {
                 Ok(parsed) => parsed.body,
                 Err(_) => text,
-            }
+            };
+            // Only the generated line: the same command in the author's own text stays.
+            body.split_inclusive('\n')
+                .map(|line| {
+                    if line.starts_with(generator::KEY_FILES_HINT) {
+                        line.replace(&cli, &mcp)
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect()
         } else {
             // Synthesize compact L1 card from L0 metadata
             let tokens = ci_core::analysis::subsystems::subsystem_tokens_cached(&cache, sub);
@@ -495,34 +512,12 @@ impl ContextHandler {
             }
             if sub.files.len() > sub.key_files.len() {
                 card.push_str(&format!(
-                    "{} more files: {}\n\n",
-                    sub.files.len() - sub.key_files.len(),
-                    generator::toc_cli_command(&sub.id)
+                    "{} more files: {mcp}\n\n",
+                    sub.files.len() - sub.key_files.len()
                 ));
             }
             card
         };
-        // An MCP client is told the tool call; the card file keeps the CLI command.
-        // Only the generated line: the same command in the author's own text stays.
-        let cli = generator::toc_cli_command(&sub.id);
-        let mcp = format!(
-            "`context_pack` with `subsystem_id=\"{}\"`, `mode=\"toc\"`",
-            sub.id
-        );
-        let synthesized = format!(
-            "{} more files: ",
-            sub.files.len().saturating_sub(sub.key_files.len())
-        );
-        card_content = card_content
-            .split_inclusive('\n')
-            .map(|line| {
-                if line.starts_with(generator::KEY_FILES_HINT) || line.starts_with(&synthesized) {
-                    line.replace(&cli, &mcp)
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect();
         if card_in_conflict(&project.root, &project.knowledge_dir, &sub.id) {
             card_content = format!("> {MERGE_CONFLICT_HINT}\n\n{card_content}");
         }

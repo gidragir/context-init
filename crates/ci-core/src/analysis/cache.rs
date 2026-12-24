@@ -483,17 +483,14 @@ impl AnalyzedFileCache {
 
     /// Whether this run already holds what [`AnalyzedFileCache::prefetch`] computes.
     pub(crate) fn is_prefetched(&self, rel: &str, digest: bool) -> bool {
-        self.run.lock().is_ok_and(|run| {
-            run.get(rel).is_some_and(|e| {
-                e.metrics.bpe_tokens.is_some() && (!digest || e.metrics.symbols_digest.is_some())
-            })
-        })
-    }
-
-    /// BPE tokens of `rel` already known to this run, without reading the file.
-    pub fn cached_bpe_tokens(&self, rel: &str) -> Option<usize> {
-        let run = self.run.lock().ok()?;
-        run.get(rel).and_then(|e| e.metrics.bpe_tokens)
+        let need = Need {
+            bpe: true,
+            symbols: None,
+            digest,
+        };
+        self.run
+            .lock()
+            .is_ok_and(|run| run.get(rel).is_some_and(|e| e.metrics.satisfies(need)))
     }
 
     /// Symbols of `rel` (empty when unreadable).

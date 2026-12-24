@@ -1,7 +1,7 @@
 //! Declaration lines of constants, variables, type aliases and fields, which the adapters do
 //! not report as symbol spans.
 
-use super::text::{mask_code, strip_annotations, strip_generics, Flavor};
+use super::text::{is_ident_char, mask_code, strip_annotations, strip_generics, Flavor};
 use super::SymbolSpan;
 
 const FUNCTION_KINDS: &[&str] = &[
@@ -65,10 +65,6 @@ const FIELD_MODIFIERS: &[&str] = &[
     "partial",
     "required",
 ];
-
-fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
-}
 
 /// The leading identifier of `s` and what follows it.
 fn split_ident(s: &str) -> (&str, &str) {

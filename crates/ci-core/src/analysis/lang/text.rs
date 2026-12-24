@@ -875,7 +875,7 @@ pub(crate) fn span_bodies(
 // Names
 // ---------------------------------------------------------------------------------------
 
-fn is_ident_char(c: char) -> bool {
+pub(super) fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
