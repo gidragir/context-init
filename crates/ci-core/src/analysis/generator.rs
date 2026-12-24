@@ -2731,6 +2731,25 @@ mod tests {
     }
 
     #[test]
+    fn check_reports_a_renamed_field_and_ignores_a_constant_value() {
+        let root = quiet_root("members");
+        let kd = root.join(".context-init/knowledge");
+        let file = root.join("src/api/limits.rs");
+        let source = "pub const LIMIT: u8 = 1;\npub struct Run {\n    pub size: u8,\n}\n";
+        fs::write(&file, source).unwrap();
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let drift = |text: String| {
+            fs::write(&file, text).unwrap();
+            let (analysis, subs) = deterministic(&root);
+            !plan(&analysis, &subs, &kd).is_empty()
+        };
+        assert!(!drift(source.replace("= 1", "= 2")), "constant value");
+        assert!(drift(source.replace("size", "width")), "renamed field");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn apply_summaries_rerenders_l1_l0_and_agents() {
         let root = quiet_root("apply");
         let kd = root.join(".context-init/knowledge");

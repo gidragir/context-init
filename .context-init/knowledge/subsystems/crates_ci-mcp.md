@@ -2,8 +2,8 @@
 directory: crates/ci-mcp
 source:
   kind: git
-  blob_sha: 440824a46b3bad8471e3d3d8703f9f558a5c017d66f895b7b6837441396a608f
-  commit_sha: e538a5fc65904f43acfd9399b500b7d9e1afad21
+  blob_sha: a8d1fd3d4d6faa3c3a81b7a483c35501d7bd471766cc928187a509a7b6bc10b2
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -31,7 +31,7 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const VERSION: &str = env !("CARGO_PKG_VERSION")
+pub const VERSION: &str
 pub fn crate_info() -> String
 ```
 

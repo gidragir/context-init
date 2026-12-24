@@ -3,7 +3,7 @@
 //! 1. [`AnalyzedFileCache`] — one analysis run: every file is read at most once per set of
 //!    requested metrics, and the computed tokens are handed on (`ProjectAnalysis`).
 //! 2. A process-wide memo (repeated MCP `context_check` calls on an unchanged tree).
-//! 3. An optional [`DiskMetricsCache`] at `<StoragePaths::cache_dir>/<project_hash>/metrics_v1.json`,
+//! 3. An optional [`DiskMetricsCache`] at `<StoragePaths::cache_dir>/<project_hash>/metrics_v2.json`,
 //!    strictly outside the working tree (never in `L0_index.json`, see `l0_omits_volatile_fields`).
 //!
 //! Entries of levels 2 and 3 are keyed by `(len, modified_nanos)`. A file modified less than
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// File name of the disk cache inside `<cache_dir>/<project_hash>/`.
-pub const METRICS_CACHE_FILE: &str = "metrics_v1.json";
+pub const METRICS_CACHE_FILE: &str = "metrics_v2.json";
 
 /// Entries recorded less than this long after the file's mtime are verified by SHA-256.
 pub const RACY_WINDOW_NANOS: u64 = 2_000_000_000;
@@ -220,7 +220,7 @@ struct DiskFile {
     entries: BTreeMap<String, CachedFileEntry>,
 }
 
-/// Persistent per-project metrics at `<cache_dir>/<project_hash>/metrics_v1.json`.
+/// Persistent per-project metrics at `<cache_dir>/<project_hash>/metrics_v2.json`.
 #[derive(Debug)]
 pub struct DiskMetricsCache {
     path: PathBuf,
@@ -640,7 +640,7 @@ mod tests {
         let expected = cache_dir
             .path()
             .join(project_hash(root))
-            .join("metrics_v1.json");
+            .join("metrics_v2.json");
         assert_eq!(disk.path(), expected.as_path());
         assert!(!disk.path().starts_with(root));
 
@@ -713,7 +713,7 @@ mod tests {
             .collect();
         assert_eq!(
             leftovers,
-            vec!["metrics_v1.json".to_string()],
+            vec!["metrics_v2.json".to_string()],
             "atomic write leaves no tmp"
         );
     }
@@ -747,6 +747,16 @@ mod tests {
             "// Function V() Export\nFunction W(A) Export // note\n    Return 1;\nEndFunction\n";
         const RS: &str = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\ntrait P {\n    fn p(&self);\n}\n";
         const RS_TWO_NEW: &str = "pub struct A;\npub struct B;\nimpl A { pub fn new() -> Self { A } }\nimpl B { pub fn new() -> Self { B } }\n";
+        const TS_MEMBERS: &str = "export interface A {\n  run: string\n}\nexport type P = { size: number }\nexport enum E { Red, Blue = 7 }\nexport class B {\n  static LIMIT = 1\n  private hid = 2\n}\nconst local = 4\n";
+        const TS_EXPORTS: &str = "const a = 1\nfunction run(x: number) {}\nexport { a as b }\nexports.LIMIT = 5\nmodule.exports = { run }\n";
+        const TSX: &str = "export interface P {\n  title: string\n}\nfunction Run(p: P) {\n  return <a>{1}</a>\n}\nexport { Run }\n";
+        const JAVA_MEMBERS: &str = "public class A {\n    public static final int RUN = 1;\n    protected int size;\n    private int hid = 2;\n    public enum E { RED, BLUE }\n}\n";
+        const CS_MEMBERS: &str = "public class A\n{\n    public const int Run = 1;\n    public string Name { get; set; } = \"a\";\n    public int Total => Sum(4);\n    private int hid = 2;\n}\n";
+        const GO_MEMBERS: &str = "package p\n\nconst Run = 1\n\ntype T struct {\n\tSize int\n\thid int\n}\n\ntype I interface {\n\tDo(a int) error\n}\n";
+        const KT_MEMBERS: &str = "val run: Int = 1\nprivate val hid = 2\nenum class E { RED, BLUE }\nclass A(val size: Int) {\n    fun go(x: Int = 1): Int = x\n}\n";
+        const PY_MEMBERS: &str = "RUN = 1\n_hid = 2\nclass A:\n    size: int = 3\n";
+        const RS_MEMBERS: &str = "pub const LIMIT: u8 = 1;\npub static SEEN: u8 = 2;\npub struct S {\n    pub size: u8,\n    hid: u8,\n}\npub enum E {\n    Red,\n    Blue = 7,\n}\npub use a::run;\n#[cfg(test)]\npub mod t {\n    pub fn probe() {}\n}\n#[cfg(all(unix, test))]\npub const ONLY: u8 = 3;\n";
+        const BSL_MEMBERS: &str = "Перем Run Экспорт;\nПерем Hid;\n";
         let many: String = (0..40).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
         let late = format!(
             "{}{}def tail(a):\n    pass\n",
@@ -756,6 +766,18 @@ mod tests {
 
         // (file, source, edited text, replacement, whether the digest changes)
         let cases: &[(&str, &str, &str, &str, bool)] = &[
+            ("a.rs", "pub const A: &str = \"\nabc\n\";\npub fn g(size: u8) {}\n", "size: u8", "size: u16", true),
+            ("a.rs", "pub const A: &str = \"\nabc\n\";\npub fn g(size: u8) {}\n", "abc", "abd", false),
+            ("a.ts", "interface Foo {\n  size: number\n}\nexport { type Foo }\nexport function h() {}\n", "size", "width", true),
+            ("a.ts", "interface Foo {\n  size: number\n}\nexport { type Foo as G }\n", "size", "width", true),
+            ("a.ts", "declare global {\n  namespace Express {\n    export interface Request {\n      user: string\n    }\n  }\n}\n", "user", "name", true),
+            ("a.ts", "declare module 'x' {\n  namespace Express {\n    export interface Request {\n      user: string\n    }\n  }\n}\n", "user", "name", true),
+            ("a.ts", "declare module 'x' {\n  namespace M {\n    export const Red: number\n  }\n}\n", "Red", "Blue", true),
+            ("a.ts", "namespace N {\n  export const Red = 1\n}\nexport = N\n", "Red", "Blue", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport type { A }\n", "b:", "c:", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport { A }\n", "b:", "c:", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport default A\n", "b:", "c:", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport function g() {}\n", "b:", "c:", false),
             ("a.go", GO_RECEIVER, "a int", "a, b int", true),
             ("a.go", GO_RECEIVER, "\"x\"", "\"y\"", false),
             (
@@ -909,15 +931,125 @@ mod tests {
                 "other",
                 false,
             ),
+            ("a.ts", TS_MEMBERS, "run: string", "ran: string", true),
+            ("a.ts", TS_MEMBERS, "  run: string\n", "", true),
+            ("a.ts", TS_MEMBERS, "size", "width", true),
+            ("a.ts", TS_MEMBERS, "Red,", "Red, Green,", true),
+            ("a.ts", TS_MEMBERS, "LIMIT = 1", "LIMIT = 9", false),
+            ("a.ts", TS_MEMBERS, "Blue = 7", "Blue = 8", false),
+            ("a.ts", TS_MEMBERS, "hid", "hod", false),
+            ("a.ts", TS_MEMBERS, "local", "locale", false),
+            ("a.ts", TS_EXPORTS, "x: number", "x: string", true),
+            ("a.ts", TS_EXPORTS, "exports.LIMIT", "exports.CAP", true),
+            ("a.ts", TS_EXPORTS, "{ run }", "{ walk }", true),
+            ("a.ts", TS_EXPORTS, "a = 1", "a = 2", false),
+            (
+                "a.js",
+                "function run(a) {}\nexport default run\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
+            (
+                "a.js",
+                "exports.run = run\nfunction run(a) {\n  return 1\n}\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
+            (
+                "a.js",
+                "exports.run = run\nfunction run(a) {\n  return 1\n}\n",
+                "return 1",
+                "return 2",
+                false,
+            ),
+            ("a.tsx", TSX, "title", "name", true),
+            ("a.tsx", TSX, "p: P", "p: Q", true),
+            ("a.tsx", TSX, "{1}", "{2}", false),
+            ("A.java", JAVA_MEMBERS, "RUN", "RAN", true),
+            (
+                "A.java",
+                JAVA_MEMBERS,
+                "    protected int size;\n",
+                "",
+                true,
+            ),
+            ("A.java", JAVA_MEMBERS, "RED,", "RED, NEW,", true),
+            ("A.java", JAVA_MEMBERS, "RUN = 1", "RUN = 9", false),
+            ("A.java", JAVA_MEMBERS, "hid", "hod", false),
+            ("A.cs", CS_MEMBERS, "Name", "Title", true),
+            (
+                "A.cs",
+                CS_MEMBERS,
+                "    private",
+                "    public int More;\n    private",
+                true,
+            ),
+            ("A.cs", CS_MEMBERS, "Run = 1", "Run = 9", false),
+            ("A.cs", CS_MEMBERS, "\"a\"", "\"b\"", false),
+            ("A.cs", CS_MEMBERS, "Sum(4)", "Sum(5)", false),
+            ("a.go", GO_MEMBERS, "Run", "Ran", true),
+            ("a.go", GO_MEMBERS, "Size", "Len", true),
+            ("a.go", GO_MEMBERS, "Do(", "Did(", true),
+            ("a.go", GO_MEMBERS, "Run = 1", "Run = 9", false),
+            ("a.go", GO_MEMBERS, "hid", "hod", false),
+            ("A.kt", KT_MEMBERS, "run", "ran", true),
+            ("A.kt", KT_MEMBERS, "size", "width", true),
+            ("A.kt", KT_MEMBERS, "RED, ", "", true),
+            ("A.kt", KT_MEMBERS, "Int = 1\n", "Int = 9\n", false),
+            ("A.kt", KT_MEMBERS, "hid", "hod", false),
+            ("A.kt", KT_MEMBERS, "= x", "= x + 1", false),
+            ("a.py", PY_MEMBERS, "RUN", "RAN", true),
+            ("a.py", PY_MEMBERS, "size", "width", true),
+            ("a.py", PY_MEMBERS, "RUN = 1", "RUN = 9", false),
+            ("a.py", PY_MEMBERS, "_hid", "_hod", false),
+            ("a.rs", RS_MEMBERS, "size", "width", true),
+            ("a.rs", RS_MEMBERS, "Red,", "Green,", true),
+            ("a.rs", RS_MEMBERS, "a::run", "a::stop", true),
+            ("a.rs", RS_MEMBERS, "SEEN", "SAW", true),
+            ("a.rs", RS_MEMBERS, "= 1;", "= 9;", false),
+            ("a.rs", RS_MEMBERS, "= 2;", "= 9;", false),
+            ("a.rs", RS_MEMBERS, "Blue = 7", "Blue = 8", false),
+            ("a.rs", RS_MEMBERS, "hid", "hod", false),
+            ("a.rs", RS_MEMBERS, "probe", "probe2", false),
+            ("a.rs", RS_MEMBERS, "ONLY", "SOLE", false),
+            ("a.bsl", BSL_MEMBERS, "Run", "Ran", true),
+            ("a.bsl", BSL_MEMBERS, "Hid", "Hod", false),
+            (
+                "A.java",
+                "public @interface Run {\n    int Limit = 1;\n}\n",
+                "Limit",
+                "Cap",
+                true,
+            ),
+            (
+                "A.cs",
+                "public class A\n#if NET\n    : B\n#endif\n{\n#region R\n    public int Run;\n}\n",
+                "Run",
+                "Ran",
+                true,
+            ),
+            (
+                "a.js",
+                "function run(a) {}\nmodule.exports = run\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
         ];
+        let mut wrong = Vec::new();
         for (file, source, from, to, moves) in cases {
             assert!(source.contains(from), "{file}: {from}");
             let base = digest_of(file, source);
             let edited = digest_of(file, &source.replacen(from, to, 1));
-            assert_eq!(base != edited, *moves, "{file}: {from} -> {to}");
+            if (base != edited) != *moves {
+                wrong.push(format!("{file}: {from} -> {to}"));
+            }
             let crlf = digest_of(file, &source.replace('\n', "\r\n"));
             assert_eq!(base, crlf, "{file}: CRLF");
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         assert_eq!(digest_of("a.rs", RS).len(), 64);
         assert_eq!(digest_of("a.sh", "export FOO=1\necho hello\n"), "");
         assert_eq!(

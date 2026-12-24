@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/lang/text.rs
 source:
   kind: git
-  blob_sha: 31306b592ec56095dda503c31d4a6156bbbe3f06
-  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
+  blob_sha: 87d1bd55651f3c433cf64a0ed9c226fe0c1ceb5a
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -34,12 +34,12 @@ pub(crate) enum Backtick
 pub(crate) struct Flavor
 pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String>
 pub(crate) fn blank_comments(source: &str, f: Flavor) -> String
+pub(super) fn blank(source: &str, f: Flavor, keep_literals: bool) -> String
 pub(crate) struct LineRules
 pub(crate) fn go_private(t: &str) -> bool
 pub(crate) fn apply_options(text: &str, opts: &CompressOptions, rules: &LineRules) -> String
 pub(crate) type DetectFn<'a> = &'a dyn Fn(&str, Option<&'static str>) -> Option<(&'static str, bool)>
 pub(crate) struct SpanRules<'a>
-pub(crate) fn is_assign(chars: &[char], k: usize) -> bool
 ```
 
 ## 🧪 Запуск и тестирование

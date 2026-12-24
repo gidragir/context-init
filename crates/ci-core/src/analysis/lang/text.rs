@@ -29,6 +29,8 @@ pub(crate) struct Flavor {
     pub backtick: Backtick,
     /// `#` line comments instead of `//` and `/* */` (Python).
     pub hash_comments: bool,
+    /// A line that starts with `#` is a comment (C# preprocessor).
+    pub directives: bool,
     /// Rust: raw strings `r#"..."#`, lifetimes vs char literals, nested block comments.
     pub rust: bool,
 }
@@ -40,6 +42,7 @@ impl Flavor {
             dollar_templates: true,
             backtick: Backtick::Str,
             hash_comments: false,
+            directives: false,
             rust: false,
         }
     }
@@ -50,6 +53,7 @@ impl Flavor {
             dollar_templates: false,
             backtick: Backtick::Str,
             hash_comments: true,
+            directives: false,
             rust: false,
         }
     }
@@ -60,6 +64,7 @@ impl Flavor {
             dollar_templates: false,
             backtick: Backtick::Str,
             hash_comments: false,
+            directives: false,
             rust: true,
         }
     }
@@ -76,6 +81,7 @@ impl Flavor {
             dollar_templates: false,
             backtick,
             hash_comments: false,
+            directives: ext == "cs",
             rust: false,
         }
     }
@@ -123,7 +129,7 @@ fn push_literal(out: &mut String, chars: &[char], keep: bool) {
     }
 }
 
-fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
+pub(super) fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
     let chars: Vec<char> = source.chars().collect();
     let at = |k: usize| chars.get(k).copied();
     let mut out = String::with_capacity(source.len());
@@ -136,7 +142,8 @@ fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
         let n = at(i + 1);
         if c == '\n' {
             line_comment = false;
-            while matches!(stack.last(), Some(Ctx::Str(_))) {
+            // A Rust `"` literal may span lines.
+            while matches!(stack.last(), Some(&Ctx::Str(q)) if q != '"' || !f.rust) {
                 stack.pop();
             }
             out.push('\n');
@@ -170,6 +177,13 @@ fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
         }
         let top = stack.last().copied();
         if matches!(top, None | Some(Ctx::Template(_))) {
+            let mut before = chars[..i].iter().rev().take_while(|&&b| b != '\n');
+            if f.directives && c == '#' && before.all(|b| b.is_whitespace()) {
+                line_comment = true;
+                out.push(' ');
+                i += 1;
+                continue;
+            }
             if f.hash_comments {
                 if c == '#' {
                     line_comment = true;
@@ -731,14 +745,14 @@ const HEADER_LINES: usize = 40;
 /// Lines a declaration header may take in total, bracketed parameter lists included.
 const BRACKETED_HEADER_LINES: usize = 400;
 
+const HEADER_CLAUSES: [&str; 4] = ["extends", "implements", "permits", "throws"];
+
 /// Whether `line` opens a clause that continues the type or method header above it.
 fn starts_header_clause(line: &str) -> bool {
-    ["extends", "implements", "permits", "throws"]
-        .iter()
-        .any(|k| {
-            line.strip_prefix(k)
-                .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
-        })
+    HEADER_CLAUSES.iter().any(|k| {
+        line.strip_prefix(k)
+            .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+    })
 }
 
 fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan> {
@@ -780,6 +794,9 @@ fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan>
             let next = next_code_line(masked, j + 1);
             let continues = t.ends_with([',', ':', '(', '='])
                 || t.ends_with("->")
+                || t.split_whitespace()
+                    .last()
+                    .is_some_and(|w| HEADER_CLAUSES.contains(&w))
                 || next.is_some_and(|n| {
                     n.starts_with('{')
                         || n.starts_with(':')
@@ -948,8 +965,8 @@ pub(super) fn strip_annotations(mut s: &str) -> &str {
             } else {
                 tail
             }
-        } else if s.starts_with('[') || s.starts_with("#[") {
-            after_group(s.trim_start_matches('#'))
+        } else if ["[", "#[", "#!["].iter().any(|p| s.starts_with(p)) {
+            after_group(s.trim_start_matches(['#', '!']))
         } else {
             return s;
         };
@@ -1013,9 +1030,20 @@ pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
         let first = tail.split_whitespace().next().unwrap_or("");
         return ident(first.rsplit("::").next().unwrap_or(first));
     }
+    if matches!(span.kind, "const" | "static") {
+        let mut words = sig
+            .split_whitespace()
+            .skip_while(|w| *w != span.kind)
+            .skip(1);
+        let name = words.find(|w| *w != "mut").map(ident).unwrap_or_default();
+        if !name.is_empty() {
+            return name;
+        }
+    }
     if CONTAINER_KINDS.contains(&span.kind) {
         let words: Vec<&str> = sig.split_whitespace().collect();
-        if let Some(p) = words.iter().position(|w| *w == span.kind) {
+        let keyword = |w: &&str| w.strip_prefix('@').unwrap_or(w) == span.kind;
+        if let Some(p) = words.iter().position(keyword) {
             let name = words.get(p + 1).map(|w| ident(w)).unwrap_or_default();
             if !name.is_empty() {
                 return name;
@@ -1127,7 +1155,9 @@ mod tests {
                    pub(crate) enum Choice {}\n\
                    pub(crate) trait Act {}\n\
                    pub(crate) struct Tuple(u8);\n\
-                   pub(super) fn generic<F: Fn(u8)>(f: F) {}\n";
+                   pub(super) fn generic<F: Fn(u8)>(f: F) {}\n\
+                   pub(crate) const LIMIT: usize = 3;\n\
+                   static mut SEEN: u8 = 0;\n";
         assert_eq!(
             names("rs", src),
             [
@@ -1142,6 +1172,8 @@ mod tests {
                 "Act",
                 "Tuple",
                 "generic",
+                "LIMIT",
+                "SEEN",
             ]
         );
     }

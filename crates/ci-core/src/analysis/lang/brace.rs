@@ -1,8 +1,13 @@
+use std::collections::HashSet;
+
+use super::members::{Nesting, SCRIPT_EXTENSIONS};
 use super::text::{
-    apply_options, blank_comments, brace_spans, go_private, is_assign, mask_code, span_bodies,
-    DetectFn, Flavor, LineRules, SpanRules,
+    apply_options, blank_comments, brace_spans, go_private, is_assign, is_ident_char, mask_code,
+    span_bodies, DetectFn, Flavor, LineRules, SpanRules,
 };
-use super::{public_chains, LanguageAdapter, SymbolSpan, ELIDED_BODY};
+use super::{
+    members, merged, public_chains, symbol_name, LanguageAdapter, Member, SymbolSpan, ELIDED_BODY,
+};
 use crate::analysis::detector::extract_multiline_symbols;
 use crate::analysis::pack::CompressOptions;
 
@@ -41,19 +46,19 @@ impl LanguageAdapter for BraceLangAdapter {
     fn public_signatures(&self, source: &str, ext: &str) -> Vec<String> {
         let code = self.without_comments(source, ext);
         let mut spans = self.extract_symbol_spans(&code, ext);
+        let mut found = members(source, ext, &spans);
         let script = !matches!(ext, "go" | "java" | "cs");
         for span in &mut spans {
             if script {
                 cut_variable(&mut span.signature, ext);
             } else if ext == "cs" && span.kind == "method" {
-                cut_expression_body(&mut span.signature, ext);
+                cut_value(&mut span.signature, ext);
             }
         }
-        let mut out = public_chains(&spans);
         if script {
-            out.extend(export_statements(&code, ext));
+            export_locals(&mut spans, &mut found);
         }
-        out
+        public_chains(&merged(spans, found))
     }
 
     fn compress_with(&self, source: &str, ext: &str, opts: &CompressOptions) -> String {
@@ -225,14 +230,83 @@ impl LanguageAdapter for BraceLangAdapter {
     }
 }
 
+/// The local declaration that the header of a local export statement names.
+fn local_name(header: &str) -> Option<&str> {
+    if header.contains(" from ") {
+        return None;
+    }
+    let name = |c: char| !is_ident_char(c);
+    let mut lists = ["export {", "export{", "export type {"].iter();
+    if let Some(list) = lists.find_map(|p| header.strip_prefix(p)) {
+        let list = list.trim_start();
+        // `{ type Foo }` names `Foo`; `{ type as x }` names `type`.
+        let typed = list.strip_prefix("type ").filter(|r| !r.starts_with("as "));
+        return typed.unwrap_or(list).split(name).next();
+    }
+    let commonjs = header.starts_with("exports.") || header.starts_with("module.exports");
+    let assigned = header.split_once(" = ").filter(|_| commonjs);
+    let value = ["export default ", "export = "]
+        .iter()
+        .find_map(|p| header.strip_prefix(p))
+        .or_else(|| assigned.map(|(_, value)| value))?;
+    let value = value.trim_matches(['{', '}', ' ']).rsplit(": ").next()?;
+    (!value.contains(name)).then_some(value)
+}
+
+/// Makes public the file-level declarations that a local export list, `export default name` or
+/// a CommonJS export names.
+fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
+    // The names are the identifiers of the signatures of the local export statements.
+    let locals: HashSet<String> = members
+        .iter()
+        .filter_map(|m| local_name(&m.span.signature))
+        .map(str::to_string)
+        .collect();
+    if locals.is_empty() {
+        return;
+    }
+    let outer = Nesting::new(spans.iter());
+    let file_level = |s: &SymbolSpan| !outer.covers(s.line_start, usize::MAX, s.line_end);
+    for span in spans {
+        span.is_public |= locals.contains(&symbol_name(span)) && file_level(span);
+    }
+    for member in members {
+        member.span.is_public |= locals.contains(&member.name) && file_level(&member.span);
+    }
+}
+
+/// Cuts the value or expression body off a declaration line; a type alias keeps its right side.
+pub(crate) fn cut_value(signature: &mut String, ext: &str) {
+    let s = after_export(signature);
+    if s.starts_with("const ") || s.starts_with("let ") {
+        return cut_variable(signature, ext);
+    }
+    let code = masked_chars(signature, ext);
+    let assign = top_level(&code, false);
+    let head: String = signature.chars().take(assign.unwrap_or(0)).collect();
+    let mut words = head.split_whitespace().rev().skip(1);
+    if words.any(|w| w == "type" || w == "typealias") {
+        return;
+    }
+    // In TS / JS a top-level `=>` outside a variable is a function type.
+    let script = SCRIPT_EXTENSIONS.split(' ').any(|e| e == ext);
+    let arrow = top_level(&code, true).filter(|_| !script);
+    if let Some(at) = assign.into_iter().chain(arrow).min() {
+        cut_at(signature, at);
+    }
+}
+
 /// Position of the first `=>` (`arrow`) or assigning `=` outside brackets in masked `code`.
 fn top_level(code: &[char], arrow: bool) -> Option<usize> {
-    let mut depth = 0i32;
+    let (mut depth, mut angles) = (0i32, 0i32);
     for (k, &c) in code.iter().enumerate() {
+        let prev = k.checked_sub(1).map_or(' ', |p| code[p]);
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth -= 1,
-            '=' if depth == 0 => {
+            '<' if prev.is_alphanumeric() && code.get(k + 1) != Some(&'=') => angles += 1,
+            '>' if angles > 0 && !matches!(prev, '=' | '-') => angles -= 1,
+            '=' if depth == 0 && angles == 0 => {
                 let found = if arrow {
                     code.get(k + 1) == Some(&'>')
                 } else {
@@ -258,12 +332,6 @@ fn masked_chars(signature: &str, ext: &str) -> Vec<char> {
 fn cut_at(signature: &mut String, chars: usize) {
     let head: String = signature.chars().take(chars).collect();
     *signature = head.trim_end().to_string();
-}
-
-fn cut_expression_body(signature: &mut String, ext: &str) {
-    if let Some(at) = top_level(&masked_chars(signature, ext), true) {
-        cut_at(signature, at);
-    }
 }
 
 /// Words of a declaration after `export`, `default` and `declare`.
@@ -305,91 +373,6 @@ fn block_arrow(code: &[char]) -> Option<usize> {
         let block = code.get(k + 2..)?.iter().find(|c| !c.is_whitespace()) == Some(&'{');
         (arrow && block).then_some(k + 2)
     })
-}
-
-/// Top-level `export` statements that are not declaration spans: variables without their
-/// values, export lists and re-exports, `export default` of an expression.
-fn export_statements(code: &str, ext: &str) -> Vec<String> {
-    let masked = mask_code(code, Flavor::brace(ext));
-    let lines: Vec<&str> = code.lines().collect();
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    for (i, m) in masked.iter().enumerate().take(lines.len()) {
-        let t = m.trim();
-        if depth == 0 && t.starts_with("export ") {
-            let s = after_export(t);
-            let list = ["{", "*", "type {", "type *"]
-                .iter()
-                .any(|p| s.starts_with(p));
-            let variable =
-                s.starts_with("const ") || s.starts_with("let ") || s.starts_with("var ");
-            let block = ["namespace ", "module ", "const enum "]
-                .iter()
-                .any(|p| s.starts_with(p));
-            if list {
-                out.push(statement(&masked, &lines, i, false, false));
-            } else if ts_decl(t, None).is_none() {
-                if t.starts_with("export default ") {
-                    out.push("export default".to_string());
-                } else if variable || block || s.starts_with("import ") || s.starts_with('=') {
-                    out.push(statement(&masked, &lines, i, !block, block));
-                }
-            }
-        }
-        for c in m.chars() {
-            match c {
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
-/// Whitespace-collapsed text of the statement that starts on line `start`: up to `;` or the
-/// end of a line outside brackets, and up to an assigning `=` or a `{` on request.
-fn statement(
-    masked: &[String],
-    lines: &[&str],
-    start: usize,
-    cut_assign: bool,
-    cut_brace: bool,
-) -> String {
-    let mut text = String::new();
-    let mut depth = 0i32;
-    'lines: for (j, m) in masked.iter().enumerate().take(lines.len()).skip(start) {
-        let code: Vec<char> = m.chars().collect();
-        for (k, source) in lines[j].chars().enumerate() {
-            match code.get(k) {
-                Some('{') if cut_brace && depth == 0 => break 'lines,
-                Some('(' | '[' | '{') => depth += 1,
-                Some(')' | ']' | '}') => depth -= 1,
-                Some(';') if depth <= 0 => break 'lines,
-                // `export = x` is the statement itself, not an assignment of a value.
-                Some('=')
-                    if cut_assign
-                        && depth == 0
-                        && is_assign(&code, k)
-                        && text.trim() != "export" =>
-                {
-                    break 'lines
-                }
-                _ => {}
-            }
-            text.push(source);
-        }
-        text.push(' ');
-        let from_follows = masked[j + 1..]
-            .iter()
-            .map(|l| l.trim())
-            .find(|l| !l.is_empty())
-            .is_some_and(|l| l.starts_with("from "));
-        if depth <= 0 && !from_follows {
-            break;
-        }
-    }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Best-effort language of a brace source when no extension is known.
@@ -471,7 +454,9 @@ fn ts_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool)
                     break;
                 }
             }
-            let kind = if s.starts_with("function") {
+            let kind = if s.starts_with("const enum ") {
+                "enum"
+            } else if s.starts_with("function") {
                 "function"
             } else if s.starts_with("class ") {
                 "class"
@@ -479,7 +464,7 @@ fn ts_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool)
                 "interface"
             } else if s.starts_with("enum ") {
                 "enum"
-            } else if s.starts_with("type ") {
+            } else if s.starts_with("type ") && !(s.ends_with(',') && !s.contains(['<', '='])) {
                 "type"
             } else if (s.starts_with("const ") || s.starts_with("let "))
                 && (s.contains("=>") || s.contains("function"))
@@ -541,7 +526,7 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
         return None;
     }
     let mut s = t;
-    while s.starts_with('@') || s.starts_with('[') {
+    while (s.starts_with('@') && !s.starts_with("@interface ")) || s.starts_with('[') {
         let close = if s.starts_with('[') { ']' } else { ' ' };
         s = s.split_once(close).map_or("", |(_, r)| r).trim_start();
     }
@@ -573,13 +558,13 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
     let mut i = 0;
     let mut public = false;
     while i < words.len() && MODS.contains(&words[i]) {
-        public |= words[i] == "public";
+        public |= matches!(words[i], "public" | "protected");
         i += 1;
     }
     let first = *words.get(i)?;
     let kind = match first {
         "class" => "class",
-        "interface" => "interface",
+        "interface" | "@interface" => "interface",
         "enum" => "enum",
         "record" => "record",
         "struct" => "struct",
@@ -588,7 +573,8 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
                 && s.contains('(')
                 && !CONTROL_WORDS.contains(&first)
                 && !head.contains('=')
-                && !head.contains('.')
+                // A dotted result type is fine, a dotted name is a call.
+                && !words.last().is_some_and(|w| w.contains('.'))
                 && words.len() > i;
             if !is_method {
                 return None;
@@ -607,6 +593,50 @@ mod tests {
     const GO: &str = "package main\n\nimport (\n\t\"fmt\"\n\t\"net/http\"\n)\n\n// Serve starts the server.\nfunc Serve(addr string, h http.Handler) error {\n\tfmt.Println(\"serving {\")\n\treturn http.ListenAndServe(addr, h)\n}\n\nfunc helper() {}\n";
 
     const TS: &str = "import { x } from './x';\nexport interface User {\n  id: string;\n}\n\nexport function load(u: User): string {\n  return `${u.id}}`;\n}\n";
+
+    /// `(name, public)` of every span.
+    fn visibility(ext: &str, source: &str) -> Vec<(String, bool)> {
+        BraceLangAdapter
+            .extract_symbol_spans(source, ext)
+            .iter()
+            .map(|s| (crate::analysis::lang::symbol_name(s), s.is_public))
+            .collect()
+    }
+
+    #[test]
+    fn protected_and_dotted_result_types_are_public_methods() {
+        let source = "public class A {\n    protected void stop() {}\n    public B.C Run(int a) {\n        a.b();\n    }\n}\n";
+        for ext in ["java", "cs"] {
+            assert_eq!(
+                visibility(ext, source),
+                [("A", true), ("stop", true), ("Run", true)].map(|(n, p)| (n.to_string(), p)),
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_const_enum_is_a_span() {
+        assert_eq!(
+            visibility("ts", "export const enum Color {\n    Red,\n}\n"),
+            [("Color".to_string(), true)]
+        );
+        let list = "export {\n  type Run,\n} from './a'\n";
+        assert_eq!(visibility("ts", list), []);
+        for (source, names) in [
+            ("public @interface Run {\n}\n", vec!["Run"]),
+            (
+                "public class A\n\timplements\n\t\tB,\n\t\tC\n{\n    public void Run() {}\n}\n",
+                vec!["A", "Run"],
+            ),
+        ] {
+            let found: Vec<String> = visibility("java", source)
+                .into_iter()
+                .map(|s| s.0)
+                .collect();
+            assert_eq!(found, names, "{source}");
+        }
+    }
 
     #[test]
     fn brace_compact_collapses_multiline_ts_imports_without_dangling_lines() {

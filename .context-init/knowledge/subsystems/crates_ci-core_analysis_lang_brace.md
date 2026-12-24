@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/lang/brace.rs
 source:
   kind: git
-  blob_sha: 6cbdee35dd9348649774cf35c3009e1c798895ad
-  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
+  blob_sha: 1f84ccd41e64255bf68227061c91d14755911dd0
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: llm
@@ -31,6 +31,7 @@ freshness:
 ## 🔑 Ключевой контракт и экспорты
 ```text
 pub struct BraceLangAdapter
+pub(crate) fn cut_value(signature: &mut String, ext: &str)
 ```
 
 ## 🧪 Запуск и тестирование

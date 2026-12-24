@@ -2,11 +2,11 @@
 directory: crates/ci-core/src/analysis/cache.rs
 source:
   kind: git
-  blob_sha: cb762b443f363754ae20300d06ec1d0e47b235a4
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: c14bd8e7624f6654027ea248ec2852349beaf9a3
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
@@ -30,8 +30,8 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const METRICS_CACHE_FILE: &str = "metrics_v1.json"
-pub const RACY_WINDOW_NANOS: u64 = 2_000_000_000
+pub const METRICS_CACHE_FILE: &str
+pub const RACY_WINDOW_NANOS: u64
 pub struct FileMetrics
 pub struct CachedFileEntry
 pub fn sha256_hex(bytes: &[u8]) -> String

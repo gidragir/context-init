@@ -4,19 +4,21 @@ mod brace;
 mod bsl;
 mod kotlin;
 pub mod mdo;
+mod members;
 mod python;
 mod rust;
 mod text;
-mod values;
 
 use std::path::Path;
 
+pub(crate) use brace::cut_value;
 pub use brace::BraceLangAdapter;
 pub use bsl::BslAdapter;
 pub use kotlin::KotlinAdapter;
+pub(crate) use members::members;
+use members::{Member, MEMBER};
 pub use python::PythonAdapter;
 pub use rust::RustAdapter;
-pub(crate) use values::value_declarations;
 
 use crate::analysis::pack::CompressOptions;
 
@@ -55,7 +57,9 @@ pub trait LanguageAdapter: Send + Sync {
     /// and bodies.
     fn public_signatures(&self, source: &str, ext: &str) -> Vec<String> {
         let code = self.without_comments(source, ext);
-        public_chains(&self.extract_symbol_spans(&code, ext))
+        let spans = self.extract_symbol_spans(&code, ext);
+        let found = members(source, ext, &spans);
+        public_chains(&merged(spans, found))
     }
     /// `source` with bodies elided, keeping signatures, directives and comments.
     fn compress_source(&self, source: &str) -> String;
@@ -78,6 +82,14 @@ pub trait LanguageAdapter: Send + Sync {
         let _ = (source, ext);
         Vec::new()
     }
+}
+
+/// `spans` and `members` in line order, a container before what it holds.
+fn merged(mut spans: Vec<SymbolSpan>, members: Vec<Member>) -> Vec<SymbolSpan> {
+    spans.extend(members.into_iter().map(|m| m.span));
+    // A namespace covers what is declared on its first line.
+    spans.sort_by_key(|s| (s.line_start, s.kind != members::NAMESPACE));
+    spans
 }
 
 /// Signatures of the spans that are public together with every span around them, each
@@ -103,7 +115,9 @@ pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String> {
             }
         };
         out.extend(chain.clone());
-        open.push((span.line_end, span.kind, chain));
+        if span.kind != MEMBER {
+            open.push((span.line_end, span.kind, chain));
+        }
     }
     out
 }

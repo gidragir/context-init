@@ -2,8 +2,8 @@
 directory: crates/ci-llm
 source:
   kind: git
-  blob_sha: 9bee36265890364e5f49395e9cfe5e76856002ce536e3231c26df60f01b0578a
-  commit_sha: d1d8fe0aeadc9c3f516b73f07a3f2e472bccc209
+  blob_sha: e199cd340b8623cff3eecd9de1d70be8c128f15c7371cf2a0b4e0a3fab201552
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -32,7 +32,7 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const VERSION: &str = env !("CARGO_PKG_VERSION")
+pub const VERSION: &str
 pub fn crate_info() -> String
 pub type RoleName = RoleKind
 pub struct AgentWorkPackage

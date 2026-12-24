@@ -1,7 +1,7 @@
 //! Full-text retrieval over the L0 index (D18): a BM25 index with Russian and English
 //! stemming. LLM reranking lives in `ci-mcp`; this module is deterministic.
 
-use crate::analysis::lang::{adapter_for_ext, adapter_for_path, symbol_name, value_declarations};
+use crate::analysis::lang::{adapter_for_ext, adapter_for_path, members, symbol_name};
 use crate::analysis::pack::is_safe_source;
 use crate::openviking::{extract_l0_abstract, OkfCard};
 use crate::storage::{L0Index, SubsystemInfo};
@@ -122,14 +122,20 @@ fn identifiers(query: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A query word without `_` and upper-case letters: it may as well be prose.
+fn is_plain(name: &str) -> bool {
+    !name.contains(|c: char| c == '_' || c.is_uppercase())
+}
+
 /// What a declaration line declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     /// A type or a function.
     Definition,
     Impl,
-    /// A constant, variable, alias or field found by its line.
+    /// A public constant, variable, alias or field found by its line.
     Value,
+    PrivateValue,
 }
 
 /// `(line, kind, name)` of the declarations of `names` in the source of a file with
@@ -160,6 +166,7 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
     let spans = adapter.extract_symbol_spans(source, ext);
     let symbols: Vec<String> = spans.iter().map(|s| fold(&symbol_name(s))).collect();
     let mut out = Vec::new();
+    let mut others = None;
     for name in present {
         let wanted = fold(name);
         let before = out.len();
@@ -178,8 +185,15 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
                 }),
         );
         if out.len() == before {
-            let lines = value_declarations(source, ext, &spans, name);
-            out.extend(lines.into_iter().map(|line| (line, Kind::Value, name)));
+            let others = others.get_or_insert_with(|| members(source, ext, &spans));
+            out.extend(others.iter().filter(|m| fold(&m.name) == wanted).map(|m| {
+                let kind = if m.span.is_public {
+                    Kind::Value
+                } else {
+                    Kind::PrivateValue
+                };
+                (m.span.line_start, kind, name)
+            }));
         }
     }
     out.sort_unstable();
@@ -255,28 +269,34 @@ fn scan<'a, 'n>(
     })
 }
 
-/// `path -> (line, is an impl block)` of the declarations to show. A value counts only when no
-/// file has a type or function of its name, and not for a plain lower-case word.
+/// `path -> (line, kind)` of the declarations to show. A value counts only when no file has a
+/// type or function of its name. A value of a plain name also yields to an `impl` block of
+/// that name, and a private one to a public one.
 fn shown_declarations<'a>(
     found: HashMap<&'a str, Vec<(usize, Kind, &str)>>,
-) -> HashMap<&'a str, Vec<(usize, bool)>> {
-    let defined: HashSet<&str> = found
-        .values()
-        .flatten()
-        .filter(|d| d.1 == Kind::Definition)
-        .map(|d| d.2)
-        .collect();
-    let shown = |(_, kind, name): &(usize, Kind, &str)| {
-        *kind != Kind::Value
-            || (!defined.contains(name) && name.contains(|c: char| c == '_' || c.is_uppercase()))
+) -> HashMap<&'a str, Vec<(usize, Kind)>> {
+    let named = |wanted: Kind| -> HashSet<&str> {
+        let all = found.values().flatten();
+        all.filter(|d| d.1 == wanted).map(|d| d.2).collect()
+    };
+    let (defined, implemented) = (named(Kind::Definition), named(Kind::Impl));
+    let public = named(Kind::Value);
+    let shown = |(_, kind, name): &(usize, Kind, &str)| match kind {
+        Kind::Definition | Kind::Impl => true,
+        Kind::Value | Kind::PrivateValue => {
+            !defined.contains(name)
+                && (!is_plain(name)
+                    || !implemented.contains(name)
+                        && (*kind == Kind::Value || !public.contains(name)))
+        }
     };
     found
         .into_iter()
         .map(|(path, all)| {
-            let mut lines: Vec<(usize, bool)> = all
+            let mut lines: Vec<(usize, Kind)> = all
                 .into_iter()
                 .filter(shown)
-                .map(|(line, kind, _)| (line, kind == Kind::Impl))
+                .map(|(line, kind, _)| (line, kind))
                 .collect();
             lines.dedup();
             (path, lines)
@@ -286,7 +306,7 @@ fn shown_declarations<'a>(
 
 /// Declarations found in one subsystem.
 struct Declared {
-    /// `path:line`, definitions before `impl` blocks.
+    /// `path:line` in [`Kind`] order.
     at: Vec<String>,
     impl_only: bool,
 }
@@ -294,24 +314,25 @@ struct Declared {
 /// Subsystem id -> the declarations of `found` in its files, for the subsystems with any.
 fn group_by_subsystem<'a>(
     index: &'a L0Index,
-    found: &HashMap<&str, Vec<(usize, bool)>>,
+    found: &HashMap<&str, Vec<(usize, Kind)>>,
 ) -> HashMap<&'a str, Declared> {
     let mut out = HashMap::new();
     for sub in &index.subsystems {
         let mut seen = HashSet::new();
-        let mut all: Vec<(bool, String)> = listed_paths(sub)
+        let mut all: Vec<(Kind, String)> = listed_paths(sub)
             .filter(|p| seen.insert(*p))
             .filter_map(|p| found.get(p).map(|lines| (p, lines)))
             .flat_map(|(p, lines)| {
                 lines
                     .iter()
-                    .map(move |(line, is_impl)| (*is_impl, format!("{p}:{line}")))
+                    .map(move |(line, kind)| (*kind, format!("{p}:{line}")))
             })
             .collect();
-        all.sort_by_key(|(is_impl, _)| *is_impl);
-        let Some(&(impl_only, _)) = all.first() else {
+        if all.is_empty() {
             continue;
-        };
+        }
+        all.sort_by_key(|(kind, _)| *kind);
+        let impl_only = all.iter().all(|(kind, _)| *kind == Kind::Impl);
         let at = all.into_iter().map(|(_, at)| at).take(MAX_DECLARATIONS);
         out.insert(
             sub.id.as_str(),
@@ -322,6 +343,27 @@ fn group_by_subsystem<'a>(
         );
     }
     out
+}
+
+/// A hit for a subsystem that BM25 did not rank.
+fn unranked(sub: &SubsystemInfo) -> SearchHit {
+    SearchHit {
+        subsystem_id: sub.id.clone(),
+        name: sub.name.clone(),
+        score: 0.0,
+        summary: sub.summary.clone(),
+        matched_symbols: Vec::new(),
+        declared_in: Vec::new(),
+    }
+}
+
+/// Moves the addresses of `declared` to their hits.
+fn attach(hits: &mut [SearchHit], declared: &mut HashMap<&str, Declared>) {
+    for hit in hits {
+        if let Some(d) = declared.remove(hit.subsystem_id.as_str()) {
+            hit.declared_in = d.at;
+        }
+    }
 }
 
 struct Entry {
@@ -430,7 +472,8 @@ impl Bm25Retriever {
 impl Bm25Retriever {
     /// [`Retriever::search`] with the subsystems that declare an identifier of `query` in
     /// front: test subsystems after source ones, `impl`-only ones after definitions, then in
-    /// BM25 order with the unmatched last.
+    /// BM25 order with the unmatched last. Values of a plain word only add their addresses, see
+    /// [`Self::search_values`].
     pub fn search_declared(
         &self,
         root: &Path,
@@ -439,55 +482,66 @@ impl Bm25Retriever {
         top_k: usize,
     ) -> Result<Vec<SearchHit>> {
         let names = identifiers(query);
-        let mut declared = if names.is_empty() || top_k == 0 {
+        let found = if names.is_empty() || top_k == 0 {
             HashMap::new()
         } else {
-            group_by_subsystem(index, &shown_declarations(scan(root, index, &names)))
+            shown_declarations(scan(root, index, &names))
         };
+        let plain_values = names.iter().all(|n| is_plain(n))
+            && found
+                .values()
+                .flatten()
+                .all(|(_, kind)| matches!(kind, Kind::Value | Kind::PrivateValue));
+        let mut declared = group_by_subsystem(index, &found);
         if declared.is_empty() {
             return self.search(query, top_k);
         }
+        if plain_values {
+            return self.search_values(index, declared, query, top_k);
+        }
         let (mut sources, mut tests) = self.ranked(&stems(query), self.entries.len())?;
-        let mut first = Vec::new();
-        for hits in [&mut sources, &mut tests] {
-            let (found, rest): (Vec<_>, Vec<_>) = std::mem::take(hits)
-                .into_iter()
-                .partition(|h| declared.contains_key(h.subsystem_id.as_str()));
-            first.extend(found);
-            *hits = rest;
-        }
-        for sub in &index.subsystems {
-            if declared.contains_key(sub.id.as_str())
-                && !first.iter().any(|h| h.subsystem_id == sub.id)
-            {
-                first.push(SearchHit {
-                    subsystem_id: sub.id.clone(),
-                    name: sub.name.clone(),
-                    score: 0.0,
-                    summary: sub.summary.clone(),
-                    matched_symbols: Vec::new(),
-                    declared_in: Vec::new(),
-                });
-            }
-        }
+        let mut first = declaring(index, &declared, [&mut sources, &mut tests]);
         first.sort_by_key(|h| {
             let id = h.subsystem_id.as_str();
-            let tests = self
-                .entries
-                .get(id)
-                .is_some_and(|e| e.tags.iter().any(|t| t == TESTS_TAG));
             let impl_only = declared.get(id).is_some_and(|d| d.impl_only);
-            (tests, impl_only, h.score <= 0.0)
+            (self.is_tests(id), impl_only, h.score <= 0.0)
         });
-        for hit in &mut first {
-            if let Some(d) = declared.remove(hit.subsystem_id.as_str()) {
-                hit.declared_in = d.at;
-            }
-        }
+        attach(&mut first, &mut declared);
         first.truncate(top_k);
         let left = top_k - first.len();
         first.extend(cut(sources, tests, left));
         Ok(first)
+    }
+
+    /// The BM25 hits as they are, with addresses. Other declaring subsystems fill the free
+    /// places, source ones first and ranked ones before unmatched; a full list without any
+    /// address gives up its last place.
+    fn search_values(
+        &self,
+        index: &L0Index,
+        mut declared: HashMap<&str, Declared>,
+        query: &str,
+        top_k: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let mut hits = self.search(query, top_k)?;
+        let (mut sources, mut tests) = self.ranked(&stems(query), self.entries.len())?;
+        let mut others = declaring(index, &declared, [&mut sources, &mut tests]);
+        others.retain(|o| !hits.iter().any(|h| h.subsystem_id == o.subsystem_id));
+        others.sort_by_key(|h| (self.is_tests(&h.subsystem_id), h.score <= 0.0));
+        // No hit has an address when every declaring subsystem is still among the others.
+        if !others.is_empty() && hits.len() == top_k && others.len() == declared.len() {
+            hits.pop();
+        }
+        let free = top_k.saturating_sub(hits.len());
+        hits.extend(others.into_iter().take(free));
+        attach(&mut hits, &mut declared);
+        Ok(hits)
+    }
+
+    fn is_tests(&self, id: &str) -> bool {
+        self.entries
+            .get(id)
+            .is_some_and(|e| e.tags.iter().any(|t| t == TESTS_TAG))
     }
 
     /// The best `limit` BM25 matches of `terms`: source hits and demoted test hits, each by
@@ -548,6 +602,30 @@ impl Bm25Retriever {
         tests.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok((hits, tests))
     }
+}
+
+/// Moves the declaring hits out of the ranking, in order, and adds the unmatched declaring
+/// subsystems after them.
+fn declaring(
+    index: &L0Index,
+    declared: &HashMap<&str, Declared>,
+    ranking: [&mut Vec<SearchHit>; 2],
+) -> Vec<SearchHit> {
+    let mut first = Vec::new();
+    for hits in ranking {
+        let (found, rest): (Vec<_>, Vec<_>) = std::mem::take(hits)
+            .into_iter()
+            .partition(|h| declared.contains_key(h.subsystem_id.as_str()));
+        first.extend(found);
+        *hits = rest;
+    }
+    for sub in &index.subsystems {
+        if declared.contains_key(sub.id.as_str()) && !first.iter().any(|h| h.subsystem_id == sub.id)
+        {
+            first.push(unranked(sub));
+        }
+    }
+    first
 }
 
 /// The first `top_k` hits: sources, then tests.
@@ -984,7 +1062,7 @@ mod tests {
             ("go", "package m\n\nfunc f() {\n\tvar limit = 1\n}\n\nvar limit int\n", "limit", 7),
             ("go", "package m\n\nvar (\n\tErrA = fmt.Errorf(\n\t\t\"x %s\",\n\t\tBaseName,\n\t)\n\tErrB = errors.New(\"b\")\n)\n", "ErrB", 8),
             ("go", "package m\n\nvar (\n\tReqTotal = prometheus.NewCounterVec(\n\t\topts,\n\t)\n\tReqSeconds = 1\n)\n", "ReqSeconds", 7),
-            ("go", "package m\n\nvar (\n\trootCmd = &cobra.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "verbose", 7),
+            ("go", "package m\n\nvar (\n\trootCmd = &cli.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "verbose", 7),
             ("py", "def f():\n    RETRIES = 1\n\nRETRIES = 2\n", "RETRIES", 4),
             ("py", "TIMEOUT: int = 3\n", "TIMEOUT", 1),
             (
@@ -1004,6 +1082,18 @@ mod tests {
             ("js", "const add = (a) => a + 1\nclass C {\n    static LIMIT = 1\n}\n", "LIMIT", 3),
             ("rs", "\u{feff}pub struct First;\n", "First", 1),
             ("ts", "\u{feff}export const first = 1;\n", "first", 1),
+            ("ts", "export interface A {\n  run: string\n}\n", "run", 2),
+            ("java", "public class A {\n    public static final int RUN = 1;\n}\n", "RUN", 2),
+            ("java", "public enum E { RUN }\n", "RUN", 1),
+            ("go", "package m\n\nconst Run = 1\n", "Run", 3),
+            ("go", "package m\n\ntype A struct {\n\tRun int\n}\n", "Run", 4),
+            ("kt", "val run: Int = 1\n", "run", 1),
+            ("kt", "enum class E { RUN }\n", "RUN", 1),
+            ("py", "RUN = 1\n", "RUN", 1),
+            ("rs", "pub struct A { pub run: u8 }\n", "run", 1),
+            ("rs", "pub use dep::Run;\n", "Run", 1),
+            ("js", "exports.run = run\n", "run", 1),
+            ("js", "export { Run }\nfunction Run() {}\n", "Run", 2),
         ];
         for (ext, source, name, line) in table {
             let lines: Vec<usize> = declarations_in(source, ext, &[name])
@@ -1017,7 +1107,7 @@ mod tests {
             ("rs", "pub fn Load() {}\n", "load"),
             ("go", "package m\n\nvar (\n\tErrA = fmt.Errorf(\n\t\t\"x %s\",\n\t\tBaseName,\n\t)\n\tErrB = errors.New(\"b\")\n)\n", "BaseName"),
             ("go", "package m\n\nvar (\n\tReqTotal = prometheus.NewCounterVec(\n\t\topts,\n\t)\n\tReqSeconds = 1\n)\n", "opts"),
-            ("go", "package m\n\nvar (\n\trootCmd = &cobra.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "RunE"),
+            ("go", "package m\n\nvar (\n\trootCmd = &cli.Command{\n\t\tRunE: run,\n\t}\n\tverbose bool\n)\n", "RunE"),
             ("java", "public class A extends Base {\n}\n", "Base"),
             ("java", "public class A extends Base\n{\n}\n", "Base"),
             ("java", "public interface A extends X {\n}\n", "X"),
@@ -1133,16 +1223,165 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Subsystems `(id, summary, file)`; a `t_` id marks a tests subsystem.
+    fn word_index(subsystems: &[(&str, &str, &str)]) -> L0Index {
+        L0Index {
+            subsystems: subsystems
+                .iter()
+                .map(|(id, summary, file)| {
+                    let mut s = sub(id, id, summary, &[]);
+                    if id.starts_with("t_") {
+                        s.tags = vec![TESTS_TAG.into()];
+                    }
+                    if file.is_empty() {
+                        s
+                    } else {
+                        with_files(s, &[file])
+                    }
+                })
+                .collect(),
+            ..L0Index::default()
+        }
+    }
+
+    fn addresses(hits: &[SearchHit]) -> Vec<(&str, Vec<&str>)> {
+        hits.iter()
+            .map(|h| {
+                let at = h.declared_in.iter().map(String::as_str).collect();
+                (h.subsystem_id.as_str(), at)
+            })
+            .collect()
+    }
+
+    const MEMBER_FILE: (&str, &str) = ("m/a.ts", "export interface A {\n  run: string\n}\n");
+
     #[test]
-    fn a_plain_word_does_not_look_for_values() {
+    fn a_plain_word_adds_addresses_without_reordering_bm25() {
+        let root = declared_root("word", &[MEMBER_FILE]);
+        let index = word_index(&[
+            ("strong", "run run run", ""),
+            ("weak", "run one two three", "m/a.ts"),
+        ]);
+        let mut expected = Bm25Retriever::build(&index, &root)
+            .unwrap()
+            .search("run", 3)
+            .unwrap();
+        assert_eq!(expected[1].subsystem_id, "weak");
+        expected[1].declared_in = vec!["m/a.ts:2".into()];
+        for top_k in [2, 3] {
+            assert_eq!(declared(&root, &index, "run", top_k), expected);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plain_word_takes_free_places_or_the_last_one() {
         let root = declared_root(
-            "word",
-            &[("j/a.py", "runtime = 1\ntry:\n    pass\nelse:\n    pass\n")],
+            "places",
+            &[
+                MEMBER_FILE,
+                ("t/a.ts", "export interface B {\n  run: string\n}\n"),
+            ],
         );
-        let index = one_subsystem(&["j/a.py"]);
-        for query in ["runtime", "else"] {
-            let hits = declared(&root, &index, query, 3);
-            assert!(hits.iter().all(|h| h.declared_in.is_empty()), "{hits:?}");
+        // BM25 knows nothing about the declaring subsystems.
+        let index = word_index(&[
+            ("t_suite", "data", "t/a.ts"),
+            ("one", "run run run", ""),
+            ("two", "run one two three", ""),
+            ("owner", "data", "m/a.ts"),
+        ]);
+        let none = Vec::new;
+        let owner = || ("owner", vec!["m/a.ts:2"]);
+        let suite = || ("t_suite", vec!["t/a.ts:2"]);
+        let table = [
+            (1, vec![owner()]),
+            (2, vec![("one", none()), owner()]),
+            (3, vec![("one", none()), ("two", none()), owner()]),
+            (5, vec![("one", none()), ("two", none()), owner(), suite()]),
+        ];
+        for (top_k, expected) in table {
+            let hits = declared(&root, &index, "run", top_k);
+            assert_eq!(addresses(&hits), expected, "top_k {top_k}");
+        }
+        let hits = declared(&root, &index, "run", 3);
+        assert_eq!(hits[2].score, 0.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_ranked_declarer_takes_the_last_place_before_an_unmatched_one() {
+        let other = ("p/a.ts", "export interface P {\n  run: string\n}\n");
+        let root = declared_root("below", &[MEMBER_FILE, other]);
+        let index = word_index(&[
+            ("unmatched", "data", "m/a.ts"),
+            ("one", "run run run", ""),
+            ("two", "run run two", ""),
+            (
+                "weak",
+                "run alpha beta gamma delta epsilon zeta eta",
+                "p/a.ts",
+            ),
+        ]);
+        let hits = declared(&root, &index, "run", 2);
+        let expected = vec![("one", Vec::new()), ("weak", vec!["p/a.ts:2"])];
+        assert_eq!(addresses(&hits), expected);
+        assert!(hits[1].score > 0.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn values_of_a_plain_word_yield_to_stronger_declarations() {
+        let private = "class C {\n  private run = 1\n}\n";
+        let public = MEMBER_FILE.1;
+        // (tag, files of the only subsystem, expected addresses)
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+        let table: &[Case] = &[
+            ("alone", &[("j/p.ts", private)], &["j/p.ts:2"]),
+            (
+                "public",
+                &[("j/p.ts", private), ("j/q.ts", public)],
+                &["j/q.ts:2"],
+            ),
+            (
+                "function",
+                &[("j/p.ts", public), ("j/f.rs", "fn run() {}\n")],
+                &["j/f.rs:1"],
+            ),
+        ];
+        for (tag, files, expected) in table {
+            let root = declared_root(tag, files);
+            let paths: Vec<&str> = files.iter().map(|f| f.0).collect();
+            let hits = declared(&root, &one_subsystem(&paths), "run", 3);
+            assert_eq!(hits[0].declared_in, *expected, "{tag}: {hits:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn public_values_of_a_name_precede_private_ones() {
+        let root = declared_root(
+            "visibility",
+            &[
+                ("j/p.ts", "class C {\n  private run_it = 1\n}\n"),
+                ("j/q.ts", "export interface A {\n  run_it: string\n}\n"),
+            ],
+        );
+        let index = one_subsystem(&["j/p.ts", "j/q.ts"]);
+        let hits = declared(&root, &index, "run_it", 3);
+        assert_eq!(hits[0].declared_in, ["j/q.ts:2", "j/p.ts:2"], "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_word_nobody_declares_is_left_to_bm25() {
+        let root = declared_root("nobody", &[("j/a.py", "try:\n    pass\nelse:\n    pass\n")]);
+        let index = word_index(&[("j", "walk else", "j/a.py")]);
+        let retriever = Bm25Retriever::build(&index, &root).unwrap();
+        for query in ["walk", "else"] {
+            assert_eq!(
+                declared(&root, &index, query, 3),
+                retriever.search(query, 3).unwrap()
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }

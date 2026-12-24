@@ -153,7 +153,7 @@ pub fn analyze_project_with(root: &Path, opts: &AnalyzeOptions) -> Result<Projec
 
 /// [`analyze_project_with`] backed by the persistent metrics cache in `metrics_cache_dir`
 /// (normally `StoragePaths::cache_dir`; `None` keeps the cache in memory only). The cache
-/// file lives at `<metrics_cache_dir>/<project_hash>/metrics_v1.json`, outside the project;
+/// file lives at `<metrics_cache_dir>/<project_hash>/metrics_v2.json`, outside the project;
 /// failing to write it never fails the analysis.
 pub fn analyze_project_with_cache(
     root: &Path,
@@ -2152,19 +2152,9 @@ pub(crate) fn all_public_symbols(path: &str, content: &str) -> Vec<String> {
     })
 }
 
+/// Public items of Rust `content`; `deep` adds trait and impl methods.
 pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
-    extract_rust_symbols_within(content, deep, if deep { 30 } else { 10 }, false)
-}
-
-/// Public items of Rust `content`, with `members` (trait and impl methods) on request;
-/// stops after the item that reaches `max_symbols`. With `qualified`, a method is prefixed
-/// with its trait or `impl` block.
-pub(crate) fn extract_rust_symbols_within(
-    content: &str,
-    members: bool,
-    max_symbols: usize,
-    qualified: bool,
-) -> Vec<String> {
+    let (members, max_symbols) = (deep, if deep { 30 } else { 10 });
     let mut symbols = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |symbols: &mut Vec<String>, raw: String| {
@@ -2220,7 +2210,6 @@ pub(crate) fn extract_rust_symbols_within(
                     let generics = &t.generics;
                     let full = quote::quote!(#vis trait #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    let cleaned_trait = cleaned.clone();
                     add(&mut symbols, cleaned);
                     if members {
                         for trait_item in &t.items {
@@ -2228,12 +2217,7 @@ pub(crate) fn extract_rust_symbols_within(
                                 let sig = &trait_fn.sig;
                                 let full = quote::quote!(#sig).to_string();
                                 let method = normalize_signature_whitespace(&full);
-                                let cleaned = if qualified {
-                                    format!("{cleaned_trait} > {method}")
-                                } else {
-                                    format!("    {method}")
-                                };
-                                add(&mut symbols, cleaned);
+                                add(&mut symbols, format!("    {method}"));
                             }
                         }
                     }
@@ -2255,18 +2239,12 @@ pub(crate) fn extract_rust_symbols_within(
                     let vis = &c.vis;
                     let ident = &c.ident;
                     let ty = &c.ty;
-                    let expr = &c.expr;
-                    let full = quote::quote!(#vis const #ident: #ty = #expr).to_string();
+                    let full = quote::quote!(#vis const #ident: #ty).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
                     add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Impl(imp) if members => {
-                let header = if qualified {
-                    impl_header(&imp)
-                } else {
-                    String::new()
-                };
                 for item in &imp.items {
                     if let syn::ImplItem::Fn(method) = item {
                         if is_syn_pub(&method.vis) {
@@ -2274,11 +2252,7 @@ pub(crate) fn extract_rust_symbols_within(
                             let sig = &method.sig;
                             let full = quote::quote!(#vis #sig).to_string();
                             let cleaned = normalize_signature_whitespace(&full);
-                            if qualified {
-                                add(&mut symbols, format!("{header} > {cleaned}"));
-                            } else {
-                                add(&mut symbols, cleaned);
-                            }
+                            add(&mut symbols, cleaned);
                         }
                     }
                 }
@@ -2292,17 +2266,6 @@ pub(crate) fn extract_rust_symbols_within(
     }
 
     symbols
-}
-
-/// `impl<G> Trait for Type` of an `impl` block.
-fn impl_header(imp: &syn::ItemImpl) -> String {
-    let generics = &imp.generics;
-    let ty = &imp.self_ty;
-    let full = match &imp.trait_ {
-        Some((_, path, _)) => quote::quote!(impl #generics #path for #ty),
-        None => quote::quote!(impl #generics #ty),
-    };
-    normalize_signature_whitespace(&full.to_string())
 }
 
 fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
@@ -2537,15 +2500,14 @@ fn find_param_parens(s: &str) -> Option<(usize, usize)> {
 }
 
 pub(crate) fn clean_multiline_signature(raw: &str, ext: &str) -> String {
-    let mut sig = raw.trim();
-    if ext == "py" {
-        sig = sig.trim_end_matches(':').trim();
+    let mut head = raw.trim().to_string();
+    let sig = if ext == "py" {
+        head.trim_end_matches(':').trim()
     } else {
-        if let Some(pos) = sig.find('{') {
-            sig = &sig[..pos];
-        }
-        sig = sig.trim_end_matches(';').trim();
-    }
+        crate::analysis::lang::cut_value(&mut head, ext);
+        let sig = head.split('{').next().unwrap_or(&head);
+        sig.trim_end_matches(';').trim()
+    };
     let words: Vec<&str> = sig.split_whitespace().collect();
     let joined = words.join(" ");
     if joined.len() > 280 {

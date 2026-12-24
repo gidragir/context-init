@@ -3,7 +3,7 @@ directory: crates/ci-core/src/analysis/scope.rs
 source:
   kind: git
   blob_sha: fb6b714ed58d68f95510ebd21aabcf0dedfc0692
-  commit_sha: 987bb92d1a081b7b2ad5f46feb599f5a861d0e77
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: llm
@@ -30,9 +30,9 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str] = &[".git", ".context-init", "node_modules", "target", ".venv", "venv", ".cache", ".worktrees", ".claude/worktrees", ]
-pub const IGNORED_LOCK_AND_ARTIFACT_FILES: &[&str] = &["Cargo.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", "uv.lock", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "flake.lock", "skills-lock.json", "lazy-lock.json", ]
-pub const IGNORED_FILE_SUFFIXES: &[&str] = &[".tsbuildinfo", ".min.js", ".min.css", ".bundle.js", ".js.map", ".css.map", ".d.ts.map", ]
+pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str]
+pub const IGNORED_LOCK_AND_ARTIFACT_FILES: &[&str]
+pub const IGNORED_FILE_SUFFIXES: &[&str]
 pub fn is_ignored_filename(name: &str) -> bool
 pub(crate) fn include_allows_dir_traversal(rel_dir: &str, patterns: &[String]) -> bool
 pub fn validate_scope(scope: &ScopeConfig) -> Result<()>

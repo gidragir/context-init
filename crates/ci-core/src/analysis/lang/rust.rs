@@ -1,6 +1,12 @@
-use super::text::{apply_options, brace_spans, mask_code, Flavor, LineRules, SpanRules};
-use super::{LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::{extract_rust_symbols, extract_rust_symbols_within};
+use std::collections::HashSet;
+
+use super::brace::cut_value;
+use super::text::{
+    apply_options, blank, blank_comments, brace_spans, mask_code, strip_annotations, Flavor,
+    LineRules, SpanRules,
+};
+use super::{members, merged, public_chains, LanguageAdapter, SymbolSpan};
+use crate::analysis::detector::extract_rust_symbols;
 use crate::analysis::pack::{
     compress_code, compress_rust_ast, compress_rust_ast_with, CompressOptions,
 };
@@ -21,8 +27,18 @@ impl LanguageAdapter for RustAdapter {
         extract_rust_symbols(source, false)
     }
 
-    fn public_signatures(&self, source: &str, _ext: &str) -> Vec<String> {
-        extract_rust_symbols_within(source, true, usize::MAX, true)
+    fn public_signatures(&self, source: &str, ext: &str) -> Vec<String> {
+        let code = blank_comments(source, Flavor::rust());
+        let mut spans = extract_rust_symbol_spans(&code);
+        let found = members(source, ext, &spans);
+        for span in &mut spans {
+            if matches!(span.kind, "const" | "static") {
+                cut_value(&mut span.signature, ext);
+            }
+        }
+        let mut declarations = merged(spans, found);
+        hide_test_only(source, &mut declarations);
+        public_chains(&declarations)
     }
 
     fn compress_source(&self, source: &str) -> String {
@@ -72,6 +88,31 @@ impl LanguageAdapter for RustAdapter {
             walk(&file.items, &mut out);
         }
         out
+    }
+}
+
+/// Hides the declarations compiled for tests only, and so what is inside them: the attributes hold
+/// `cfg(test)`, or `test` as a direct operand of `cfg(all(..))`.
+fn hide_test_only(source: &str, declarations: &mut [SymbolSpan]) {
+    let code = blank(source, Flavor::rust(), false);
+    let breaks = code.match_indices('\n').map(|(at, _)| at + 1);
+    let starts: Vec<usize> = std::iter::once(0).chain(breaks).collect();
+    // The line of what follows the attributes and comments at `at`.
+    let item = |at: usize| {
+        let rest = strip_annotations(code[at..].trim_start());
+        starts.partition_point(|&start| start <= code.len() - rest.len())
+    };
+    let for_tests = |&(at, _): &(usize, &str)| {
+        let attr = code[at..].split(']').next().unwrap_or_default();
+        let attr: String = attr.split_whitespace().collect();
+        let operand = ["(test,", ",test,", ",test)"];
+        let all = attr.starts_with("#[cfg(all(") && operand.iter().any(|o| attr.contains(o));
+        attr == "#[cfg(test)" || all
+    };
+    let found = code.match_indices("#[cfg(").filter(for_tests);
+    let test_lines: HashSet<usize> = found.map(|(at, _)| item(at)).collect();
+    for d in declarations {
+        d.is_public &= !test_lines.contains(&item(starts[d.line_start - 1]));
     }
 }
 
@@ -201,5 +242,16 @@ mod tests {
             spans[3].signature,
             "fn hidden<'a>(&self, x: &'a str) where Self: Sized,"
         );
+    }
+
+    #[test]
+    fn a_multi_line_string_hides_no_following_item() {
+        let src = "pub const A: &str = \"\nabc\n\";\npub fn g(size: u8) {}\n";
+        let spans = extract_rust_symbol_spans(src);
+        let got: Vec<(&str, usize, usize)> = spans
+            .iter()
+            .map(|s| (s.kind, s.line_start, s.line_end))
+            .collect();
+        assert_eq!(got, vec![("const", 1, 3), ("fn", 4, 4)], "{spans:?}");
     }
 }

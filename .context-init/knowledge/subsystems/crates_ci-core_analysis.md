@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis
 source:
   kind: git
-  blob_sha: f5c7be3ffdca67e03bbc552de18acea915ee054bb3f2c10a1acc45f6fe180570
-  commit_sha: 44884c37effbb96299d20e6a0a94bc4add5e2afb
+  blob_sha: adad3a05ad067186449a9aee6cc7a531710e5ee39642fc3f5da38b21cda0ffef
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: llm
@@ -34,14 +34,14 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const REPO_KNOWLEDGE_DIR: &str = ".context-init/knowledge"
+pub const REPO_KNOWLEDGE_DIR: &str
 pub fn repo_knowledge_subpath(norm: &str) -> Option<&str>
 pub fn resolve_knowledge_dir(root: &Path, mode: StorageMode, central_kb: &Path) -> PathBuf
 pub fn canonical_file_ext(rel_path: &str) -> Option<String>
 pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo>
 pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str])
 pub fn subsystem_tokens_cached(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> usize
-pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6] = ["Основная логика и компоненты проекта", "Тесты для `", "Тесты проекта", "Подсистема `", "Модуль и компоненты директории `", "Модуль-файл `", ]
+pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6]
 pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize
 pub struct DiscoveredModule
 ```
