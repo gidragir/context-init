@@ -161,8 +161,6 @@ enum Kind {
     Index(Option<Receiver>),
     /// `matches!(value, pattern)`.
     Matches,
-    /// The body of a local `impl` or `trait`; holds the outer `Self`.
-    Impl(Option<String>),
 }
 
 #[derive(Default)]
@@ -783,11 +781,6 @@ impl<'a> Scanner<'a> {
             Kind::Group => self.value(value),
             Kind::Value(result) | Kind::Index(result) => self.value(result),
             Kind::Matches => self.value(None),
-            Kind::Impl(owner) => {
-                self.owner = owner;
-                self.cur = None;
-                self.ended = false;
-            }
             Kind::Block | Kind::Match => {
                 self.cur = None;
                 self.ended = false;
@@ -946,13 +939,10 @@ impl<'a> Scanner<'a> {
                     }
                 }
             }
-            // `Self` in a local `impl` or `trait` is not the outer one.
+            // From a local `impl` or `trait` on, `Self` is unknown.
             "impl" | "trait" => {
                 self.until(&["{"]);
-                if self.eat("{") {
-                    let owner = self.owner.take();
-                    self.open(Kind::Impl(owner));
-                }
+                self.owner = None;
             }
             "fn" if is_ident(self.peek()) => {
                 self.pos += 1;
@@ -1159,7 +1149,11 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
                 scanner.container();
             }
             "struct" => scanner.fields(),
-            "fn" | "const" | "static" => scanner.declaration(span.kind),
+            "fn" | "const" | "static" => {
+                let owner = scanner.owner.clone();
+                scanner.declaration(span.kind);
+                scanner.owner = owner;
+            }
             _ => {}
         }
     }
@@ -1439,7 +1433,7 @@ mod tests {
             ),
             (
                 "struct S;\nimpl S {\n fn f(&self) { impl X for Y { fn h(&self) { self.a(); Self::b() } } self.c() }\n}",
-                &["_|a", "_|b", "S|c"],
+                &["_|a", "_|b", "_|c"],
             ),
             (
                 "fn f(a: A) { let v = parse::<[u8; 4]>(a); h(v) }",
