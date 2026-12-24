@@ -2332,6 +2332,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pack_takes_existing_paths_with_glob_characters_literally() {
+        let tmp = TempDirGuard::new("pack_literal_paths");
+        seed_in_repo_knowledge(tmp.path());
+        for (path, name) in [("web/[id]/p.ts", "by_id"), ("web/[id/q.ts", "by_unclosed")] {
+            let full = tmp.path().join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, format!("export function {name}() {{}}\n")).unwrap();
+        }
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        for (path, name) in [("web/[id]/p.ts", "by_id"), ("web/[id/q.ts", "by_unclosed")] {
+            let out = server
+                .pack(Parameters(McpPackParams {
+                    subsystem_id: "all".to_string(),
+                    path: Some(tmp.path().to_string_lossy().to_string()),
+                    files: Some(vec![path.to_string()]),
+                    ..Default::default()
+                }))
+                .await
+                .unwrap_or_else(|e| panic!("{path}: {e:?}"));
+            assert!(out.contains(name), "{path}: {out}");
+        }
+        let err = server
+            .pack(Parameters(McpPackParams {
+                subsystem_id: "all".to_string(),
+                path: Some(tmp.path().to_string_lossy().to_string()),
+                files: Some(vec!["web/[nope/p.ts".to_string()]),
+                ..Default::default()
+            }))
+            .await
+            .expect_err("invalid glob naming no file");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
+        assert!(err.message.contains("Invalid file pattern"), "{err:?}");
+    }
+
+    #[tokio::test]
     async fn submit_rejects_unknown_package_id() {
         let tmp = TempDirGuard::new("submit_unknown_pkg");
         let kd = seed_in_repo_knowledge(tmp.path());

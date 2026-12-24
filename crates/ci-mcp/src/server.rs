@@ -522,6 +522,12 @@ impl ContextInitServer {
                 },
                 &tel,
             )
+            .map_err(|e| {
+                match e.downcast_ref::<ci_core::analysis::pack::InvalidFilePattern>() {
+                    Some(_) => anyhow::Error::new(invalid(e)),
+                    None => e,
+                }
+            })
         })
         .await
     }

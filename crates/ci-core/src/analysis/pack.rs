@@ -183,10 +183,32 @@ pub fn pack_subsystem(
     pack_subsystem_with(root, knowledge_dir, index, &req)
 }
 
-/// Validates `files` filters and compiles them into a matcher. Each pattern matches the
-/// full relative path, any path suffix (`**/{pat}`) and the path relative to the subsystem dir.
-pub fn validate_file_patterns(patterns: &[String]) -> Result<GlobSet> {
-    let mut builder = GlobSetBuilder::new();
+/// A `files` filter that is not a valid glob and names no indexed file: a caller error.
+#[derive(Debug)]
+pub struct InvalidFilePattern(String);
+
+impl std::fmt::Display for InvalidFilePattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidFilePattern {}
+
+/// Compiled `files` filters: paths naming indexed files, and globs for everything else.
+struct FileMatcher {
+    globs: GlobSet,
+    literals: Vec<String>,
+}
+
+/// True when `literal` is `path` itself or a whole-component suffix of it.
+fn names_path(literal: &str, path: &str) -> bool {
+    path.strip_suffix(literal)
+        .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+}
+
+/// Rejects `files` filters that are empty or could point outside the project.
+pub fn validate_file_patterns(patterns: &[String]) -> Result<()> {
     for pat in patterns {
         let p = pat.trim();
         if p.is_empty() {
@@ -208,17 +230,42 @@ pub fn validate_file_patterns(patterns: &[String]) -> Result<GlobSet> {
         if p.split('/').any(|c| c == "..") {
             bail!("File pattern '{p}' must not contain '..'");
         }
+    }
+    Ok(())
+}
+
+/// A filter that names an indexed file selects exactly such files, so paths like
+/// `app/[id]/page.tsx` work as typed. Any other filter is a glob matching the full relative
+/// path, any path suffix (`**/{pat}`) and the path relative to the subsystem dir.
+fn compile_file_matcher(patterns: &[String], index: &L0Index) -> Result<FileMatcher> {
+    validate_file_patterns(patterns)?;
+    let mut builder = GlobSetBuilder::new();
+    let mut literals = Vec::new();
+    for pat in patterns {
+        let p = pat.trim();
+        let named = index.subsystems.iter().any(|s| {
+            s.files
+                .iter()
+                .map(|f| &f.path)
+                .chain(&s.key_files)
+                .any(|path| names_path(p, path))
+        });
+        if named {
+            literals.push(p.to_string());
+            continue;
+        }
         for variant in [p.to_string(), format!("**/{p}")] {
             let glob = GlobBuilder::new(&variant)
                 .literal_separator(true)
                 .build()
-                .map_err(|e| anyhow::anyhow!("Invalid file pattern '{p}': {e}"))?;
+                .map_err(|e| InvalidFilePattern(format!("Invalid file pattern '{p}': {e}")))?;
             builder.add(glob);
         }
     }
-    builder
+    let globs = builder
         .build()
-        .map_err(|e| anyhow::anyhow!("Invalid file patterns: {e}"))
+        .map_err(|e| InvalidFilePattern(format!("Invalid file patterns: {e}")))?;
+    Ok(FileMatcher { globs, literals })
 }
 
 /// Longest common directory prefix of a subsystem's files (`""` when none).
@@ -255,8 +302,8 @@ pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> 
     std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(canonical_root))
 }
 
-/// True when `path` matches `m` as is or relative to the subsystem directory `dir`.
-fn matches_source(m: &GlobSet, dir: &str, path: &str) -> bool {
+/// True when `path` matches `m` literally, as is or relative to the subsystem directory `dir`.
+fn matches_source(m: &FileMatcher, dir: &str, path: &str) -> bool {
     let rel = if dir.is_empty() {
         path
     } else {
@@ -264,11 +311,13 @@ fn matches_source(m: &GlobSet, dir: &str, path: &str) -> bool {
             .map(|r| r.trim_start_matches('/'))
             .unwrap_or(path)
     };
-    m.is_match(path) || m.is_match(rel)
+    m.literals.iter().any(|l| names_path(l, path))
+        || m.globs.is_match(path)
+        || m.globs.is_match(rel)
 }
 
 /// Ids of subsystems outside `searched` that own a file matching `m`.
-fn owning_subsystems(index: &L0Index, searched: &[&SubsystemInfo], m: &GlobSet) -> Vec<String> {
+fn owning_subsystems(index: &L0Index, searched: &[&SubsystemInfo], m: &FileMatcher) -> Vec<String> {
     let mut owners = Vec::new();
     for sub in &index.subsystems {
         if searched.iter().any(|s| s.id == sub.id) {
@@ -299,7 +348,7 @@ pub fn pack_subsystem_with(
     let matcher = if req.files.is_empty() {
         None
     } else {
-        Some(validate_file_patterns(req.files)?)
+        Some(compile_file_matcher(req.files, index)?)
     };
     let wanted = subsystem_id.trim();
     let clean = wanted
@@ -588,7 +637,13 @@ fn render_pack(
                 body.extend(lines);
             }
         }
-        rendered.content = format!("[TOC] {id} ({packed} files)\n{body}");
+        // Said up front: a paged answer shows the list itself only on its last page.
+        let note = if count > 0 {
+            format!(", {count} listed by name at the end")
+        } else {
+            String::new()
+        };
+        rendered.content = format!("[TOC] {id} ({packed} files{note})\n{body}");
         return rendered;
     }
 
