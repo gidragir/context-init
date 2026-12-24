@@ -358,9 +358,6 @@ pub struct IntegrationsConfig {
     /// RTK mode: `"auto"`, `"on"`, or `"off"`.
     #[serde(default)]
     pub rtk: RtkMode,
-    /// Enable `mise.toml` task discovery/integration.
-    #[serde(default)]
-    pub mise: bool,
 }
 
 impl IntegrationsConfig {
@@ -615,8 +612,6 @@ pub struct CliOverrides {
     pub touch_agents_md: Option<bool>,
     /// Override `[integrations].rtk`.
     pub rtk: Option<RtkMode>,
-    /// Override `[integrations].mise`.
-    pub mise: Option<bool>,
     /// Global `--model <alias>` override applied across all roles before role-specific overrides (D16).
     pub model: Option<String>,
     /// Role-specific overrides (`--role <role>=<alias[,alias2,...]>`, D16).
@@ -847,8 +842,8 @@ impl Default for Config {
 struct PartialIntegrationsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     rtk: Option<RtkMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mise: Option<bool>,
+    #[serde(rename = "mise", default, skip_serializing)]
+    _legacy_mise: Option<bool>,
     #[serde(rename = "stow", default, skip_serializing)]
     _legacy_stow: Option<bool>,
 }
@@ -1064,9 +1059,6 @@ impl Config {
             if let Some(rtk) = integrations.rtk {
                 self.integrations.rtk = rtk;
             }
-            if let Some(mise) = integrations.mise {
-                self.integrations.mise = mise;
-            }
         }
         if let Some(models) = partial.models {
             for (alias, pm) in models {
@@ -1216,12 +1208,6 @@ impl Config {
             integrations.rtk = Some(RtkMode::from_str(&rtk_str)?);
         }
 
-        if let Some(mise_str) =
-            non_empty("CONTEXT_INIT_MISE").or_else(|| non_empty("CONTEXT_INIT_INTEGRATIONS_MISE"))
-        {
-            integrations.mise = Some(parse_env_bool("CONTEXT_INIT_MISE", &mise_str)?);
-        }
-
         if let Some(tel_str) = non_empty("CONTEXT_INIT_TELEMETRY_ENABLED")
             .or_else(|| non_empty("CONTEXT_INIT_TELEMETRY"))
         {
@@ -1274,7 +1260,6 @@ impl Config {
             touch_agents_md: cli.touch_agents_md,
             integrations: Some(PartialIntegrationsConfig {
                 rtk: cli.rtk,
-                mise: cli.mise,
                 ..PartialIntegrationsConfig::default()
             }),
             roles: Some(roles),
@@ -1408,7 +1393,6 @@ auto_refresh = false            # true: MCP refreshes a Git-stale card instead o
 
 [integrations]
 rtk = "auto"  # prefix generated commands with `rtk`: auto | on | off
-mise = true
 
 # `local` is an alias you choose: add one [models.<alias>] table per model and use the alias
 # in [roles], `--model <alias>` or `--role <role>=<alias>`.
@@ -1773,6 +1757,15 @@ mod origin_tests {
         let actual: BTreeSet<String> = cfg.key_origins().unwrap().into_keys().collect();
         assert_eq!(actual, expected);
         assert!(!cfg.origins.contains_key("integrations.stow"));
+    }
+
+    #[test]
+    fn legacy_mise_key_loads_and_has_no_origin() {
+        for value in [true, false] {
+            let file = format!("[integrations]\nmise = {value}\n");
+            let cfg = layers(Some(&file), None, &[], &CliOverrides::default());
+            assert!(!cfg.key_origins().unwrap().contains_key("integrations.mise"));
+        }
     }
 
     #[test]

@@ -287,7 +287,6 @@ init = ["cli_helper", "local"]
             vec!["cli_helper".to_string(), "local".to_string()]
         );
         // Global preserved when not overridden in project/ENV/CLI
-        assert!(cfg.integrations.mise);
         assert_eq!(cfg.roles.search, vec!["none".to_string()]);
         // CLI role override wins for task
         assert_eq!(

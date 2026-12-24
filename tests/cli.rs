@@ -682,6 +682,48 @@ fn cli_check_exit_code_tracks_drift() {
 }
 
 #[test]
+fn cli_legacy_mise_key_is_accepted_and_ignored() {
+    // The tag must not contain the key name: `config show` prints sandbox paths.
+    let sb = Sandbox::new("legacy_runner");
+    sb.write_fixture();
+    let root = sb.project();
+    fs::write(
+        root.join("mise.toml"),
+        "[tasks.test]\nrun = \"cargo nextest run\"\n\n[tasks.ship]\nrun = \"true\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = sb.run(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        stdout(&out)
+    };
+
+    run(&["init", "."]);
+    let index = fs::read_to_string(root.join(".context-init/knowledge/L0_index.json")).unwrap();
+    for command in ["mise run test", "mise run ship"] {
+        assert!(index.contains(command), "{command}: {index}");
+    }
+
+    for value in [true, false] {
+        fs::write(
+            root.join(".context-init.toml"),
+            format!("[integrations]\nmise = {value}\n"),
+        )
+        .unwrap();
+        run(&["check", ".", "--exit-code", "--compact"]);
+        for args in [&["config", "show"][..], &["config", "show", "--json"][..]] {
+            let shown = run(args);
+            assert!(!shown.contains("mise"), "{shown}");
+        }
+    }
+}
+
+#[test]
 fn cli_check_exit_code_on_format_drift() {
     let sb = Sandbox::new("format_drift");
     sb.write_fixture();
