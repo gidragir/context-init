@@ -1076,27 +1076,19 @@ impl<'a> Scanner<'a> {
 
     /// Every `use` item; the prefixes of nested groups are on an explicit stack.
     fn imports(&mut self) {
-        // Per open brace: its line, the imports waiting before it, whether it is a module.
-        let mut blocks: Vec<(usize, usize, bool)> = Vec::new();
+        // Per open brace: its line and the imports waiting before it.
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
         let mut waiting: Vec<usize> = Vec::new();
-        let mut inline: Vec<&str> = Vec::new();
         while self.pos < self.end {
             let k = self.pos;
             self.pos += 1;
             match self.at(k) {
-                "{" => {
-                    let module = k >= 2 && self.at(k - 2) == "mod";
-                    if module {
-                        inline.push(self.at(k - 1));
-                    }
-                    blocks.push((self.tokens[k].line, waiting.len(), module));
-                }
+                "{" => blocks.push((self.tokens[k].line, waiting.len())),
                 "}" => {
-                    if let Some((line, from, module)) = blocks.pop() {
+                    if let Some((line, from)) = blocks.pop() {
                         for i in waiting.drain(from..) {
                             self.out.imports[i].lines = (line, self.tokens[k].line);
                         }
-                        inline.truncate(inline.len() - usize::from(module));
                     }
                 }
                 _ => {}
@@ -1136,9 +1128,6 @@ impl<'a> Scanner<'a> {
                     _ => {}
                 }
             }
-            for import in &mut self.out.imports[first..] {
-                import.inline = inline.iter().take(MAX_PATH).map(|m| plain(m)).collect();
-            }
             waiting.extend(first..self.out.imports.len());
         }
     }
@@ -1149,7 +1138,6 @@ impl<'a> Scanner<'a> {
             name: plain(name),
             alias,
             lines: (0, usize::MAX),
-            inline: Vec::new(),
         });
     }
 }

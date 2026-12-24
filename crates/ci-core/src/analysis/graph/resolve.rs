@@ -565,7 +565,7 @@ impl<'a> Resolver<'a> {
     /// when the imports of that segment disagree.
     fn expand(&self, at: Site, path: &[String]) -> Option<Vec<String>> {
         let mut path = path.to_vec();
-        let mut module = at.module.to_vec();
+        let module = at.module;
         for _ in 0..MAX_HOPS {
             let Some(head) = path.first().cloned() else {
                 break;
@@ -574,7 +574,11 @@ impl<'a> Resolver<'a> {
             let (keep, skip) = match head.as_str() {
                 "crate" => (module.len().min(1), 1),
                 "self" => (module.len(), 1),
-                "super" => (module.len().saturating_sub(supers), supers),
+                // Never above the crate: the import may be of a module around this one.
+                "super" => {
+                    let outer = module.len().saturating_sub(supers);
+                    (outer.max(module.len().min(1)), supers)
+                }
                 _ => {
                     let Some(import) = self.import(at, &head)? else {
                         break;
@@ -585,7 +589,6 @@ impl<'a> Resolver<'a> {
                     if same {
                         break;
                     }
-                    module = [&self.data[at.file].module[..], &import.inline].concat();
                     continue;
                 }
             };

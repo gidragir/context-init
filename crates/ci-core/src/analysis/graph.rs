@@ -22,8 +22,6 @@ pub struct RawImport {
     pub alias: Option<String>,
     /// The first and last line of the block the `use` stands in; all lines at the top level.
     pub lines: (usize, usize),
-    /// The inline modules around it.
-    pub inline: Vec<String>,
 }
 
 /// How a symbol is used.
