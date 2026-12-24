@@ -1,10 +1,7 @@
 use std::collections::HashSet;
 
 use super::brace::cut_value;
-use super::text::{
-    apply_options, blank, blank_comments, brace_spans, mask_code, strip_annotations, Flavor,
-    LineRules, SpanRules,
-};
+use super::text::{apply_options, blank, blank_comments, strip_annotations, Flavor, LineRules};
 use super::{members, merged, public_chains, rust_refs, LanguageAdapter, SymbolSpan};
 use crate::analysis::detector::extract_rust_symbols;
 use crate::analysis::graph::ExtractedReferences;
@@ -209,20 +206,102 @@ fn rust_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, boo
     Some((kind, public))
 }
 
+/// Where the header that starts at `from` ends: its first `{` or `;` outside `(` / `[`.
+fn header_end(code: &[char], from: usize) -> Option<usize> {
+    // Lines a header may take outside brackets, and in total.
+    let (mut parens, mut bare, mut total) = (0usize, 0, 0);
+    for (at, &c) in code.iter().enumerate().skip(from) {
+        match c {
+            '(' | '[' => parens += 1,
+            ')' | ']' => parens = parens.saturating_sub(1),
+            '{' | ';' if parens == 0 => return Some(at),
+            '\n' => {
+                total += 1;
+                bare += usize::from(parens == 0);
+                if bare == 40 || total == 400 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// For every `{` the position of its `}`; `usize::MAX` elsewhere and when it is not closed.
+fn closing_braces(code: &[char]) -> Vec<usize> {
+    let mut close = vec![usize::MAX; code.len()];
+    let mut open = Vec::new();
+    for (at, &c) in code.iter().enumerate() {
+        match c {
+            '{' => open.push(at),
+            '}' => {
+                if let Some(from) = open.pop() {
+                    close[from] = at;
+                }
+            }
+            _ => {}
+        }
+    }
+    close
+}
+
 /// One pass over the masked source: exact `[line_start-line_end]` of every item, found by
 /// lexical `{}` / `;` boundary scanning (no `syn` span locations needed).
 pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
-    let masked = mask_code(source, Flavor::rust());
-    brace_spans(
-        source,
-        &masked,
-        &SpanRules {
-            detect: &rust_decl,
-            expr_bodies: false,
-            bodyless: false,
-            attr_prefixes: &["#["],
-        },
-    )
+    let masked = blank(source, Flavor::rust(), false);
+    // Masking keeps every char, so positions are the same in both.
+    let code: Vec<char> = masked.chars().collect();
+    let text: Vec<char> = source.chars().collect();
+    let close = closing_braces(&code);
+    let lines: Vec<&str> = source.lines().collect();
+    let breaks = code.iter().enumerate().filter(|(_, &c)| c == '\n');
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(breaks.map(|(at, _)| at + 1))
+        .collect();
+    let mut spans = Vec::new();
+    // The enclosing spans: last line and kind.
+    let mut open: Vec<(usize, &'static str)> = Vec::new();
+    for (i, line) in masked.lines().enumerate() {
+        while open.last().is_some_and(|(end, _)| *end < i) {
+            open.pop();
+        }
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let parent = open.last().map(|(_, k)| *k);
+        let Some((kind, is_public)) = rust_decl(t, parent) else {
+            continue;
+        };
+        let Some(sig) = header_end(&code, starts[i]) else {
+            continue;
+        };
+        let header: String = text[starts[i]..sig].iter().collect();
+        let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
+        let signature = header.trim_end_matches('{').trim().to_string();
+        if signature.is_empty() {
+            continue;
+        }
+        let end = match code[sig] {
+            '{' => close[sig].min(code.len() - 1),
+            _ => sig,
+        };
+        let end = (starts.partition_point(|&s| s <= end) - 1).max(i);
+        let mut start = i;
+        while start > 0 && lines[start - 1].trim().starts_with("#[") {
+            start -= 1;
+        }
+        spans.push(SymbolSpan {
+            kind,
+            signature,
+            is_public,
+            line_start: start + 1,
+            line_end: end + 1,
+        });
+        open.push((end, kind));
+    }
+    spans
 }
 
 #[cfg(test)]
@@ -263,5 +342,16 @@ mod tests {
             .map(|s| (s.kind, s.line_start, s.line_end))
             .collect();
         assert_eq!(got, vec![("const", 1, 3), ("fn", 4, 4)], "{spans:?}");
+    }
+
+    #[test]
+    fn nested_modules_take_linear_time() {
+        const DEPTH: usize = 40_000;
+        let src = format!("{}{}", "mod m {\n".repeat(DEPTH), "}\n".repeat(DEPTH));
+        let started = std::time::Instant::now();
+        let spans = extract_rust_symbol_spans(&src);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert_eq!(spans.len(), DEPTH);
+        assert_eq!((spans[0].line_start, spans[0].line_end), (1, 2 * DEPTH));
     }
 }
