@@ -74,11 +74,12 @@ pub(super) fn file_data(
             .iter()
             .skip(span.line_start - 1)
             .map(|l| l.trim_start());
+        let mut attributes = attributes.take_while(|l| l.starts_with("#["));
         let test = test_file
             || open.last().is_some_and(|o| o.2)
             || (span.kind == "mod" && matches!(name.as_str(), "tests" | "test"))
             || attributes
-                .take_while(|l| l.starts_with("#["))
+                .clone()
                 .any(|l| l.contains("cfg(test)") || l.starts_with("#[test]"));
         if span.kind == "impl" {
             let (trait_name, ty) = impl_header(&span.signature);
@@ -120,6 +121,7 @@ pub(super) fn file_data(
             line_end: span.line_end,
             is_public: span.is_public,
             is_test: test,
+            is_cfg: attributes.any(|l| l.starts_with("#[cfg(")),
         });
     }
     refs.refs.retain_mut(|r| {
@@ -462,13 +464,15 @@ fn capped(bucket: Option<&Vec<usize>>) -> &[usize] {
 }
 
 impl<'a> Resolver<'a> {
-    /// True when the candidates are `cfg` variants of one declaration.
+    /// True for one declaration, or its `cfg` variants.
     fn one_target(&self, c: &[usize]) -> bool {
         let key = |&i: &usize| {
             let n = &self.nodes[i];
             (self.file_of[i], &n.module, &n.owner, &n.trait_name)
         };
-        c.len() <= MAX_TWINS && c.windows(2).all(|w| key(&w[0]) == key(&w[1]))
+        let twins = || c.iter().all(|&i| self.nodes[i].is_cfg);
+        let same = || c.windows(2).all(|w| key(&w[0]) == key(&w[1]));
+        c.len() == 1 || (c.len() <= MAX_TWINS && twins() && same())
     }
 
     fn near(&self, file: usize, target: usize) -> ResolutionTier {
@@ -479,16 +483,19 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn found(
-        &self,
-        c: Vec<usize>,
-        tier: ResolutionTier,
-        owner: Option<&str>,
-        method: bool,
-    ) -> Found {
+    /// Several candidates; their type is told only when they share it.
+    fn unsure(&self, c: &[usize]) -> Found {
+        let owner = |&i: &usize| self.nodes[i].owner.as_deref();
+        let shared = c.first().and_then(owner);
+        let shared = shared.filter(|s| c.iter().all(|i| owner(i) == Some(s)));
+        let method = c.first().and_then(owner).is_some();
+        Found::Ambiguous(shared.map(str::to_string), method)
+    }
+
+    fn found(&self, c: Vec<usize>, tier: ResolutionTier) -> Found {
         match c.first() {
             None => Found::Nothing,
-            Some(_) if !self.one_target(&c) => Found::Ambiguous(owner.map(str::to_string), method),
+            Some(_) if !self.one_target(&c) => self.unsure(&c),
             Some(_) => Found::Targets(c, tier),
         }
     }
@@ -518,7 +525,7 @@ impl<'a> Resolver<'a> {
             Found::Unmatched(false) => {
                 let bucket = capped(self.free.get(name)).to_vec();
                 let tier = bucket.first().map(|&i| self.near(file, i));
-                tier.map_or(Found::Nothing, |t| self.found(bucket, t, None, false))
+                tier.map_or(Found::Nothing, |t| self.found(bucket, t))
             }
             // The type was written in the target's file, not here.
             Found::Targets(c, ResolutionTier::SameFile)
@@ -654,12 +661,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             _ => match local {
-                Some(_) => self.found(
-                    capped(local).to_vec(),
-                    ResolutionTier::SameFile,
-                    None,
-                    false,
-                ),
+                Some(_) => self.found(capped(local).to_vec(), ResolutionTier::SameFile),
                 // Without a glob import, a name that is not visible here is not of the project.
                 None if self.files[at.file].has_glob => Found::Unmatched(false),
                 None => Found::Nothing,
@@ -688,7 +690,7 @@ impl<'a> Resolver<'a> {
         };
         match c.is_empty() {
             true => Found::Unmatched(false),
-            false => self.found(c, tier, None, false),
+            false => self.found(c, tier),
         }
     }
 
@@ -697,7 +699,7 @@ impl<'a> Resolver<'a> {
         let written = ty.split('<').next().unwrap_or_default();
         let written: Vec<String> = written.split("::").map(str::to_string).collect();
         let Some(full) = self.expand(at, &written) else {
-            return Found::Ambiguous(Some(base(ty).to_string()), true);
+            return Found::Ambiguous(None, true);
         };
         let Some((ty, prefix)) = full.split_last() else {
             return Found::Nothing;
@@ -734,17 +736,17 @@ impl<'a> Resolver<'a> {
                 _ => Found::Unmatched(true),
             };
         }
-        let unsure = Found::Ambiguous(Some(ty.to_string()), true);
         if head == Head::Elsewhere {
-            return unsure;
+            return self.unsure(&c);
         }
         // Several types of the name: the written path, else this file, then this module.
         if self.types.get(ty).is_some_and(|&n| n > 1) {
             if !prefix.is_empty() {
-                c = by_module(&c, self.nodes, prefix);
-                if c.is_empty() {
-                    return unsure;
+                let written = by_module(&c, self.nodes, prefix);
+                if written.is_empty() {
+                    return self.unsure(&c);
                 }
+                c = written;
             } else {
                 let own = |&i: &usize| self.file_of[i] == at.file;
                 let near = |&i: &usize| self.nodes[i].module == at.module;
@@ -759,7 +761,7 @@ impl<'a> Resolver<'a> {
             true => ResolutionTier::SameFile,
             false => ResolutionTier::ReceiverType,
         };
-        self.found(c, tier, Some(ty), true)
+        self.found(c, tier)
     }
 
     /// The type of a receiver and where it is written, when every step to it is known.

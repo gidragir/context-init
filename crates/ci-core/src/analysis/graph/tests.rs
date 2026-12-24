@@ -235,12 +235,12 @@ fn types_of_one_name_are_told_apart() {
 }
 
 #[test]
-fn cfg_twins_are_both_linked() {
-    let g = graph(&[(
-        "src/lib.rs",
-        "#[cfg(unix)]\nfn os() {}\n#[cfg(windows)]\nfn os() {}\nfn top() { os(); }\n",
-    )]);
+fn only_cfg_twins_are_both_linked() {
+    let twins = "#[cfg(unix)]\nfn os() {}\n#[cfg(windows)]\nfn os() {}\nfn top() {\n    os();\n}\n";
+    let g = graph(&[("src/lib.rs", twins)]);
     assert_eq!(edges(&g), ["top>os:0.98", "top>os:0.98"]);
+    let args = "struct W<T>(T);\nimpl W<Open> {\n    fn go(&self) {}\n}\nimpl W<Shut> {\n    fn go(&self) {}\n}\nfn top(w: W<Open>) {\n    w.go();\n}\n";
+    assert!(edges(&graph(&[("src/lib.rs", args)])).is_empty());
 }
 
 #[test]
@@ -630,4 +630,94 @@ fn wrappers_and_bounds_are_looked_through() {
         let g = graph(&[("src/lib.rs", &source)]);
         assert_eq!(edges(&g), [format!("top>{owner}::visit:0.98")], "{ty}");
     }
+}
+
+/// `name<via` of the hops, then the hidden count.
+fn reached(g: &SymbolGraph, symbol: &str, mode: QueryMode, depth: usize, min: f64) -> String {
+    let answer = ask(g, symbol, mode, depth, min);
+    let found = &answer.matches[0];
+    let hop = |h: &Hop| format!("{}<{} ", label(g, h.node), label(g, h.via));
+    let hops: String = found.hops.iter().map(hop).collect();
+    format!("{hops}hidden {}", found.hidden)
+}
+
+#[test]
+fn a_walk_up_goes_through_the_trait_of_a_method() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "trait Job {\n    fn exec(&self);\n}\nstruct X;\nimpl Job for X {\n    fn exec(&self) {\n        helper();\n    }\n}\n\
+         fn helper() {}\nfn main_loop(j: &dyn Job) {\n    j.exec();\n}\nfn guess() {\n    let j = unknown();\n    j.exec();\n}\n",
+    )]);
+    let up = |symbol, mode, depth, min| reached(&g, symbol, mode, depth, min);
+    assert_eq!(
+        up("helper", QueryMode::Impact, 3, 0.8),
+        "X::exec<helper main_loop<X::exec hidden 1"
+    );
+    assert_eq!(
+        up("helper", QueryMode::Callers, 2, 0.6),
+        "X::exec<helper main_loop<X::exec guess<X::exec hidden 0"
+    );
+    assert_eq!(up("X::exec", QueryMode::Callers, 1, 0.8), "hidden 1");
+    assert_eq!(
+        up("X::exec", QueryMode::Impact, 1, 0.6),
+        "main_loop<X::exec guess<X::exec hidden 0"
+    );
+    let depth_one = ask(&g, "X::exec", QueryMode::Callers, 1, 0.6);
+    assert_eq!(depth_one.matches[0].trait_callers, 2);
+}
+
+#[test]
+fn a_default_method_of_an_unsure_type_is_counted() {
+    let kind = |name: &str| {
+        format!("pub trait {name} {{\n    fn go(&self) {{}}\n}}\npub struct C;\nimpl {name} for C {{}}\n")
+    };
+    let (p, q) = (kind("P"), kind("Q"));
+    let g = graph(&[
+        ("src/a.rs", &p),
+        ("src/b.rs", &q),
+        (
+            "src/x.rs",
+            "use crate::prelude::C;\nfn top(c: C) {\n    c.go();\n}\n",
+        ),
+    ]);
+    for symbol in ["P::go", "Q::go"] {
+        assert_eq!(reached(&g, symbol, QueryMode::Callers, 1, 0.6), "hidden 1");
+    }
+}
+
+#[test]
+fn lines_of_two_callers_are_not_merged() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "fn root() {}\nfn a() {\n    root();\n}\nfn b() {\n    root();\n}\nfn c() {\n    a();\n    b();\n}\n",
+    )]);
+    assert_eq!(
+        reached(&g, "root", QueryMode::Callers, 2, 0.6),
+        "a<root b<root c<a c<b hidden 0"
+    );
+}
+
+#[test]
+fn a_crowd_of_one_name_keeps_the_local_call() {
+    let data: Vec<FileGraphData> = (0..300)
+        .map(|i| {
+            data(
+                &format!("src/m{i:03}.rs"),
+                "fn helper() {}\nfn t() {\n    helper();\n}\n",
+            )
+        })
+        .collect();
+    assert_eq!(SymbolGraph::from_files(data, |_| None).edges().len(), 300);
+}
+
+#[test]
+fn a_panicking_worker_loses_only_its_part() {
+    let items: Vec<usize> = (0..64).collect();
+    let done = on_all_cores(&items, |&i| {
+        assert!(i != 5, "boom");
+        Some(i)
+    });
+    assert_eq!(done.len(), items.len());
+    assert_eq!(done[5], None);
+    assert_eq!(done[63], Some(63));
 }
