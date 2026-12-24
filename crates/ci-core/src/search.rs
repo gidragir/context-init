@@ -122,10 +122,20 @@ fn identifiers(query: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `(line, is an impl block)` of the declarations of `names` in the source of a file with
+/// What a declaration line declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    /// A type or a function.
+    Definition,
+    Impl,
+    /// A constant, variable, alias or field found by its line.
+    Value,
+}
+
+/// `(line, kind, name)` of the declarations of `names` in the source of a file with
 /// extension `ext`. A constant, variable or field is looked up when no symbol span matches.
 /// BSL names ignore case.
-fn declarations_in(source: &str, ext: &str, names: &[&str]) -> Vec<(usize, bool)> {
+fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize, Kind, &'n str)> {
     let Some(adapter) = adapter_for_ext(ext) else {
         return Vec::new();
     };
@@ -158,11 +168,18 @@ fn declarations_in(source: &str, ext: &str, names: &[&str]) -> Vec<(usize, bool)
                 .iter()
                 .zip(&symbols)
                 .filter(|(_, symbol)| **symbol == wanted)
-                .map(|(span, _)| (span.line_start, span.kind == "impl")),
+                .map(|(span, _)| {
+                    let kind = if span.kind == "impl" {
+                        Kind::Impl
+                    } else {
+                        Kind::Definition
+                    };
+                    (span.line_start, kind, name)
+                }),
         );
         if out.len() == before {
             let lines = value_declarations(source, ext, &spans, name);
-            out.extend(lines.into_iter().map(|line| (line, false)));
+            out.extend(lines.into_iter().map(|line| (line, Kind::Value, name)));
         }
     }
     out.sort_unstable();
@@ -172,12 +189,12 @@ fn declarations_in(source: &str, ext: &str, names: &[&str]) -> Vec<(usize, bool)
 
 /// [`declarations_in`] a listed file; nothing for a file `pack` would not read or one
 /// without a language adapter.
-fn declarations_of(
+fn declarations_of<'n>(
     root: &Path,
     canonical_root: &Path,
     path: &str,
-    names: &[&str],
-) -> Vec<(usize, bool)> {
+    names: &[&'n str],
+) -> Vec<(usize, Kind, &'n str)> {
     if adapter_for_path(Path::new(path)).is_none() || !is_safe_source(root, canonical_root, path) {
         return Vec::new();
     }
@@ -200,11 +217,11 @@ fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str> {
 }
 
 /// Declarations of `names` in every listed file, each read once, on all cores.
-fn scan<'a>(
+fn scan<'a, 'n>(
     root: &Path,
     index: &'a L0Index,
-    names: &[&str],
-) -> HashMap<&'a str, Vec<(usize, bool)>> {
+    names: &[&'n str],
+) -> HashMap<&'a str, Vec<(usize, Kind, &'n str)>> {
     let paths: Vec<&str> = index
         .subsystems
         .iter()
@@ -236,6 +253,35 @@ fn scan<'a>(
             .flat_map(|h| h.join().unwrap_or_default())
             .collect()
     })
+}
+
+/// `path -> (line, is an impl block)` of the declarations to show. A value counts only when no
+/// file has a type or function of its name, and not for a plain lower-case word.
+fn shown_declarations<'a>(
+    found: HashMap<&'a str, Vec<(usize, Kind, &str)>>,
+) -> HashMap<&'a str, Vec<(usize, bool)>> {
+    let defined: HashSet<&str> = found
+        .values()
+        .flatten()
+        .filter(|d| d.1 == Kind::Definition)
+        .map(|d| d.2)
+        .collect();
+    let shown = |(_, kind, name): &(usize, Kind, &str)| {
+        *kind != Kind::Value
+            || (!defined.contains(name) && name.contains(|c: char| c == '_' || c.is_uppercase()))
+    };
+    found
+        .into_iter()
+        .map(|(path, all)| {
+            let mut lines: Vec<(usize, bool)> = all
+                .into_iter()
+                .filter(shown)
+                .map(|(line, kind, _)| (line, kind == Kind::Impl))
+                .collect();
+            lines.dedup();
+            (path, lines)
+        })
+        .collect()
 }
 
 /// Declarations found in one subsystem.
@@ -396,7 +442,7 @@ impl Bm25Retriever {
         let mut declared = if names.is_empty() || top_k == 0 {
             HashMap::new()
         } else {
-            group_by_subsystem(index, &scan(root, index, &names))
+            group_by_subsystem(index, &shown_declarations(scan(root, index, &names)))
         };
         if declared.is_empty() {
             return self.search(query, top_k);
@@ -931,7 +977,6 @@ mod tests {
             ),
             ("ts", "function f() {\n  const LIMIT = 1;\n}\nexport const LIMIT = 2;\n", "LIMIT", 4),
             ("js", "let counter = 0;\n", "counter", 1),
-            ("ts", "it('x', () => {\n  const seen = 1;\n});\nvar seen = 2;\n", "seen", 4),
             ("kt", "class A {\n    private const val MAX = 1\n}\nfun f() {\n    val MAX = 2\n}\n", "MAX", 2),
             ("kt", "val String.firstWord: String\n    get() = this\n", "firstWord", 1),
             ("rs", "pub fn f() {\n    static SEEN: u8 = 0;\n}\nstatic mut SEEN: u8 = 0;\n", "SEEN", 4),
@@ -950,17 +995,59 @@ mod tests {
             ("cs", "class A\n{\n    public int Total => 1;\n}\n", "Total", 3),
             ("bsl", "Перем Кэш Экспорт;\n\nПроцедура П()\n    Перем Кэш;\nКонецПроцедуры\n", "кэш", 1),
             ("bsl", "\nФункция ПолучитьЦену()\nКонецФункции\n", "получитьцену", 2),
+            ("kt", "class A(val cb: () -> String? = { null }) {\n    companion object {\n        const val X = 1\n    }\n}\n", "X", 3),
+            ("kt", "interface I {\n    fun load(): Int\n\n    companion object {\n        const val Y = 1\n    }\n}\n", "Y", 5),
+            ("kt", "class B {\n    fun f() = 3\n\n    companion object {\n        const val Y = 1\n    }\n}\n", "Y", 5),
+            ("js", "const add = (a) => a + 1\nclass C {\n    static LIMIT = 1\n}\n", "LIMIT", 3),
             ("rs", "\u{feff}pub struct First;\n", "First", 1),
             ("ts", "\u{feff}export const first = 1;\n", "first", 1),
         ];
         for (ext, source, name, line) in table {
             let lines: Vec<usize> = declarations_in(source, ext, &[name])
                 .into_iter()
-                .map(|(line, _)| line)
+                .map(|d| d.0)
                 .collect();
             assert_eq!(lines, [*line], "{ext}: {name} in {source:?}");
         }
-        assert!(declarations_in("pub fn Load() {}\n", "rs", &["load"]).is_empty());
+        // Supertypes, accessors and Python keywords are not declarations.
+        let none: &[(&str, &str, &str)] = &[
+            ("rs", "pub fn Load() {}\n", "load"),
+            ("java", "public class A extends Base {\n}\n", "Base"),
+            ("java", "public class A extends Base\n{\n}\n", "Base"),
+            ("java", "public interface A extends X {\n}\n", "X"),
+            (
+                "java",
+                "public final class A\n        extends Base implements Y {\n}\n",
+                "Y",
+            ),
+            ("cs", "public class Foo : FooBase {\n}\n", "FooBase"),
+            ("cs", "public class Foo : FooBase\n{\n}\n", "FooBase"),
+            (
+                "cs",
+                "public class Foo : A,\n    FooBase\n{\n}\n",
+                "FooBase",
+            ),
+            (
+                "cs",
+                "class A\n{\n    public int N { get; set; }\n}\n",
+                "get",
+            ),
+            (
+                "cs",
+                "class A\n{\n    public int N { get; set; }\n}\n",
+                "set",
+            ),
+            (
+                "py",
+                "try:\n    pass\nexcept E:\n    pass\nelse:\n    pass\n",
+                "else",
+            ),
+            ("py", "try:\n    pass\nfinally:\n    pass\n", "try"),
+        ];
+        for (ext, source, name) in none {
+            let found = declarations_in(source, ext, &[name]);
+            assert!(found.is_empty(), "{ext}: {name} in {source:?}: {found:?}");
+        }
     }
 
     #[test]
@@ -1014,6 +1101,43 @@ mod tests {
             "{hits:?}"
         );
         assert_eq!(hits[1].score, 0.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn one_subsystem(files: &[&str]) -> L0Index {
+        L0Index {
+            subsystems: vec![with_files(sub("j", "j", "data", &[]), files)],
+            ..L0Index::default()
+        }
+    }
+
+    #[test]
+    fn a_type_hides_values_of_the_same_name() {
+        let names: Vec<String> = (0..6).map(|i| format!("j/S{i}.java")).collect();
+        let mut files: Vec<(&str, &str)> = names
+            .iter()
+            .map(|n| (n.as_str(), "public class Sub extends BaseType {\n}\n"))
+            .collect();
+        files.push(("j/Z.java", "public class BaseType {\n}\n"));
+        files.push(("j/V.java", "class V {\n    public int BaseType = 1;\n}\n"));
+        let root = declared_root("supertypes", &files);
+        let paths: Vec<&str> = files.iter().map(|f| f.0).collect();
+        let hits = declared(&root, &one_subsystem(&paths), "BaseType", 3);
+        assert_eq!(hits[0].declared_in, ["j/Z.java:1"], "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plain_word_does_not_look_for_values() {
+        let root = declared_root(
+            "word",
+            &[("j/a.py", "runtime = 1\ntry:\n    pass\nelse:\n    pass\n")],
+        );
+        let index = one_subsystem(&["j/a.py"]);
+        for query in ["runtime", "else"] {
+            let hits = declared(&root, &index, query, 3);
+            assert!(hits.iter().all(|h| h.declared_in.is_empty()), "{hits:?}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

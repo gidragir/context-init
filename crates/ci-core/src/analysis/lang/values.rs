@@ -15,25 +15,6 @@ const FUNCTION_KINDS: &[&str] = &[
     "macro",
 ];
 
-/// Words of a block header that make the block a type body (or a namespace).
-const TYPE_WORDS: &[&str] = &[
-    "class",
-    "interface",
-    "struct",
-    "enum",
-    "object",
-    "trait",
-    "impl",
-    "namespace",
-    "mod",
-    "module",
-    "record",
-    "union",
-    "extension",
-    "extern",
-    "global",
-];
-
 const MODIFIERS: &[&str] = &[
     "export",
     "default",
@@ -148,8 +129,9 @@ fn keyword_declaration(line: &str, same: &dyn Fn(&str) -> bool) -> bool {
     in_name_list(rest, same)
 }
 
-/// A Java / C# field or property: `<modifiers> <type> NAME` before `=`, `;`, `{` or `=>`.
-fn field_declaration(line: &str, next: &str, same: &dyn Fn(&str) -> bool) -> bool {
+/// A Java / C# field or a C# property: `<modifiers> <type> NAME` before `=`, `;`, `=>` or,
+/// for a property, `{`.
+fn field_declaration(line: &str, next: &str, cs: bool, same: &dyn Fn(&str) -> bool) -> bool {
     let line = strip_generics(line);
     let mut s = line.trim_start();
     let mut modified = false;
@@ -173,10 +155,28 @@ fn field_declaration(line: &str, next: &str, same: &dyn Fn(&str) -> bool) -> boo
         }
         let before = &s[..at];
         let after = rest.trim_start();
+        let head = before.trim_end();
+        // A word before `{` may be a supertype of a declaration.
+        let property = cs
+            && !head.ends_with([':', ','])
+            && !head.ends_with("extends")
+            && !head.ends_with("implements")
+            && (after.starts_with('{') || (after.is_empty() && next.starts_with('{')));
         let ends = (after.starts_with('=') && !after.starts_with("=="))
-            || after.starts_with([';', '{'])
-            || (after.is_empty() && next.starts_with('{'));
-        if ends && same(ident) && !before.trim().is_empty() && !before.contains(['(', '=']) {
+            || after.starts_with(';')
+            || property;
+        let type_declaration = before.split(|c| !is_ident_char(c)).any(|w| {
+            matches!(
+                w,
+                "class" | "interface" | "enum" | "record" | "struct" | "namespace"
+            )
+        });
+        if ends
+            && same(ident)
+            && !head.is_empty()
+            && !type_declaration
+            && !before.contains(['(', '=', '{'])
+        {
             return true;
         }
         at += ident.len();
@@ -188,20 +188,12 @@ fn field_declaration(line: &str, next: &str, same: &dyn Fn(&str) -> bool) -> boo
 fn assignment(line: &str, same: &dyn Fn(&str) -> bool) -> bool {
     let (ident, rest) = split_ident(line);
     let rest = rest.trim_start();
-    same(ident) && (rest.starts_with(':') || (rest.starts_with('=') && !rest.starts_with("==")))
+    !matches!(ident, "else" | "try" | "finally" | "except" | "lambda")
+        && same(ident)
+        && (rest.starts_with(':') || (rest.starts_with('=') && !rest.starts_with("==")))
 }
 
-fn opens_type_body(header: &str) -> bool {
-    let mut words = header.split(|c: char| !is_ident_char(c) && c != '.');
-    !header.contains("=>")
-        && !words
-            .clone()
-            .any(|w| matches!(w, "fn" | "fun" | "func" | "function"))
-        && words.any(|w| TYPE_WORDS.contains(&w))
-}
-
-/// 1-based lines of `source` that declare `name` at top level or directly in a type body.
-/// BSL names ignore case.
+/// 1-based lines of `source` outside functions that declare `name`. BSL names ignore case.
 pub(crate) fn value_declarations(
     source: &str,
     ext: &str,
@@ -227,10 +219,6 @@ pub(crate) fn value_declarations(
         other => mask_code(source, Flavor::brace(other)),
     };
     let mut out = Vec::new();
-    // Open braces (whether each is a type body), open parentheses and the text before `{`.
-    let mut blocks: Vec<bool> = Vec::new();
-    let mut parens = 0i32;
-    let mut header = String::new();
     let mut go_group = false;
     for (i, line) in masked.iter().enumerate() {
         let number = i + 1;
@@ -238,52 +226,24 @@ pub(crate) fn value_declarations(
         let local = spans.iter().any(|s| {
             FUNCTION_KINDS.contains(&s.kind) && s.line_start <= number && number <= s.line_end
         });
-        if !local && blocks.iter().all(|t| *t) {
-            let found = match ext.as_str() {
-                "py" | "pyi" => blocks.is_empty() && parens == 0 && assignment(line, &same),
+        go_group &= !code.starts_with(')');
+        let found = !local
+            && match ext.as_str() {
+                "py" | "pyi" => assignment(line, &same),
                 "java" | "cs" => {
                     let next = masked[number..]
                         .iter()
                         .map(|l| l.trim())
                         .find(|l| !l.is_empty());
-                    field_declaration(code, next.unwrap_or(""), &same)
+                    field_declaration(code, next.unwrap_or(""), ext == "cs", &same)
                 }
-                "go" if go_group => parens == 1 && in_name_list(code, &same),
+                "go" if go_group => in_name_list(code, &same),
                 _ => keyword_declaration(code, &same),
             };
-            if found {
-                out.push(number);
-            }
+        if found {
+            out.push(number);
         }
-        if ext == "go" && parens == 0 {
-            go_group = code.starts_with("const (") || code.starts_with("var (");
-        }
-        if bsl {
-            continue;
-        }
-        for c in line.chars() {
-            match c {
-                '(' | '[' => parens += 1,
-                ')' | ']' => parens -= 1,
-                '{' => {
-                    blocks.push(opens_type_body(&header));
-                    header.clear();
-                    continue;
-                }
-                '}' => {
-                    blocks.pop();
-                    header.clear();
-                    continue;
-                }
-                ';' => {
-                    header.clear();
-                    continue;
-                }
-                _ => {}
-            }
-            header.push(c);
-        }
-        header.push(' ');
+        go_group |= ext == "go" && (code.starts_with("const (") || code.starts_with("var ("));
     }
     out
 }
