@@ -1,23 +1,23 @@
 ---
-directory: crates/ci-core/src/analysis/detector/tests.rs
+directory: crates/ci-core/src/analysis/detector
 source:
   kind: git
-  blob_sha: 4c52d789380fd8cbc620975f01056afcab8acbd1
-  commit_sha: 86432c38d23ae0baf3dd8f6e1fdec48a18e86fee
+  blob_sha: 29b8af4fc33c616fa4c468026a047a0f1e04bf7d4b790088bd2848ffb8c6d631
+  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
 generated_by:
   component: context-init
-  role: update
-  model: none
+  role: llm
+  model: local
 freshness:
-  total_entries: 1
-  sampled_entries: 1
+  total_entries: 2
+  sampled_entries: 2
   unsampled_entries: 0
   pending_child_changes: 0
 ---
 
 # Подсистема: Ci Core Analysis Detector Tests (L1)
 
-Тесты для `crates_ci-core_analysis_detector`
+Тесты для детектора анализа в модуле ci-core.
 
 > **Идентификатор:** `crates_ci-core_analysis_detector_tests`
 > **Теги:** Rust (Cargo), crates_ci-core_analysis_detector_tests, tests
@@ -27,6 +27,7 @@ freshness:
 | Файл | Статус |
 | :--- | :--- |
 | `crates/ci-core/src/analysis/detector/tests.rs` | Исходный код |
+| `crates/ci-core/src/analysis/detector/tests/metadata_fixture.rs` | Исходный код |
 
 ## 🧪 Запуск и тестирование
 ```bash

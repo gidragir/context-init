@@ -33,10 +33,11 @@ rtk cargo run
 | **Ci Core Analysis Cache** | Модуль-файл `crates/ci-core/src/analysis/cache.rs` | `-` | [subsystems/crates_ci-core_analysis_cache.md](subsystems/crates_ci-core_analysis_cache.md) |
 | **Ci Core Analysis Detector** | Модуль и компоненты директории `crates/ci-core/src/analysis/detector` (2 файлов) | `-` | [subsystems/crates_ci-core_analysis_detector.md](subsystems/crates_ci-core_analysis_detector.md) |
 | **Ci Core Analysis Detector Gradle** | Модуль-файл `crates/ci-core/src/analysis/detector/gradle.rs` | `-` | [subsystems/crates_ci-core_analysis_detector_gradle.md](subsystems/crates_ci-core_analysis_detector_gradle.md) |
-| **Ci Core Analysis Detector Tests** | Тесты для `crates_ci-core_analysis_detector` | `-` | [subsystems/crates_ci-core_analysis_detector_tests.md](subsystems/crates_ci-core_analysis_detector_tests.md) |
+| **Ci Core Analysis Detector Tests** | Тесты для детектора анализа в модуле ci-core. | `-` | [subsystems/crates_ci-core_analysis_detector_tests.md](subsystems/crates_ci-core_analysis_detector_tests.md) |
 | **Ci Core Analysis Detector Tests Classifier** | Модуль-файл `crates/ci-core/src/analysis/detector/tests_classifier.rs` | `-` | [subsystems/crates_ci-core_analysis_detector_tests_classifier.md](subsystems/crates_ci-core_analysis_detector_tests_classifier.md) |
 | **Ci Core Analysis Generator** | Модуль-файл `crates/ci-core/src/analysis/generator.rs` | `-` | [subsystems/crates_ci-core_analysis_generator.md](subsystems/crates_ci-core_analysis_generator.md) |
-| **Ci Core Analysis Lang** | Подсистема `crates/ci-core/src/analysis/lang` с ключевыми точками входа: crates/ci-core/src/analysis/lang/mod.rs | `crates/ci-core/src/analysis/lang/mod.rs` | [subsystems/crates_ci-core_analysis_lang.md](subsystems/crates_ci-core_analysis_lang.md) |
+| **Ci Core Analysis Lang** | Модуль языковых адаптеров для анализа кода в ci-core, включая Rust, Python и другие. | `crates/ci-core/src/analysis/lang/mod.rs` | [subsystems/crates_ci-core_analysis_lang.md](subsystems/crates_ci-core_analysis_lang.md) |
+| **Ci Core Analysis Lang Brace** | Языковой адаптер для обработки фигурных скобок в анализе кода. | `-` | [subsystems/crates_ci-core_analysis_lang_brace.md](subsystems/crates_ci-core_analysis_lang_brace.md) |
 | **Ci Core Analysis Lang Kotlin** | Модуль-файл `crates/ci-core/src/analysis/lang/kotlin.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_kotlin.md](subsystems/crates_ci-core_analysis_lang_kotlin.md) |
 | **Ci Core Analysis Lang Mdo** | Модуль-файл `crates/ci-core/src/analysis/lang/mdo.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_mdo.md](subsystems/crates_ci-core_analysis_lang_mdo.md) |
 | **Ci Core Analysis Lang Text** | Модуль-файл `crates/ci-core/src/analysis/lang/text.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_text.md](subsystems/crates_ci-core_analysis_lang_text.md) |
@@ -64,9 +65,9 @@ rtk cargo run
 | **Ci Mcp Pipeline** | Модуль-файл `crates/ci-mcp/src/pipeline.rs` | `-` | [subsystems/crates_ci-mcp_pipeline.md](subsystems/crates_ci-mcp_pipeline.md) |
 | **Ci Mcp Server** | Модуль-файл `crates/ci-mcp/src/server.rs` | `-` | [subsystems/crates_ci-mcp_server.md](subsystems/crates_ci-mcp_server.md) |
 | **Ci Mcp Tools** | Модуль-файл `crates/ci-mcp/src/tools.rs` | `-` | [subsystems/crates_ci-mcp_tools.md](subsystems/crates_ci-mcp_tools.md) |
-| **Docs** | Модуль и компоненты директории `docs` (15 файлов) | `-` | [subsystems/docs.md](subsystems/docs.md) |
+| **Docs** | Документация и планы для проекта context-init, включая дизайн и стратегии внедрения. | `-` | [subsystems/docs.md](subsystems/docs.md) |
 | **References** | Модуль и компоненты директории `references` (1 файлов) | `-` | [subsystems/references.md](subsystems/references.md) |
-| **Reports** | Модуль и компоненты директории `reports` (15 файлов) | `-` | [subsystems/reports.md](subsystems/reports.md) |
+| **Reports** | Отчеты и документы для проекта context-init, включая результаты исследований и анализ. | `-` | [subsystems/reports.md](subsystems/reports.md) |
 | **Scripts** | Модуль и компоненты директории `scripts` (9 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
 | **Исходный код** | Исходный код CLI-утилиты на Rust для автоматической инициализации и поддержания трехуровневой базы знаний OpenViking L0-L2 для автономных ИИ-ассистентов. | `src/main.rs` | [subsystems/src.md](subsystems/src.md) |
 | **Cli** | Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs | `src/cli/mod.rs` | [subsystems/src_cli.md](subsystems/src_cli.md) |

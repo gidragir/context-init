@@ -2,12 +2,12 @@
 directory: crates/ci-core/src/analysis/lang
 source:
   kind: git
-  blob_sha: c9b8c679e7b7d65db49d5bafb5e802c8107bf6d53d8257603f5a2469f7b39f05
-  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
+  blob_sha: cb759765d6c9579d803fc3340b1d3ab07b9b6c79367f8c786ea920509148e9ce
+  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
 generated_by:
   component: context-init
-  role: update
-  model: none
+  role: llm
+  model: local
 freshness:
   total_entries: 5
   sampled_entries: 5
@@ -17,7 +17,7 @@ freshness:
 
 # Подсистема: Ci Core Analysis Lang (L1)
 
-Подсистема `crates/ci-core/src/analysis/lang` с ключевыми точками входа: crates/ci-core/src/analysis/lang/mod.rs
+Модуль языковых адаптеров для анализа кода в ci-core, включая Rust, Python и другие.
 
 > **Идентификатор:** `crates_ci-core_analysis_lang`
 > **Теги:** Rust (Cargo), crates_ci-core_analysis_lang
@@ -26,11 +26,11 @@ freshness:
 
 | Файл | Статус |
 | :--- | :--- |
-| `crates/ci-core/src/analysis/lang/brace.rs` | Исходный код |
 | `crates/ci-core/src/analysis/lang/bsl.rs` | Исходный код |
 | `crates/ci-core/src/analysis/lang/mod.rs` | ⭐ Точка входа |
 | `crates/ci-core/src/analysis/lang/python.rs` | Исходный код |
 | `crates/ci-core/src/analysis/lang/rust.rs` | Исходный код |
+| `crates/ci-core/src/analysis/lang/values.rs` | Исходный код |
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
@@ -38,10 +38,10 @@ pub const ELIDED_BODY: &str = "⋮----"
 pub const INLINE_ELIDED: &str = "⋮"
 pub struct SymbolSpan
 pub trait LanguageAdapter
+pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String>
 pub fn symbol_name(span: &SymbolSpan) -> String
 pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>
 pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>
-pub struct BraceLangAdapter
 pub struct BslAdapter
 pub struct PythonAdapter
 ```
