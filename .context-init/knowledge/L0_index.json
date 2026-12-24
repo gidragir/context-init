@@ -72,7 +72,7 @@
         "pub fn crate_info() -> &'static str",
         "pub fn count_tokens(text: &str) -> usize"
       ],
-      "symbols_digest": "b0775ab985db4382",
+      "symbols_digest": "32b4bd49188b1183",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -133,7 +133,7 @@
         "pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize",
         "pub struct DiscoveredModule"
       ],
-      "symbols_digest": "475fcfc991f8f883",
+      "symbols_digest": "659a9c4e8376d64f",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "llm",
@@ -838,7 +838,7 @@
         "pub struct SubsystemFile",
         "pub enum SummarySource"
       ],
-      "symbols_digest": "ac8b48e36d10161e",
+      "symbols_digest": "7a28ee99b46a7c7d",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -878,7 +878,7 @@
         "pub struct TelemetryScope",
         "pub struct EfficiencySignal"
       ],
-      "symbols_digest": "cd04c9b017e441c5",
+      "symbols_digest": "0ea6c1a8c96b8701",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -927,7 +927,7 @@
         "pub trait LlmProvider",
         "pub struct LlmExecutionError"
       ],
-      "symbols_digest": "ee20d3d0a0cd4ddb",
+      "symbols_digest": "c4ebd6f0a110b1a1",
       "test_command": "rtk cargo test -p ci-llm",
       "summary_source": "heuristic"
     },
@@ -1143,7 +1143,7 @@
         "pub const VERSION: &str",
         "pub fn crate_info() -> String"
       ],
-      "symbols_digest": "972f9c86e2a71de1",
+      "symbols_digest": "0611944052277123",
       "test_command": "rtk cargo test -p ci-mcp",
       "summary_source": "heuristic"
     },
@@ -1273,7 +1273,7 @@
         "pub fn roots_to_paths(roots: &[Root]) -> Vec<PathBuf>",
         "pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()>"
       ],
-      "symbols_digest": "fb25ea7b69855fe1",
+      "symbols_digest": "d844979099503dab",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1935,6 +1935,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "5ad4558"
+    "build": "e480eea"
   }
 }
