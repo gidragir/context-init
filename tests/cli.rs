@@ -491,6 +491,25 @@ fn cli_pack_toc_pages_reach_the_last_listed_file() {
 }
 
 #[test]
+fn cli_search_finds_a_symbol_declared_outside_the_key_files() {
+    let sb = Sandbox::new("search_declared");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let path = non_key_files(&sb).pop().expect("a non-key file");
+    let n = path
+        .trim_start_matches("manyfiles/a")
+        .trim_end_matches(".rs");
+    let out = run_ok(&sb, &["search", &format!("many_{n}"), "."]);
+    let first = out.split("### `").nth(1).unwrap_or_default();
+    assert!(first.starts_with("manyfiles`"), "{out}");
+    assert!(
+        first.contains(&format!("**Declared in:** `{path}:1`")),
+        "{out}"
+    );
+}
+
+#[test]
 fn cli_pack_file_as_path_names_files_syntax() {
     let sb = Sandbox::new("pack_file_path");
     sb.write_fixture();

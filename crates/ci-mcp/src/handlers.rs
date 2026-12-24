@@ -1053,7 +1053,8 @@ impl ContextHandler {
     ) -> Result<String> {
         let index = project.load_l0_index()?;
         let retriever = Bm25Retriever::build(&index, &project.knowledge_dir)?;
-        let mut hits = retriever.search(query, top_k)?;
+        let hits = retriever.search(query, top_k)?;
+        let mut hits = retriever.add_declarations(&project.root, &index, query, hits, top_k)?;
         let budget = project.config.max_response_tokens;
         let render = |hits: &[SearchHit]| -> String {
             let mut out = format!(
@@ -1074,6 +1075,10 @@ impl ContextHandler {
                 ));
                 if !h.matched_symbols.is_empty() {
                     out.push_str(&format!(" | **Symbols:** {}", h.matched_symbols.join(", ")));
+                }
+                if !h.declared_in.is_empty() {
+                    let at: Vec<String> = h.declared_in.iter().map(|l| format!("`{l}`")).collect();
+                    out.push_str(&format!(" | **Declared in:** {}", at.join(", ")));
                 }
                 out.push_str("\n\n");
             }

@@ -1,13 +1,15 @@
 //! Full-text retrieval over the L0 index (D18): a BM25 index with Russian and English
 //! stemming. LLM reranking lives in `ci-mcp`; this module is deterministic.
 
+use crate::analysis::lang::{adapter_for_path, symbol_name};
+use crate::analysis::pack::is_safe_source;
 use crate::openviking::{extract_l0_abstract, OkfCard};
-use crate::storage::L0Index;
+use crate::storage::{L0Index, SubsystemInfo};
 use anyhow::Result;
 use rust_stemmers::{Algorithm, Stemmer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
@@ -21,6 +23,9 @@ pub struct SearchHit {
     pub score: f32,
     pub summary: String,
     pub matched_symbols: Vec<String>,
+    /// `path:line` of the declarations of identifiers from the query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_in: Vec<String>,
 }
 
 pub trait Retriever: Send + Sync {
@@ -93,6 +98,97 @@ fn is_test_query(terms: &[String]) -> bool {
         ["test", "bench", "тест", "pytest", "unittest"]
             .iter()
             .any(|word| t.starts_with(word))
+    })
+}
+
+const MAX_DECLARATIONS: usize = 5;
+
+/// Words of `query` that may name a symbol: with `_` or an inner upper-case letter, or the
+/// only word of the query when it has 3 characters or more. Plain words of a longer query
+/// are not, so such a query reads no source.
+fn identifiers(query: &str) -> Vec<&str> {
+    let words: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .collect();
+    let single = words.len() == 1;
+    words
+        .into_iter()
+        .filter(|w| {
+            (single && w.chars().count() >= 3)
+                || w.contains('_')
+                || w.chars().skip(1).any(char::is_uppercase)
+        })
+        .collect()
+}
+
+/// Lines of `path` that declare one of `names`; nothing for a file `pack` would not read or
+/// one without a language adapter.
+fn declaration_lines(root: &Path, canonical_root: &Path, path: &str, names: &[&str]) -> Vec<usize> {
+    let Some(adapter) = adapter_for_path(Path::new(path)) else {
+        return Vec::new();
+    };
+    if !is_safe_source(root, canonical_root, path) {
+        return Vec::new();
+    }
+    let Ok(content) = std::fs::read_to_string(root.join(path)) else {
+        return Vec::new();
+    };
+    if !names.iter().any(|n| content.contains(n)) {
+        return Vec::new();
+    }
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    adapter
+        .extract_symbol_spans(&content, ext)
+        .iter()
+        .filter(|s| names.contains(&symbol_name(s).as_str()))
+        .map(|s| s.line_start)
+        .collect()
+}
+
+/// Files of a subsystem, key files first; a path may repeat.
+fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str> {
+    sub.key_files
+        .iter()
+        .map(String::as_str)
+        .chain(sub.files.iter().map(|f| f.path.as_str()))
+}
+
+/// Declaration lines of `names` in every listed file, each read once, on all cores.
+fn scan<'a>(root: &Path, index: &'a L0Index, names: &[&str]) -> HashMap<&'a str, Vec<usize>> {
+    let paths: Vec<&str> = index
+        .subsystems
+        .iter()
+        .flat_map(listed_paths)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = paths.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = paths
+            .chunks(chunk)
+            .map(|part| {
+                let canonical_root = &canonical_root;
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|p| (*p, declaration_lines(root, canonical_root, p, names)))
+                        .filter(|(_, lines)| !lines.is_empty())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
     })
 }
 
@@ -199,6 +295,75 @@ impl Bm25Retriever {
     }
 }
 
+impl Bm25Retriever {
+    /// Puts the subsystems that declare an identifier of `query` in front of `hits` (test
+    /// subsystems after source ones), adding the missed ones, and cuts to `top_k`.
+    pub fn add_declarations(
+        &self,
+        root: &Path,
+        index: &L0Index,
+        query: &str,
+        hits: Vec<SearchHit>,
+        top_k: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let names = identifiers(query);
+        if names.is_empty() || top_k == 0 {
+            return Ok(hits);
+        }
+        let found = scan(root, index, &names);
+        let mut declared: HashMap<&str, Vec<String>> = HashMap::new();
+        for sub in &index.subsystems {
+            let mut seen = HashSet::new();
+            let at: Vec<String> = listed_paths(sub)
+                .filter(|p| seen.insert(*p))
+                .filter_map(|p| found.get(p).map(|lines| (p, lines)))
+                .flat_map(|(p, lines)| lines.iter().map(move |l| format!("{p}:{l}")))
+                .take(MAX_DECLARATIONS)
+                .collect();
+            if !at.is_empty() {
+                declared.insert(&sub.id, at);
+            }
+        }
+        if declared.is_empty() {
+            return Ok(hits);
+        }
+        let (mut first, rest): (Vec<_>, Vec<_>) = hits
+            .into_iter()
+            .partition(|h| declared.contains_key(h.subsystem_id.as_str()));
+        // Declaring subsystems BM25 cut off or did not match at all, in index order.
+        let ranked = self.search(query, usize::MAX)?;
+        for sub in &index.subsystems {
+            if !declared.contains_key(sub.id.as_str())
+                || first.iter().any(|h| h.subsystem_id == sub.id)
+            {
+                continue;
+            }
+            let hit = ranked.iter().find(|h| h.subsystem_id == sub.id).cloned();
+            first.push(hit.unwrap_or_else(|| SearchHit {
+                subsystem_id: sub.id.clone(),
+                name: sub.name.clone(),
+                score: 0.0,
+                summary: sub.summary.clone(),
+                matched_symbols: Vec::new(),
+                declared_in: Vec::new(),
+            }));
+        }
+        first.sort_by_key(|h| {
+            self.entries
+                .get(&h.subsystem_id)
+                .is_some_and(|e| e.tags.iter().any(|t| t == TESTS_TAG))
+        });
+        for hit in &mut first {
+            hit.declared_in = declared
+                .remove(hit.subsystem_id.as_str())
+                .unwrap_or_default();
+        }
+        first.extend(rest);
+        first.truncate(top_k);
+        Ok(first)
+    }
+}
+
 impl Retriever for Bm25Retriever {
     fn search(&self, query: &str, top_k: usize) -> Result<Vec<SearchHit>> {
         let terms = stems(query);
@@ -245,6 +410,7 @@ impl Retriever for Bm25Retriever {
                 score,
                 summary: entry.summary.clone(),
                 matched_symbols,
+                declared_in: Vec::new(),
             };
             if below_sources {
                 tests.push(hit);
@@ -274,7 +440,6 @@ impl Retriever for Bm25Retriever {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::SubsystemInfo;
 
     fn sub(id: &str, name: &str, summary: &str, symbols: &[&str]) -> SubsystemInfo {
         SubsystemInfo {
@@ -528,5 +693,130 @@ mod tests {
         let retriever = Bm25Retriever::build(&index, tmp.path()).unwrap();
         let hits = retriever.search("benchmark regression", 5).unwrap();
         assert_eq!(hits[0].subsystem_id, "tests_regression_benchmark");
+    }
+
+    /// A project whose subsystem files are not named by the index summaries or symbols.
+    fn declared_root(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("search_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        root
+    }
+
+    fn with_files(mut s: SubsystemInfo, files: &[&str]) -> SubsystemInfo {
+        s.files = files
+            .iter()
+            .map(|p| crate::storage::SubsystemFile {
+                path: p.to_string(),
+                is_entrypoint: false,
+                lines: 0,
+            })
+            .collect();
+        s
+    }
+
+    fn declared(root: &Path, index: &L0Index, query: &str, top_k: usize) -> Vec<SearchHit> {
+        let retriever = Bm25Retriever::build(index, root).unwrap();
+        let hits = retriever.search(query, top_k).unwrap();
+        retriever
+            .add_declarations(root, index, query, hits, top_k)
+            .unwrap()
+    }
+
+    #[test]
+    fn declaring_subsystems_go_first_and_test_ones_after_the_sources() {
+        let root = declared_root(
+            "order",
+            &[
+                ("t/h.rs", "pub fn LoadAll() {}\n"),
+                ("a/x.rs", "// LoadAll\nfn other() {}\n"),
+                ("b/y.rs", "\nfn LoadAll() {}\n"),
+            ],
+        );
+        let mut suite = with_files(sub("suite", "suite", "LoadAll", &["LoadAll"]), &["t/h.rs"]);
+        suite.tags = vec!["tests".into()];
+        let index = L0Index {
+            subsystems: vec![
+                suite,
+                with_files(sub("mention", "mention", "LoadAll", &[]), &["a/x.rs"]),
+                with_files(sub("owner", "owner", "data", &[]), &["b/y.rs"]),
+            ],
+            ..L0Index::default()
+        };
+        let hits = declared(&root, &index, "LoadAll", 3);
+        let ids: Vec<&str> = hits.iter().map(|h| h.subsystem_id.as_str()).collect();
+        assert_eq!(ids, ["owner", "suite", "mention"], "{hits:?}");
+        assert_eq!(hits[0].declared_in, ["b/y.rs:2"]);
+        assert!(hits[2].declared_in.is_empty(), "{hits:?}");
+        assert_eq!(
+            declared(&root, &index, "LoadAll", 1)[0].subsystem_id,
+            "owner"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn at_most_five_locations_are_reported_for_a_subsystem() {
+        let names: Vec<String> = (0..8).map(|i| format!("m/f{i}.rs")).collect();
+        let files: Vec<(&str, &str)> = names
+            .iter()
+            .map(|n| (n.as_str(), "fn run_it() {}\n"))
+            .collect();
+        let root = declared_root("cap", &files);
+        let paths: Vec<&str> = names.iter().map(String::as_str).collect();
+        let index = L0Index {
+            subsystems: vec![with_files(sub("m", "m", "data", &[]), &paths)],
+            ..L0Index::default()
+        };
+        let hits = declared(&root, &index, "where is run_it", 3);
+        assert_eq!(hits[0].declared_in.len(), 5, "{hits:?}");
+        assert_eq!(hits[0].declared_in[0], "m/f0.rs:1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_query_of_plain_words_is_left_to_bm25() {
+        let root = declared_root("plain", &[("a/x.rs", "fn rate() {}\nfn limits() {}\n")]);
+        let index = L0Index {
+            subsystems: vec![
+                with_files(sub("a", "a", "data", &[]), &["a/x.rs"]),
+                sub("b", "b", "rate limits", &[]),
+            ],
+            ..L0Index::default()
+        };
+        let bm25 = Bm25Retriever::build(&index, &root)
+            .unwrap()
+            .search("rate limits", 2)
+            .unwrap();
+        assert_eq!(declared(&root, &index, "rate limits", 2), bm25);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_and_symlinked_paths_of_the_index_are_never_read() {
+        let root = declared_root(
+            "unsafe",
+            &[("p/secrets.rs", "fn hidden_one() {}\n"), ("p/ok.rs", "\n")],
+        );
+        let outside = declared_root("unsafe_outside", &[("o.rs", "fn hidden_one() {}\n")]);
+        std::os::unix::fs::symlink(outside.join("o.rs"), root.join("p/link.rs")).unwrap();
+        let outside_rel = format!("../{}/o.rs", outside.file_name().unwrap().to_string_lossy());
+        let index = L0Index {
+            subsystems: vec![with_files(
+                sub("p", "p", "data", &[]),
+                &["p/secrets.rs", "p/link.rs", &outside_rel, "p/ok.rs"],
+            )],
+            ..L0Index::default()
+        };
+        assert!(declared(&root, &index, "hidden_one", 3)
+            .iter()
+            .all(|h| h.declared_in.is_empty()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }
