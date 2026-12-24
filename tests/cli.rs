@@ -447,6 +447,69 @@ fn cli_pack_reaches_every_file_of_a_large_subsystem() {
     assert!(!one.contains("Other files"), "{one}");
 }
 
+#[test]
+fn cli_pack_takes_existing_paths_with_glob_characters_literally() {
+    let sb = Sandbox::new("pack_literal");
+    sb.write_fixture();
+    let files = [
+        ("web/[id]/p1.ts", "by_id"),
+        ("web/[...slug]/p2.ts", "by_slug"),
+        ("web/{a}.ts", "by_brace"),
+        ("web/[id/p.ts", "by_unclosed"),
+        ("web/p1x.ts", "plain_one"),
+        ("web/p2x.ts", "plain_two"),
+    ];
+    for (path, name) in files {
+        let full = sb.project().join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, format!("export function {name}() {{}}\n")).unwrap();
+    }
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let pack = |sub: &str, pattern: &str| sb.run(&["pack", sub, ".", "--toc", "--files", pattern]);
+
+    // Full path, path suffix and name relative to the subsystem directory.
+    for (pattern, name) in [
+        ("web/[id]/p1.ts", "by_id"),
+        ("[id]/p1.ts", "by_id"),
+        ("web/[...slug]/p2.ts", "by_slug"),
+        ("[...slug]/p2.ts", "by_slug"),
+        ("web/{a}.ts", "by_brace"),
+        ("{a}.ts", "by_brace"),
+        ("web/[id/p.ts", "by_unclosed"),
+        ("[id/p.ts", "by_unclosed"),
+    ] {
+        let out = pack("all", pattern);
+        assert!(out.status.success(), "{pattern}: {}", stderr(&out));
+        let out = stdout(&out);
+        assert!(out.contains("(1 files)"), "{pattern}: {out}");
+        assert!(out.contains(name), "{pattern}: {out}");
+    }
+
+    // Real patterns keep their glob meaning.
+    let globbed = stdout(&pack("all", "p[12]x.ts"));
+    assert!(globbed.contains("plain_one"), "{globbed}");
+    assert!(globbed.contains("plain_two"), "{globbed}");
+
+    let invalid = pack("all", "web/[nope/p.ts");
+    assert!(!invalid.status.success());
+    assert!(
+        stderr(&invalid).contains("Invalid file pattern"),
+        "{}",
+        stderr(&invalid)
+    );
+
+    // A file of another subsystem is reported with its owner.
+    for pattern in ["web/[id]/p1.ts", "web/[id/p.ts"] {
+        let other = pack("src", pattern);
+        assert!(!other.status.success(), "{pattern}: {}", stdout(&other));
+        assert!(
+            stderr(&other).contains("belong to subsystem(s)"),
+            "{pattern}: {}",
+            stderr(&other)
+        );
+    }
+}
+
 /// Files of the `manyfiles` subsystem that are not among its key files, in index order.
 fn non_key_files(sb: &Sandbox) -> Vec<String> {
     let index_path = sb.project().join(".context-init/knowledge/L0_index.json");

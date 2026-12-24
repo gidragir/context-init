@@ -183,10 +183,29 @@ pub fn pack_subsystem(
     pack_subsystem_with(root, knowledge_dir, index, &req)
 }
 
-/// Validates `files` filters and compiles them into a matcher. Each pattern matches the
+/// Compiled `files` filters. A filter selects a file it names literally as well as the files
+/// it matches as a glob, so paths such as `app/[id]/page.tsx` work as typed.
+#[derive(Debug)]
+pub struct FileMatcher {
+    globs: GlobSet,
+    literals: Vec<String>,
+    /// Filters that are not valid globs, with the compile error: usable only literally.
+    invalid: Vec<(String, String)>,
+}
+
+/// True when `literal` is `path` itself or a whole-component suffix of it.
+fn names_path(literal: &str, path: &str) -> bool {
+    path.strip_suffix(literal)
+        .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+}
+
+/// Validates `files` filters and compiles them into a matcher. Each filter matches the
 /// full relative path, any path suffix (`**/{pat}`) and the path relative to the subsystem dir.
-pub fn validate_file_patterns(patterns: &[String]) -> Result<GlobSet> {
+/// A filter that is not a valid glob is rejected later, unless it names an indexed file.
+pub fn validate_file_patterns(patterns: &[String]) -> Result<FileMatcher> {
     let mut builder = GlobSetBuilder::new();
+    let mut literals = Vec::new();
+    let mut invalid = Vec::new();
     for pat in patterns {
         let p = pat.trim();
         if p.is_empty() {
@@ -208,17 +227,27 @@ pub fn validate_file_patterns(patterns: &[String]) -> Result<GlobSet> {
         if p.split('/').any(|c| c == "..") {
             bail!("File pattern '{p}' must not contain '..'");
         }
+        literals.push(p.to_string());
         for variant in [p.to_string(), format!("**/{p}")] {
-            let glob = GlobBuilder::new(&variant)
-                .literal_separator(true)
-                .build()
-                .map_err(|e| anyhow::anyhow!("Invalid file pattern '{p}': {e}"))?;
-            builder.add(glob);
+            match GlobBuilder::new(&variant).literal_separator(true).build() {
+                Ok(glob) => {
+                    builder.add(glob);
+                }
+                Err(e) => {
+                    invalid.push((p.to_string(), e.to_string()));
+                    break;
+                }
+            }
         }
     }
-    builder
+    let globs = builder
         .build()
-        .map_err(|e| anyhow::anyhow!("Invalid file patterns: {e}"))
+        .map_err(|e| anyhow::anyhow!("Invalid file patterns: {e}"))?;
+    Ok(FileMatcher {
+        globs,
+        literals,
+        invalid,
+    })
 }
 
 /// Longest common directory prefix of a subsystem's files (`""` when none).
@@ -255,8 +284,8 @@ pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> 
     std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(canonical_root))
 }
 
-/// True when `path` matches `m` as is or relative to the subsystem directory `dir`.
-fn matches_source(m: &GlobSet, dir: &str, path: &str) -> bool {
+/// True when `path` matches `m` literally, as is or relative to the subsystem directory `dir`.
+fn matches_source(m: &FileMatcher, dir: &str, path: &str) -> bool {
     let rel = if dir.is_empty() {
         path
     } else {
@@ -264,11 +293,13 @@ fn matches_source(m: &GlobSet, dir: &str, path: &str) -> bool {
             .map(|r| r.trim_start_matches('/'))
             .unwrap_or(path)
     };
-    m.is_match(path) || m.is_match(rel)
+    m.literals.iter().any(|l| names_path(l, path))
+        || m.globs.is_match(path)
+        || m.globs.is_match(rel)
 }
 
 /// Ids of subsystems outside `searched` that own a file matching `m`.
-fn owning_subsystems(index: &L0Index, searched: &[&SubsystemInfo], m: &GlobSet) -> Vec<String> {
+fn owning_subsystems(index: &L0Index, searched: &[&SubsystemInfo], m: &FileMatcher) -> Vec<String> {
     let mut owners = Vec::new();
     for sub in &index.subsystems {
         if searched.iter().any(|s| s.id == sub.id) {
@@ -325,6 +356,21 @@ pub fn pack_subsystem_with(
             subsystem_id,
             available.join(", ")
         );
+    }
+
+    if let Some(m) = &matcher {
+        for (pattern, error) in &m.invalid {
+            let named = index.subsystems.iter().any(|s| {
+                s.files
+                    .iter()
+                    .map(|f| &f.path)
+                    .chain(&s.key_files)
+                    .any(|p| names_path(pattern, p))
+            });
+            if !named {
+                bail!("Invalid file pattern '{pattern}': {error}");
+            }
+        }
     }
 
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
