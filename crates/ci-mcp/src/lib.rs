@@ -2024,6 +2024,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rerank_keeps_the_declaring_subsystem_first() {
+        let tmp = TempDirGuard::new("search_rerank_declared");
+        write_fixture(tmp.path());
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        let project = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await
+            .unwrap();
+        let other = project
+            .load_l0_index()
+            .unwrap()
+            .subsystems
+            .iter()
+            .map(|s| s.id.clone())
+            .find(|id| id.contains("store"))
+            .unwrap();
+        // The scripted model names another subsystem only.
+        let router = search_router(
+            &project,
+            Some(&format!("{{\"ranked_ids\": [\"{other}\"]}}")),
+        );
+        let mut scripted = project.clone();
+        scripted.config.roles.search = vec!["scripted".to_string()];
+        let out = ContextHandler::search(
+            &scripted,
+            "run_engine",
+            None,
+            &router,
+            &TelemetryScope::disabled(),
+        )
+        .unwrap();
+        let ids: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("### `")?.split('`').next())
+            .collect();
+        assert!(ids[0].contains("engine"), "{out}");
+        assert_eq!(ids[1], other, "{out}");
+    }
+
+    #[tokio::test]
     async fn search_with_llm_role_reranks_top_hits() {
         let tmp = TempDirGuard::new("search_rerank");
         write_fixture(tmp.path());

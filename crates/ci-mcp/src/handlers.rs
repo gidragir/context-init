@@ -1107,11 +1107,10 @@ impl ContextHandler {
             && !paginate_content(&render(&hits), None, budget, false).truncated
         {
             if let Some(order) = rerank_with_llm(router, query, &hits) {
+                // Declaring subsystems stay in front of the model's order.
                 hits.sort_by_key(|h| {
-                    order
-                        .iter()
-                        .position(|id| *id == h.subsystem_id)
-                        .unwrap_or(usize::MAX)
+                    let position = order.iter().position(|id| *id == h.subsystem_id);
+                    (h.declared_in.is_empty(), position.unwrap_or(usize::MAX))
                 });
             }
         }
