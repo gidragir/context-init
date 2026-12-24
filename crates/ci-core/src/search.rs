@@ -500,21 +500,7 @@ impl Bm25Retriever {
             return self.search_values(index, declared, query, top_k);
         }
         let (mut sources, mut tests) = self.ranked(&stems(query), self.entries.len())?;
-        let mut first = Vec::new();
-        for hits in [&mut sources, &mut tests] {
-            let (found, rest): (Vec<_>, Vec<_>) = std::mem::take(hits)
-                .into_iter()
-                .partition(|h| declared.contains_key(h.subsystem_id.as_str()));
-            first.extend(found);
-            *hits = rest;
-        }
-        for sub in &index.subsystems {
-            if declared.contains_key(sub.id.as_str())
-                && !first.iter().any(|h| h.subsystem_id == sub.id)
-            {
-                first.push(unranked(sub));
-            }
-        }
+        let mut first = declaring(index, &declared, [&mut sources, &mut tests]);
         first.sort_by_key(|h| {
             let id = h.subsystem_id.as_str();
             let impl_only = declared.get(id).is_some_and(|d| d.impl_only);
@@ -527,8 +513,9 @@ impl Bm25Retriever {
         Ok(first)
     }
 
-    /// The BM25 hits as they are, with addresses. Other declaring subsystems, source ones
-    /// first, fill the free places; a full list without any address gives up its last place.
+    /// The BM25 hits as they are, with addresses. Other declaring subsystems fill the free
+    /// places, source ones first and ranked ones before unmatched; a full list without any
+    /// address gives up its last place.
     fn search_values(
         &self,
         index: &L0Index,
@@ -537,19 +524,16 @@ impl Bm25Retriever {
         top_k: usize,
     ) -> Result<Vec<SearchHit>> {
         let mut hits = self.search(query, top_k)?;
-        let mut others: Vec<&SubsystemInfo> = index
-            .subsystems
-            .iter()
-            .filter(|s| declared.contains_key(s.id.as_str()))
-            .filter(|s| !hits.iter().any(|h| h.subsystem_id == s.id))
-            .collect();
-        others.sort_by_key(|s| self.is_tests(&s.id));
+        let (mut sources, mut tests) = self.ranked(&stems(query), self.entries.len())?;
+        let mut others = declaring(index, &declared, [&mut sources, &mut tests]);
+        others.retain(|o| !hits.iter().any(|h| h.subsystem_id == o.subsystem_id));
+        others.sort_by_key(|h| (self.is_tests(&h.subsystem_id), h.score <= 0.0));
         // No hit has an address when every declaring subsystem is still among the others.
         if !others.is_empty() && hits.len() == top_k && others.len() == declared.len() {
             hits.pop();
         }
         let free = top_k.saturating_sub(hits.len());
-        hits.extend(others.into_iter().take(free).map(unranked));
+        hits.extend(others.into_iter().take(free));
         attach(&mut hits, &mut declared);
         Ok(hits)
     }
@@ -618,6 +602,30 @@ impl Bm25Retriever {
         tests.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok((hits, tests))
     }
+}
+
+/// Moves the declaring hits out of the ranking, in order, and adds the unmatched declaring
+/// subsystems after them.
+fn declaring(
+    index: &L0Index,
+    declared: &HashMap<&str, Declared>,
+    ranking: [&mut Vec<SearchHit>; 2],
+) -> Vec<SearchHit> {
+    let mut first = Vec::new();
+    for hits in ranking {
+        let (found, rest): (Vec<_>, Vec<_>) = std::mem::take(hits)
+            .into_iter()
+            .partition(|h| declared.contains_key(h.subsystem_id.as_str()));
+        first.extend(found);
+        *hits = rest;
+    }
+    for sub in &index.subsystems {
+        if declared.contains_key(sub.id.as_str()) && !first.iter().any(|h| h.subsystem_id == sub.id)
+        {
+            first.push(unranked(sub));
+        }
+    }
+    first
 }
 
 /// The first `top_k` hits: sources, then tests.
@@ -1297,6 +1305,27 @@ mod tests {
         }
         let hits = declared(&root, &index, "run", 3);
         assert_eq!(hits[2].score, 0.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_ranked_declarer_takes_the_last_place_before_an_unmatched_one() {
+        let other = ("p/a.ts", "export interface P {\n  run: string\n}\n");
+        let root = declared_root("below", &[MEMBER_FILE, other]);
+        let index = word_index(&[
+            ("unmatched", "data", "m/a.ts"),
+            ("one", "run run run", ""),
+            ("two", "run run two", ""),
+            (
+                "weak",
+                "run alpha beta gamma delta epsilon zeta eta",
+                "p/a.ts",
+            ),
+        ]);
+        let hits = declared(&root, &index, "run", 2);
+        let expected = vec![("one", Vec::new()), ("weak", vec!["p/a.ts:2"])];
+        assert_eq!(addresses(&hits), expected);
+        assert!(hits[1].score > 0.0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
