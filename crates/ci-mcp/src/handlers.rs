@@ -495,13 +495,21 @@ impl ContextHandler {
             }
             if sub.files.len() > sub.key_files.len() {
                 card.push_str(&format!(
-                    "{} more files: `context-init pack {} --toc`\n\n",
+                    "{} more files: {}\n\n",
                     sub.files.len() - sub.key_files.len(),
-                    sub.id
+                    generator::toc_cli_command(&sub.id)
                 ));
             }
             card
         };
+        // An MCP client is told the tool call; the card file keeps the CLI command.
+        card_content = card_content.replace(
+            &generator::toc_cli_command(&sub.id),
+            &format!(
+                "`context_pack` with `subsystem_id=\"{}\"`, `mode=\"toc\"`",
+                sub.id
+            ),
+        );
         if card_in_conflict(&project.root, &project.knowledge_dir, &sub.id) {
             card_content = format!("> {MERGE_CONFLICT_HINT}\n\n{card_content}");
         }

@@ -1,6 +1,6 @@
 //! Built-in AST context packer (shared by CLI `pack` and MCP `context_pack`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{bail, Result};
@@ -241,7 +241,7 @@ fn sub_dir(paths: &[&str]) -> String {
 }
 
 /// True when `path` is a regular file strictly inside `root` (no secrets, no `..`, no symlinks).
-fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool {
+pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool {
     if path.contains('\0') || is_secret_path(path) {
         return false;
     }
@@ -543,12 +543,29 @@ fn render_pack(
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let listed_by_name = if req.files.is_empty() && req.symbols.is_empty() {
+            non_key_files(subs)
+        } else {
+            HashSet::new()
+        };
         let mut body = String::new();
         let mut packed = 0usize;
+        // Directory (`./` for the project root) -> lines of the files listed by name.
+        let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for file_rel in files {
             let Some((ext, content)) = read_raw(file_rel) else {
                 continue;
             };
+            if listed_by_name.contains(file_rel.as_str()) {
+                let (dir, name) = match file_rel.rsplit_once('/') {
+                    Some((dir, name)) => (format!("{dir}/"), name),
+                    None => ("./".to_string(), file_rel.as_str()),
+                };
+                let line = format!("  {name} ({}L)\n", content.lines().count());
+                others.entry(dir).or_default().push(line);
+                packed += 1;
+                continue;
+            }
             let entries = toc_entries(&content, &ext, req, &mut rendered);
             if !req.symbols.is_empty() && entries.is_empty() {
                 continue;
@@ -559,6 +576,17 @@ fn render_pack(
                 body.push('\n');
             }
             packed += 1;
+        }
+        let count: usize = others.values().map(Vec::len).sum();
+        if count > 0 {
+            body.push_str(&format!(
+                "Other files ({count}); for symbols repeat with `files` set to a path or glob:\n"
+            ));
+            for (dir, lines) in others {
+                body.push_str(&dir);
+                body.push('\n');
+                body.extend(lines);
+            }
         }
         rendered.content = format!("[TOC] {id} ({packed} files)\n{body}");
         return rendered;
@@ -630,6 +658,20 @@ fn render_pack(
 
     rendered.content = buffer;
     rendered
+}
+
+/// Files of `subs` that no subsystem counts among its key files; a subsystem without key
+/// files contributes none.
+fn non_key_files<'a>(subs: &[&'a SubsystemInfo]) -> HashSet<&'a str> {
+    let key: HashSet<&str> = subs
+        .iter()
+        .flat_map(|s| s.key_files.iter().map(String::as_str))
+        .collect();
+    subs.iter()
+        .filter(|s| !s.key_files.is_empty())
+        .flat_map(|s| s.files.iter().map(|f| f.path.as_str()))
+        .filter(|p| !key.contains(p))
+        .collect()
 }
 
 /// Result of [`render_pack`]: text plus symbol-selection bookkeeping.

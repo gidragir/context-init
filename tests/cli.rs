@@ -416,10 +416,78 @@ fn cli_pack_reaches_every_file_of_a_large_subsystem() {
     assert!(stdout(&one).contains("many_9"), "{}", stdout(&one));
     let toc = sb.run(&["pack", "manyfiles", ".", "--toc"]);
     assert!(toc.status.success(), "{}{}", stdout(&toc), stderr(&toc));
+    let toc = stdout(&toc);
+    assert!(toc.contains("(20 files)"), "{toc}");
+    let (detailed, listed) = toc
+        .split_once(
+            "Other files (5); for symbols repeat with `files` set to a path or glob:\nmanyfiles/\n",
+        )
+        .unwrap_or_else(|| panic!("no list of other files: {toc}"));
+    let others = non_key_files(&sb);
+    assert_eq!(others.len(), 5, "{others:?}");
     for i in 0..20 {
-        let path = format!("manyfiles/a{i}.rs");
-        assert!(stdout(&toc).contains(&path), "{path}: {}", stdout(&toc));
+        let name = format!("a{i}.rs");
+        let path = format!("manyfiles/{name}");
+        if others.contains(&path) {
+            assert!(
+                listed.contains(&format!("  {name} (1L)\n")),
+                "{path}: {toc}"
+            );
+            assert!(!detailed.contains(&path), "{path}: {toc}");
+        } else {
+            assert!(
+                detailed.contains(&format!("{path} (1L)\n")),
+                "{path}: {toc}"
+            );
+        }
     }
+    assert!(!listed.contains("pub fn"), "{toc}");
+    let one = stdout(&sb.run(&["pack", "manyfiles", ".", "--toc", "--files", &others[0]]));
+    assert!(one.contains("pub fn many_"), "{one}");
+    assert!(!one.contains("Other files"), "{one}");
+}
+
+/// Files of the `manyfiles` subsystem that are not among its key files, in index order.
+fn non_key_files(sb: &Sandbox) -> Vec<String> {
+    let index_path = sb.project().join(".context-init/knowledge/L0_index.json");
+    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    let sub = index
+        .subsystems
+        .iter()
+        .find(|s| s.id == "manyfiles")
+        .expect("manyfiles");
+    sub.files
+        .iter()
+        .map(|f| f.path.clone())
+        .filter(|p| !sub.key_files.contains(p))
+        .collect()
+}
+
+#[test]
+fn cli_pack_toc_pages_reach_the_last_listed_file() {
+    let sb = Sandbox::new("pack_toc_pages");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let last = non_key_files(&sb).pop().expect("a non-key file");
+    let line = format!("  {} (1L)", last.trim_start_matches("manyfiles/"));
+    let base = ["pack", "manyfiles", ".", "--toc", "--max-lines", "8"];
+    let mut pages = run_ok(&sb, &base);
+    assert!(!pages.contains(&line), "{pages}");
+    let mut page = pages.clone();
+    for _ in 0..20 {
+        let Some(cursor) = page
+            .split("--cursor \"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .filter(|c| !c.is_empty())
+        else {
+            break;
+        };
+        page = run_ok(&sb, &[&base[..], &["--cursor", cursor]].concat());
+        pages.push_str(&page);
+    }
+    assert!(pages.contains(&line), "{pages}");
 }
 
 #[test]

@@ -1973,6 +1973,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subsystem_card_names_the_mcp_call_for_the_remaining_files() {
+        let tmp = TempDirGuard::new("card_hint");
+        write_fixture(tmp.path());
+        fs::create_dir_all(tmp.path().join("many")).unwrap();
+        for i in 0..20 {
+            fs::write(
+                tmp.path().join(format!("many/a{i}.rs")),
+                format!("pub fn many_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        let project = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await
+            .unwrap();
+        let index = project.load_l0_index().unwrap();
+        let sub = index.subsystems.iter().find(|s| s.id == "many").unwrap();
+        let file = project.card_file(sub).expect("card on disk");
+        let card = || {
+            ContextHandler::get_subsystem(&project, "many", None, &TelemetryScope::disabled())
+                .unwrap()
+        };
+        let mcp = "`context_pack` with `subsystem_id=\"many\"`, `mode=\"toc\"`";
+        let from_disk = card();
+        assert!(from_disk.contains(mcp), "{from_disk}");
+        assert!(!from_disk.contains("context-init pack"), "{from_disk}");
+        let on_disk = fs::read_to_string(&file).unwrap();
+        assert!(
+            on_disk.contains("`context-init pack many --toc`"),
+            "{on_disk}"
+        );
+        fs::remove_file(&file).unwrap();
+        let synthesized = card();
+        assert!(synthesized.contains(mcp), "{synthesized}");
+        assert!(!synthesized.contains("context-init pack"), "{synthesized}");
+    }
+
+    #[tokio::test]
     async fn search_with_llm_role_reranks_top_hits() {
         let tmp = TempDirGuard::new("search_rerank");
         write_fixture(tmp.path());
