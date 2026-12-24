@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis
 source:
   kind: git
-  blob_sha: faf7601e76b7119b680b22f74a542a0202772a496bd72cc7b953740079b607f0
-  commit_sha: b1883a4d81549410eff94eb5330460eed5071f1f
+  blob_sha: f5c7be3ffdca67e03bbc552de18acea915ee054bb3f2c10a1acc45f6fe180570
+  commit_sha: 44884c37effbb96299d20e6a0a94bc4add5e2afb
 generated_by:
   component: context-init
   role: llm
@@ -17,10 +17,10 @@ freshness:
 
 # Подсистема: Ci Core Analysis (L1)
 
-Модуль анализа проекта для автоматической инициализации и поддержания базы знаний. Включает в себя определение типов файлов, построение детерминированного списка подсистем и работу с хранилищем знаний.
+Модуль анализа для утилиты context-init, который включает в себя функции для определения типа файла, построения детерминированного анализа проекта и предварительной загрузки токенов BPE.
 
 > **Идентификатор:** `crates_ci-core_analysis`
-> **Теги:** analysis, knowledge-base, rust
+> **Теги:** analysis, file-kind, knowledge-base, rust, task, types
 
 ## 📁 Точки входа и структура файлов
 
