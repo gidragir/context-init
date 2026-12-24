@@ -269,6 +269,8 @@ pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
         .chain(breaks.map(|(at, _)| at + 1))
         .collect();
     let mut spans = Vec::new();
+    // Where the last header ends: what it holds, as a `const` parameter, is no item.
+    let mut header_until = 0;
     // The enclosing spans: position of the last char and kind.
     let mut open: Vec<(usize, &'static str)> = Vec::new();
     // For every open `{`, whether it holds items: the body of an `impl`, `trait`, `mod` or
@@ -290,7 +292,7 @@ pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
                     open.pop();
                 }
                 let parent = open.last().map(|(_, k)| *k);
-                let found = (anywhere || (opaque == 0 && parens == 0))
+                let found = (at >= header_until && (anywhere || (opaque == 0 && parens == 0)))
                     .then(|| rust_decl(&trimmed[byte..], parent))
                     .flatten();
                 let from = if anywhere { starts[i] } else { at };
@@ -321,6 +323,10 @@ pub(crate) fn extract_rust_symbol_spans(source: &str) -> Vec<SymbolSpan> {
                             columns: (from - starts[i], end.saturating_sub(starts[last])),
                         });
                         open.push((end, kind));
+                        // A `}` on the way means a line of a macro call, not a header.
+                        if !code[from..sig].contains(&'}') {
+                            header_until = sig;
+                        }
                     }
                 }
             }
@@ -452,5 +458,20 @@ mod tests {
             assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
             assert_eq!(spans.len(), COUNT + 1);
         }
+    }
+
+    #[test]
+    fn a_const_parameter_hides_no_method() {
+        let params = "<\n    const L: u8,\n>";
+        let src =
+            format!("impl{params} S<L> {{\n    pub fn f{params}() {{}}\n    pub fn g() {{}}\n}}\n");
+        let names: Vec<String> = extract_rust_symbol_spans(&src)
+            .iter()
+            .map(crate::analysis::lang::symbol_name)
+            .collect();
+        assert_eq!(names, ["S", "f", "g"]);
+        let call = "delegate! {\n    impl<T>\n}\n\npub struct A {\n}\n";
+        let spans = extract_rust_symbol_spans(call);
+        assert!(spans.iter().any(|s| s.kind == "struct"), "{spans:?}");
     }
 }
