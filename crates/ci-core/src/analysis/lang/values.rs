@@ -219,14 +219,14 @@ pub(crate) fn value_declarations(
         other => mask_code(source, Flavor::brace(other)),
     };
     let mut out = Vec::new();
-    let mut go_group = false;
+    // Bracket depth inside a Go `const (` / `var (` group; names are declared at depth 1.
+    let mut go_depth = 0usize;
     for (i, line) in masked.iter().enumerate() {
         let number = i + 1;
         let code = strip_annotations(line.trim());
         let local = spans.iter().any(|s| {
             FUNCTION_KINDS.contains(&s.kind) && s.line_start <= number && number <= s.line_end
         });
-        go_group &= !code.starts_with(')');
         let found = !local
             && match ext.as_str() {
                 "py" | "pyi" => assignment(line, &same),
@@ -237,13 +237,17 @@ pub(crate) fn value_declarations(
                         .find(|l| !l.is_empty());
                     field_declaration(code, next.unwrap_or(""), ext == "cs", &same)
                 }
-                "go" if go_group => in_name_list(code, &same),
+                "go" if go_depth > 0 => go_depth == 1 && in_name_list(code, &same),
                 _ => keyword_declaration(code, &same),
             };
         if found {
             out.push(number);
         }
-        go_group |= ext == "go" && (code.starts_with("const (") || code.starts_with("var ("));
+        if ext == "go" && (go_depth > 0 || code.starts_with("const (") || code.starts_with("var ("))
+        {
+            let count = |brackets: [char; 3]| line.matches(brackets).count();
+            go_depth = (go_depth + count(['(', '[', '{'])).saturating_sub(count([')', ']', '}']));
+        }
     }
     out
 }
