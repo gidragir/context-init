@@ -66,15 +66,9 @@ pub fn run(global: &GlobalArgs, args: &GraphArgs) -> Result<ExitCode> {
         min_confidence: args.min_confidence,
     };
     let text = render(&graph, &query, &graph.query(&query)?);
-    let parts = [
-        args.symbol.as_str(),
-        args.file.as_deref().unwrap_or_default(),
-        &args.mode,
-        &query.depth.to_string(),
-        &query.min_confidence.to_string(),
-    ];
+    // The text is hashed too, so any argument that changes the answer changes the cursor.
     let meta = PaginationMeta {
-        query_hash: Some(compute_query_hash(&parts, &text)),
+        query_hash: Some(compute_query_hash(&[&args.symbol, &args.mode], &text)),
         remaining_sections: &[],
     };
     let budget = project.config.max_response_tokens;

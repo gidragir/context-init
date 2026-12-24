@@ -6,12 +6,9 @@ use super::*;
 
 /// The answer as compact text, grouped by file.
 pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> String {
-    let ext = query
-        .file
-        .as_deref()
-        .and_then(|f| Path::new(f.trim()).extension()?.to_str());
-    let has_graph = |ext| adapter_for_ext(ext).and_then(|a| a.extract_references("", ext, &[]));
-    if let Some(ext) = ext.filter(|e| has_graph(e).is_none()) {
+    let file = query.file.as_deref().unwrap_or_default();
+    let ext = Path::new(file.trim()).extension().and_then(|e| e.to_str());
+    if let Some(ext) = ext.filter(|e| !e.eq_ignore_ascii_case("rs")) {
         return format!("the graph is not built for .{ext} files; use rg\n");
     }
     let symbol = query.symbol.trim().trim_end_matches("()");
@@ -35,8 +32,11 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
         out += &format!("{} declarations of `{name}`\n", answer.total);
         let found = answer.matches.iter().map(|m| m.node);
         list(graph, found, MAX_MATCHES, &mut out);
-        out +=
-            &format!("at most {MAX_MATCHES} listed; narrow with Type::{name} or --file <path>\n");
+        if answer.total > MAX_MATCHES {
+            let more = answer.total - MAX_MATCHES;
+            out += &format!("  and {more} more not listed\n");
+        }
+        out += &format!("narrow with Type::{name} or --file <path>\n");
     } else {
         for (i, m) in answer.matches.iter().enumerate() {
             out += if i > 0 { "\n" } else { "" };
@@ -51,15 +51,12 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
 }
 
 fn label(n: &SymbolNode) -> String {
-    match &n.owner {
-        Some(owner) => format!("{owner}::{}", n.name),
-        None => n.name.clone(),
-    }
+    let parts = n.owner.iter().chain([&n.name]);
+    parts.cloned().collect::<Vec<_>>().join("::")
 }
 
 fn count(n: usize, word: &str) -> String {
-    let s = if n == 1 { "" } else { "s" };
-    format!("{n} {word}{s}")
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
 fn list(g: &SymbolGraph, mut nodes: impl Iterator<Item = usize>, most: usize, out: &mut String) {
@@ -82,8 +79,7 @@ fn mark(tier: ResolutionTier, weak: &mut bool) -> String {
 }
 
 fn joined(lines: impl Iterator<Item = usize>) -> String {
-    let lines: Vec<String> = lines.map(|l| l.to_string()).collect();
-    lines.join(",")
+    lines.map(|l| l.to_string()).collect::<Vec<_>>().join(",")
 }
 
 fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String) {
@@ -105,40 +101,56 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
     // Test callers are only placed; test callees are functions like any.
     let in_test = |hop: &&Hop| graph.nodes[hop.node].is_test && !callees;
     let (tests, shown): (Vec<&Hop>, Vec<&Hop>) = m.hops.iter().partition(in_test);
+    // Past one step the header of callers and callees still counts the direct ones only.
+    let counted = |h: &Hop| impact || h.depth == 1;
+    let prefix = ["", "direct "][usize::from(!impact && m.hops.iter().any(|h| h.depth > 1))];
     let mut places: BTreeMap<&str, (BTreeSet<usize>, ResolutionTier)> = BTreeMap::new();
+    let mut tested = BTreeSet::new();
     for hop in &tests {
-        let place = places.entry(&graph.nodes[hop.node].file);
+        let file = &graph.nodes[hop.node].file;
+        if counted(hop) {
+            tested.extend(hop.lines.iter().map(|l| (file, l.0)));
+        }
+        let place = places.entry(file);
         let place = place.or_insert((BTreeSet::new(), hop.tier));
         place.0.extend(hop.lines.iter().map(|l| l.0));
         place.1 = place.1.min(hop.tier);
     }
-    let tested: usize = places.values().map(|p| p.0.len()).sum();
-    let direct = shown.iter().filter(|h| impact || h.depth == 1);
+    let direct = shown.iter().filter(|h| counted(h));
     let calls = direct.clone().map(|h| h.lines.len()).sum::<usize>();
-    let functions = direct.map(|h| h.node).collect::<BTreeSet<_>>().len();
-    let functions = count(functions, "function");
+    let reached = direct.map(|h| h.node).collect::<BTreeSet<_>>();
+    let functions = count(reached.len(), "function");
     let what = if callees { "callees" } else { "callers" };
-    if m.hops.is_empty() {
-        if m.hidden > 0 || m.trait_callers > 0 {
-            *out += &format!("no certain {what}\n");
-        } else {
-            let files = count(graph.coverage.files, "Rust file");
-            *out += &format!("no {what} found in {files}\n");
-        }
+    if m.hops.is_empty() && (m.hidden > 0 || m.trait_callers > 0) {
+        *out += &format!("no certain {what}\n");
+    } else if m.hops.is_empty() {
+        let files = count(graph.coverage.files, "Rust file");
+        *out += &format!("no {what} found in {files}\n");
     } else {
         if impact {
             let depth = query.depth.clamp(1, MAX_DEPTH);
             *out += &format!("impact (depth {depth}): {functions}");
-        } else if shown.is_empty() {
-            *out += "callers: none outside tests";
+        } else if reached.is_empty() {
+            *out += &format!("{prefix}{what}: none outside tests");
         } else {
-            *out += &format!("{what}: {functions}, {}", count(calls, "call"));
+            *out += &format!("{prefix}{what}: {functions}, {}", count(calls, "call"));
         }
-        if tested > 0 {
-            let more = if shown.is_empty() { "" } else { "more " };
-            *out += &format!("; tests: {}", count(tested, &format!("{more}call")));
+        if !tested.is_empty() {
+            let more = if reached.is_empty() { "" } else { "more " };
+            *out += &format!("; tests: {}", count(tested.len(), &format!("{more}call")));
         }
         out.push('\n');
+    }
+    let mut by = BTreeMap::<&str, usize>::new();
+    let files = reached.iter().map(|&i| &graph.nodes[i].file);
+    for subsystem in files.filter_map(|f| graph.subsystem_of(f)) {
+        *by.entry(subsystem).or_default() += 1;
+    }
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by_key(|s| std::cmp::Reverse(s.1));
+    if impact && !by.is_empty() {
+        let by: Vec<String> = by.iter().map(|(s, n)| format!("{s} {n}")).collect();
+        *out += &format!("subsystems: {}\n", by.join(", "));
     }
     let mut weak = false;
     let (mut at_depth, mut at_file) = (1, "");
@@ -159,12 +171,14 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
         };
         *out += &mark(hop.tier, &mut weak);
         if hop.depth > 1 {
-            *out += &format!(" -> {}", label(&graph.nodes[hop.via]));
+            let via = &graph.nodes[hop.via];
+            let test = ["", " (in tests)"][usize::from(via.is_test && !callees)];
+            *out += &format!(" -> {}{test}", label(via));
         }
         out.push('\n');
     }
     if !places.is_empty() {
-        *out += "tests\n";
+        *out += ["tests\n", "tests, all depths\n"][usize::from(!tests.iter().all(|h| counted(h)))];
         for (file, (lines, tier)) in places {
             let lines = joined(lines.into_iter());
             *out += &format!("  {file} {lines}{}\n", mark(tier, &mut weak));
@@ -311,6 +325,78 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
     }
 
     #[test]
+    fn impact_names_the_subsystems_it_reaches() {
+        let files = [
+            (
+                "a/src/lib.rs",
+                "pub fn leaf() {}\nfn near() {\n    leaf();\n}\n",
+            ),
+            (
+                "b/src/lib.rs",
+                "fn one() {\n    a::leaf();\n}\nfn two() {\n    a::leaf();\n}\n",
+            ),
+        ];
+        let text = ask(&graph(&files), "leaf", QueryMode::Impact);
+        assert!(
+            text.contains("impact (depth 2): 3 functions\nsubsystems: b 2, a 1\n"),
+            "{text}"
+        );
+        let adapter = adapter_for_ext("rs").unwrap();
+        let data = files
+            .iter()
+            .map(|(p, s)| resolve::file_data(p, s, "rs", adapter, None).unwrap())
+            .collect();
+        let without = SymbolGraph::from_files(data, |_| None);
+        let text = ask(&without, "leaf", QueryMode::Impact);
+        assert!(!text.contains("subsystems"), "{text}");
+    }
+
+    #[test]
+    fn deeper_callers_behind_tests_do_not_contradict_the_header() {
+        let source = "pub fn leaf() {}\n#[cfg(test)]\nmod tests {\n    pub fn check() {\n        \
+                      super::leaf();\n        super::leaf();\n    }\n}\nfn runner() {\n    tests::check();\n}\n";
+        let g = graph(&[("a/src/lib.rs", source)]);
+        let query = GraphQuery {
+            symbol: "leaf".into(),
+            file: None,
+            mode: QueryMode::Callers,
+            depth: 2,
+            min_confidence: 0.6,
+        };
+        assert_eq!(
+            render(&g, &query, &g.query(&query).unwrap()),
+            "leaf (fn, a/src/lib.rs:1)\n\
+             direct callers: none outside tests; tests: 2 calls\n\
+             depth 2\na/src/lib.rs\n  runner 10 -> check (in tests)\n\
+             tests\n  a/src/lib.rs 5,6\n"
+        );
+        let source =
+            "pub fn leaf() {}\nfn mid() {\n    leaf();\n}\n#[cfg(test)]\nmod tests {\n    \
+                      fn check() {\n        super::mid();\n    }\n}\n";
+        let g = graph(&[("a/src/lib.rs", source)]);
+        let text = render(&g, &query, &g.query(&query).unwrap());
+        assert!(
+            text.ends_with("tests, all depths\n  a/src/lib.rs 8\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cut_list_of_declarations_says_how_many_are_left_out() {
+        let source: String = (0..23)
+            .map(|i| format!("mod m{i} {{\n    fn new() {{}}\n}}\n"))
+            .collect();
+        let g = graph(&[("a/src/lib.rs", &source)]);
+        let text = ask(&g, "new", QueryMode::Callers);
+        assert!(
+            text.ends_with(
+                "new\n  and 3 more not listed\nnarrow with Type::new or --file <path>\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn many_declarations_are_listed() {
         let source = "mod a {\n    fn new() {}\n}\nmod b {\n    fn new() {}\n}\nmod c {\n    fn new() {}\n}\n\
                       mod d {\n    pub fn new() {}\n}\nfn go() {\n    d::new();\n}\n";
@@ -320,6 +406,6 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
             text.starts_with("4 declarations of `new`\n  a/src/lib.rs:2 new\n"),
             "{text}"
         );
-        assert!(text.ends_with("narrow with Type::new or --file <path>\n"));
+        assert!(text.ends_with("new\nnarrow with Type::new or --file <path>\n"));
     }
 }
