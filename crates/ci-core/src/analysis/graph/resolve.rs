@@ -37,12 +37,6 @@ fn listed(list: &str, name: &str) -> bool {
 const DERIVED: &str = "\
     clone clone_from cmp partial_cmp eq ne hash fmt default to_string to_owned into try_into";
 
-/// Methods that give the type they are called on.
-const KEEP: &str = "\
-    as_deref as_deref_mut as_mut as_ref by_ref chain clone cloned context copied filter \
-    into_iter iter iter_mut map_err ok ok_or ok_or_else peekable rev skip take to_owned \
-    with_context";
-
 /// The nodes and references of one file; `None` when its language has no graph.
 pub(super) fn file_data(
     rel_path: &str,
@@ -785,12 +779,8 @@ impl<'a> Resolver<'a> {
             Found::Ambiguous(..) => return None,
             Found::Unmatched(_) | Found::Nothing => {}
         }
-        let out = match name {
-            _ if listed(KEEP, name) => ty,
-            _ if name.starts_with("unwrap") || name == "expect" => inside(ty),
-            _ => return None,
-        };
-        Some((out.to_string(), at))
+        let unwraps = name.starts_with("unwrap") || name == "expect";
+        unwraps.then(|| (inside(ty).to_string(), at))
     }
 }
 

@@ -255,7 +255,12 @@ fn receivers_follow_fields_results_and_wrappers() {
          impl Holder { fn make() -> Result<Self> { todo() } }\n\
          fn top() {\n    let h = Holder::make().unwrap();\n    for i in h.items.iter() {\n        i.hit();\n    }\n}\n",
     )]);
-    assert_eq!(edges(&g), ["top>Holder::make:0.98", "top>Item::hit:0.98"]);
+    assert_eq!(edges(&g), ["top>Holder::make:0.98"]);
+    // What `iter()` gives is not known, so the call of `hit` is counted.
+    assert_eq!(
+        reached(&g, "Item::hit", QueryMode::Callers, 1, 0.6),
+        "hidden 1"
+    );
 }
 
 #[test]
