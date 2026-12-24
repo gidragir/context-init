@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use super::members::Nesting;
 use super::text::{
     apply_options, blank_comments, brace_spans, go_private, is_assign, is_ident_char, mask_code,
     span_bodies, DetectFn, Flavor, LineRules, SpanRules,
@@ -248,16 +249,16 @@ fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
         .flat_map(|s| s.split(|c: char| !is_ident_char(c)))
         .map(str::to_string)
         .collect();
-    let ranges: Vec<(usize, usize)> = spans.iter().map(|s| (s.line_start, s.line_end)).collect();
-    let file_level = |s: &SymbolSpan| {
-        let inside = |&(from, to): &(usize, usize)| from < s.line_start && s.line_end <= to;
-        !ranges.iter().any(inside)
-    };
+    if locals.is_empty() {
+        return;
+    }
+    let outer = Nesting::new(spans.iter());
+    let file_level = |s: &SymbolSpan| !outer.covers(s.line_start, usize::MAX, s.line_end);
     for span in spans {
-        span.is_public |= file_level(span) && locals.contains(&symbol_name(span));
+        span.is_public |= locals.contains(&symbol_name(span)) && file_level(span);
     }
     for member in members {
-        member.span.is_public |= file_level(&member.span) && locals.contains(&member.name);
+        member.span.is_public |= locals.contains(&member.name) && file_level(&member.span);
     }
 }
 

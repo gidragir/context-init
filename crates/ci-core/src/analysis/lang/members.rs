@@ -1,6 +1,8 @@
 //! Declarations that the adapters do not report as spans: fields, properties, enum
 //! variants, constants, variables and re-exports outside functions.
 
+use std::cmp::Reverse;
+
 use super::text::{blank, is_assign, is_ident_char, strip_annotations, Flavor};
 use super::SymbolSpan;
 
@@ -81,6 +83,27 @@ const PYTHON: Split = Split {
     python: true,
     ..LINES
 };
+
+/// Line ranges sorted by start, longest first, each with the largest end up to it.
+pub(super) struct Nesting(Vec<((usize, Reverse<usize>), usize)>);
+
+impl Nesting {
+    pub(super) fn new<'a>(spans: impl Iterator<Item = &'a SymbolSpan>) -> Self {
+        let key = |s: &SymbolSpan| ((s.line_start, Reverse(s.line_end)), s.line_end);
+        let mut all: Vec<_> = spans.map(key).collect();
+        all.sort_unstable();
+        for i in 1..all.len() {
+            all[i].1 = all[i].1.max(all[i - 1].1);
+        }
+        Self(all)
+    }
+
+    /// Whether a range that sorts before `start..=bound` reaches the line `end`.
+    pub(super) fn covers(&self, start: usize, bound: usize, end: usize) -> bool {
+        let before = self.0.partition_point(|r| r.0 < (start, Reverse(bound)));
+        before > 0 && self.0[before - 1].1 >= end
+    }
+}
 
 fn next_code(code: &[char], from: usize, to: usize) -> Option<usize> {
     (from..to).find(|&k| !code[k].is_whitespace())
@@ -228,7 +251,12 @@ fn modifiers(code: &[char], mut from: usize, to: usize) -> (usize, Vec<String>) 
 }
 
 /// First position at bracket depth 0 where `found` holds.
-fn top(code: &[char], from: usize, to: usize, found: impl Fn(usize) -> bool) -> Option<usize> {
+fn top(
+    code: &[char],
+    from: usize,
+    to: usize,
+    mut found: impl FnMut(usize) -> bool,
+) -> Option<usize> {
     let mut depth = 0usize;
     for (k, &c) in code.iter().enumerate().take(to).skip(from) {
         if depth == 0 && found(k) {
@@ -248,13 +276,24 @@ fn closing(code: &[char], open: usize, to: usize) -> usize {
     top(code, open + 1, to, |k| matches!(code[k], ')' | ']' | '}')).unwrap_or(to)
 }
 
+/// Whether the `<` from `from` up to `k` are all closed; `k` must not decrease, so a whole
+/// scan is linear.
+fn angles_closed(mut from: usize) -> impl FnMut(&[char], usize) -> bool {
+    let mut open = 0isize;
+    move |code, k| {
+        for &c in &code[from..k] {
+            open += isize::from(c == '<') - isize::from(c == '>');
+        }
+        from = k;
+        open <= 0
+    }
+}
+
 /// The block from the first `{` at depth 0 to its matching `}`, without the braces.
 fn block(code: &[char], from: usize, to: usize) -> Option<(usize, usize)> {
-    let open = top(code, from, to, |k| {
-        // Not the `{` of an object type among generic arguments.
-        let count = |wanted| code[from..k].iter().filter(|&&c| c == wanted).count();
-        code[k] == '{' && count('<') <= count('>')
-    })?;
+    // Not the `{` of an object type among generic arguments.
+    let mut closed = angles_closed(from);
+    let open = top(code, from, to, |k| code[k] == '{' && closed(code, k))?;
     Some((open + 1, closing(code, open, to)))
 }
 
@@ -384,14 +423,22 @@ impl Scan {
         }
         let public = words.iter().any(|w| w == "public" || w == "protected");
         let at = start + kind.chars().count();
-        self.push((from, to), at, at + name.chars().count(), public);
+        let head = self.collapse(from, at);
+        self.declare(&head, at, first, public);
         for (start, end) in entries(&self.code, first + 1, to, LIST) {
             let (at, after) = ident(&self.code, start, end);
             let rest = next_code(&self.code, after, end);
             if at < after && rest.is_none_or(|k| "=[".contains(self.code[k])) {
-                self.push((from, to), at, after, public);
+                self.declare(&head, start, end, public);
             }
         }
+    }
+
+    /// Records the name at `from` of a list, under `head` and without the other names.
+    fn declare(&mut self, head: &str, from: usize, to: usize, public: bool) {
+        let (name, at, _) = self.word(from, to);
+        let piece = self.collapse(at, self.cut(at, to));
+        self.add(at, name, format!("{head} {piece}"), public);
     }
 
     /// Kotlin: `val` / `var`, extension receivers included.
@@ -404,11 +451,11 @@ impl Scan {
         let cut = self.cut(end, to);
         let code = &self.code;
         // The name ends before the type, a delegate or a getter.
+        let mut closed = angles_closed(end);
         let stop = top(code, end, cut, |k| {
-            let count = |wanted| code[end..k].iter().filter(|&&c| c == wanted).count();
             let clause = code[k - 1].is_whitespace()
                 && ["by ", "get("].iter().any(|p| starts(&code[k..cut], p));
-            (clause || matches!(code[k], ':' | '(')) && count('<') <= count('>')
+            (clause || matches!(code[k], ':' | '(')) && closed(code, k)
         });
         let (at, after) = self.last_word(end, stop.unwrap_or(cut));
         if at < after {
@@ -420,10 +467,10 @@ impl Scan {
     /// `val` / `var` parameters of a Kotlin primary constructor in the class header `from..to`.
     fn constructor(&mut self, from: usize, to: usize) {
         let code = &self.code;
+        // Not a `:` or a `(` of a function type among the type parameters.
+        let mut closed = angles_closed(from);
         let header = top(code, from, to, |k| {
-            // Not a `:` or a `(` of a function type among the type parameters.
-            let count = |wanted| code[from..k].iter().filter(|&&c| c == wanted).count();
-            matches!(code[k], '(' | '{' | ':') && count('<') <= count('>')
+            matches!(code[k], '(' | '{' | ':') && closed(code, k)
         });
         let Some(open) = header.filter(|&k| code[k] == '(') else {
             return;
@@ -472,14 +519,10 @@ impl Scan {
             0 => 0,
             _ => scan.breaks.get(line - 1).map_or(scan.code.len(), |k| k + 1),
         };
+        let functions = spans.iter().filter(|s| FUNCTION_KINDS.contains(&s.kind));
+        let functions = Nesting::new(functions);
         for span in spans.iter().filter(|s| CONTAINER_KINDS.contains(&s.kind)) {
-            let local = spans.iter().any(|f| {
-                FUNCTION_KINDS.contains(&f.kind)
-                    && f.line_start <= span.line_start
-                    && span.line_end <= f.line_end
-                    && (f.line_start, f.line_end) != (span.line_start, span.line_end)
-            });
-            if local {
+            if functions.covers(span.line_start, span.line_end, span.line_end) {
                 continue;
             }
             let (from, to) = (
@@ -502,18 +545,24 @@ impl Scan {
                     self.constructor(class, to);
                 }
             }
-            match (lang, block(&self.code, from, to)) {
-                (Lang::Script, _) if span.kind == "type" => self.alias(from),
-                (Lang::Rust, Some((from, to))) => self.rust_block(span.kind, from, to),
-                (_, Some((from, to))) if is_enum => self.enum_body(from, to, kotlin),
-                (Lang::Script, Some((from, to))) if span.kind == "class" => {
+            // An alias may have no block at all: its statement is scanned by itself.
+            if lang == Lang::Script && span.kind == "type" {
+                self.alias(from);
+                continue;
+            }
+            let Some((from, to)) = block(&self.code, from, to) else {
+                continue;
+            };
+            match lang {
+                Lang::Rust => self.rust_block(span.kind, from, to),
+                _ if is_enum => self.enum_body(from, to, kotlin),
+                Lang::Script if span.kind == "class" => {
                     for (start, end) in pieces(&self.code, from, to, LINES) {
                         self.script_field(start, end);
                     }
                 }
-                (Lang::Script, Some((from, to))) => self.object_members(from, to),
-                (_, Some((from, to))) => self.class_body(from, to, kotlin),
-                (_, None) => {}
+                Lang::Script => self.object_members(from, to),
+                _ => self.class_body(from, to, kotlin),
             }
         }
     }
@@ -587,8 +636,8 @@ impl Scan {
             Some(k) if starts(&self.code[k..to], "from") => entry(&self.code, k, to, SCRIPT).0,
             _ => end,
         };
-        let signature = self.collapse(start, stmt_end);
         if self.code[at] == '*' {
+            let signature = self.collapse(start, stmt_end);
             let (word, _, after) = self.word(at + 1, end);
             let (name, at) = match word.as_str() {
                 "as" => {
@@ -600,7 +649,10 @@ impl Scan {
             return self.add(at, name, signature, true);
         }
         let close = closing(&self.code, at, end);
+        // Each name has the statement without the other names as its header.
+        let (head, tail) = (self.collapse(start, at + 1), self.collapse(close, stmt_end));
         for (mut from, to) in pieces(&self.code, at + 1, close, LIST) {
+            let signature = format!("{head} {} {tail}", self.collapse(from, to));
             // The exported name is the last word: `a as c`.
             let mut found = None;
             loop {
@@ -612,33 +664,30 @@ impl Scan {
                 from = after;
             }
             if let Some((name, at)) = found {
-                self.add(at, name, signature.clone(), true);
+                self.add(at, name, signature, true);
             }
         }
     }
 
     /// `const` / `let` / `var`: lists and destructuring.
     fn variables(&mut self, start: usize, from: usize, end: usize, public: bool) {
+        let head = self.collapse(start, from);
         for (part, part_end) in pieces(&self.code, from, end, LIST) {
-            let (name, at, after) = self.word(part, part_end);
+            let (name, at, _) = self.word(part, part_end);
             if name == "enum" {
                 return;
             }
             if matches!(self.code[part], '{' | '[') {
-                let code = &self.code;
-                let assign = top(code, start, part_end, |k| {
-                    code[k] == '=' && is_assign(code, k)
-                });
-                let signature = self.collapse(start, assign.unwrap_or(part_end));
-                self.pattern(part, part_end, &signature, public);
+                let array = self.code[part] == '[';
+                self.pattern(part, part_end, (&head, array), public);
             } else if at == part && !name.is_empty() {
-                self.push((start, end), at, after, public);
+                self.declare(&head, part, part_end, public);
             }
         }
     }
 
     /// The names bound by the target at `from`: an identifier or a destructuring pattern.
-    fn pattern(&mut self, mut from: usize, to: usize, signature: &str, public: bool) {
+    fn pattern(&mut self, mut from: usize, to: usize, outer: (&str, bool), public: bool) {
         while from < to && (self.code[from] == '.' || self.code[from].is_whitespace()) {
             from += 1;
         }
@@ -647,13 +696,18 @@ impl Scan {
             for (part, end) in pieces(&self.code, from + 1, close, LIST) {
                 let code = &self.code;
                 let renamed = top(code, part, end, |k| code[k] == ':');
-                self.pattern(renamed.map_or(part, |k| k + 1), end, signature, public);
+                self.pattern(renamed.map_or(part, |k| k + 1), end, outer, public);
             }
             return;
         }
         let (name, at, _) = self.word(from, to);
         if !name.is_empty() {
-            self.add(at, name, signature.to_string(), public);
+            let (head, array) = outer;
+            let signature = match array {
+                true => format!("{head} [{name}]"),
+                false => format!("{head} {{ {name} }}"),
+            };
+            self.add(at, name, signature, public);
         }
     }
 
@@ -817,8 +871,8 @@ impl Scan {
             let (at, public) = self.rust_visibility(start, end);
             let (word, _, after) = self.word(at, end);
             if word == "use" && public {
-                let signature = self.collapse(start, end);
-                self.use_tree(after, end, &signature);
+                let head = format!("{} ", self.collapse(start, after));
+                self.use_tree(after, end, &head);
             } else if word == "mod" {
                 if let Some((from, to)) = block(&self.code, after, end) {
                     self.rust_items(from, to);
@@ -828,16 +882,18 @@ impl Scan {
     }
 
     /// One member per leaf of a `use` tree; `self` and `*` have no name.
-    fn use_tree(&mut self, from: usize, to: usize, signature: &str) {
+    fn use_tree(&mut self, from: usize, to: usize, head: &str) {
         for (start, end) in pieces(&self.code, from, to, LIST) {
             if let Some(open) = (start..end).find(|&k| self.code[k] == '{') {
-                self.use_tree(open + 1, closing(&self.code, open, end), signature);
+                let head = format!("{head}{}", self.collapse(start, open));
+                self.use_tree(open + 1, closing(&self.code, open, end), &head);
                 continue;
             }
             let (at, after) = self.last_word(start, end);
             let name = string(&self.code[at..after]);
             let name = if name == "self" { String::new() } else { name };
-            self.add(at, name, signature.to_string(), true);
+            let signature = format!("{head}{}", self.collapse(start, end));
+            self.add(at, name, signature, true);
         }
     }
 
@@ -1093,9 +1149,9 @@ mod tests {
                 "public class A extends Base implements Y {\n    public static final int LIMIT = 5;\n    private Map<String, Integer> a, b = new HashMap<String, Integer>(), c[];\n    protected String name;\n    int plain = 1;\n    @Column(name = \"x\", tags = {\"y\"})\n    public @Size(max = 2) List<String> items =\n            List.of(\n                    \"a\");\n\n    static { setup(); }\n    public void run() {\n        final int local = 1;\n        call(local);\n    }\n    public static class Inner { public int deep; }\n}\n",
                 &[
                     ("LIMIT", 2, "public static final int LIMIT", true),
-                    ("a", 3, "private Map<String, Integer> a, b", false),
-                    ("b", 3, "private Map<String, Integer> a, b", false),
-                    ("c", 3, "private Map<String, Integer> a, b, c", false),
+                    ("a", 3, "private Map<String, Integer> a", false),
+                    ("b", 3, "private Map<String, Integer> b", false),
+                    ("c", 3, "private Map<String, Integer> c[]", false),
                     ("name", 4, "protected String name", true),
                     ("plain", 5, "int plain", false),
                     ("items", 7, "public @Size(max = 2) List<String> items", true),
@@ -1252,12 +1308,12 @@ mod tests {
                 "export const Limit: number = 5, other = 2;\nconst { a, b: c, ...rest } = load();\nexport let [x, [y]] = pair;\nexport const Run = () => {\n    const local = 1;\n};\nexport namespace Color {\n    export const Red = 1;\n}\ndeclare global {\n    var flag: boolean;\n}\n",
                 &[
                     ("Limit", 1, "export const Limit: number", true),
-                    ("other", 1, "export const Limit: number, other", true),
-                    ("a", 2, "const { a, b: c, ...rest }", false),
-                    ("c", 2, "const { a, b: c, ...rest }", false),
-                    ("rest", 2, "const { a, b: c, ...rest }", false),
-                    ("x", 3, "export let [x, [y]]", true),
-                    ("y", 3, "export let [x, [y]]", true),
+                    ("other", 1, "export const other", true),
+                    ("a", 2, "const { a }", false),
+                    ("c", 2, "const { c }", false),
+                    ("rest", 2, "const { rest }", false),
+                    ("x", 3, "export let [x]", true),
+                    ("y", 3, "export let [y]", true),
                     ("Run", 4, "export const Run", true),
                     ("Color", 7, "export namespace Color", true),
                     ("Red", 8, "export const Red", true),
@@ -1268,8 +1324,8 @@ mod tests {
                 "ts",
                 "export { a, b as c } from './m';\nexport * from './n';\nexport * as ns from './o';\nexport default defineThing({\n    x: 1,\n});\nexport = Limit;\nexport import Alias = Color.Red;\nexport type { T }\n    from './t';\n",
                 &[
-                    ("a", 1, "export { a, b as c } from './m'", true),
-                    ("c", 1, "export { a, b as c } from './m'", true),
+                    ("a", 1, "export { a } from './m'", true),
+                    ("c", 1, "export { b as c } from './m'", true),
                     ("", 2, "export * from './n'", true),
                     ("ns", 3, "export * as ns from './o'", true),
                     ("", 4, "export default", true),
@@ -1363,10 +1419,10 @@ mod tests {
                 "use std::fmt;\npub use dep::Run;\npub use a::{b, c as d, self, e::*};\npub mod m {\n    pub(crate) use super::Limit;\n}\nfn f() {\n    pub use x::Y;\n}\n",
                 &[
                     ("Run", 2, "pub use dep::Run", true),
-                    ("b", 3, "pub use a::{b, c as d, self, e::*}", true),
-                    ("d", 3, "pub use a::{b, c as d, self, e::*}", true),
-                    ("", 3, "pub use a::{b, c as d, self, e::*}", true),
-                    ("", 3, "pub use a::{b, c as d, self, e::*}", true),
+                    ("b", 3, "pub use a::b", true),
+                    ("d", 3, "pub use a::c as d", true),
+                    ("", 3, "pub use a::self", true),
+                    ("", 3, "pub use a::e::*", true),
                     ("Limit", 5, "pub(crate) use super::Limit", true),
                 ],
             ),
@@ -1426,6 +1482,28 @@ mod tests {
                 })
                 .collect();
             assert_eq!(found, *expected, "{ext}: {source:?}");
+        }
+    }
+
+    #[test]
+    fn long_name_lists_stay_linear() {
+        let names: Vec<String> = (0..20_000).map(|i| format!("a{i}")).collect();
+        let list = names.join(", ");
+        for (ext, source) in [
+            ("ts", format!("export {{ {list} }} from './m'\n")),
+            ("ts", format!("export const {{ {list} }} = load();\n")),
+            ("js", format!("export var {list};\n")),
+            ("rs", format!("pub use m::{{{list}}};\n")),
+            (
+                "java",
+                format!("public class A {{\n    public int {list};\n}}\n"),
+            ),
+        ] {
+            let adapter = adapter_for_ext(ext).unwrap();
+            let found = adapter.public_signatures(&source, ext);
+            let total: usize = found.iter().map(String::len).sum();
+            assert!(found.len() >= names.len(), "{ext}: {}", found.len());
+            assert!(total < 100 * names.len(), "{ext}: {total}");
         }
     }
 }
