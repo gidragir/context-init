@@ -123,7 +123,7 @@ fn push_literal(out: &mut String, chars: &[char], keep: bool) {
     }
 }
 
-fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
+pub(super) fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
     let chars: Vec<char> = source.chars().collect();
     let at = |k: usize| chars.get(k).copied();
     let mut out = String::with_capacity(source.len());
