@@ -50,6 +50,9 @@ pub struct FileMetrics {
     /// Deep symbols (`deep = true`). Filled on demand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep_symbols: Option<Vec<String>>,
+    /// SHA-256 of all public symbols, empty without any. Filled on demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbols_digest: Option<String>,
 }
 
 /// Optional metrics a caller needs on top of the always-computed ones.
@@ -57,6 +60,7 @@ pub struct FileMetrics {
 struct Need {
     bpe: bool,
     symbols: Option<bool>,
+    digest: bool,
 }
 
 impl FileMetrics {
@@ -82,6 +86,7 @@ impl FileMetrics {
             bpe_tokens: Some(0),
             symbols: Some(Vec::new()),
             deep_symbols: Some(Vec::new()),
+            symbols_digest: Some(String::new()),
             ..Self::default()
         }
     }
@@ -96,6 +101,7 @@ impl FileMetrics {
 
     fn satisfies(&self, need: Need) -> bool {
         (!need.bpe || self.bpe_tokens.is_some())
+            && (!need.digest || self.symbols_digest.is_some())
             && need.symbols.is_none_or(|deep| {
                 if deep {
                     self.deep_symbols.is_some()
@@ -107,6 +113,12 @@ impl FileMetrics {
 
     /// Computes the missing optional metrics in `need` from the file's `text`.
     fn fill(&mut self, rel: &str, text: Option<&str>, need: Need) {
+        if need.digest && self.symbols_digest.is_none() {
+            self.symbols_digest = Some(match text {
+                Some(t) if !self.binary => symbols_digest(rel, t),
+                _ => String::new(),
+            });
+        }
         if need.bpe && self.bpe_tokens.is_none() {
             self.bpe_tokens = Some(match text {
                 Some(t) if !self.binary => count_tokens(t),
@@ -124,6 +136,9 @@ impl FileMetrics {
     }
 
     fn merge_missing(&mut self, other: FileMetrics) {
+        if self.symbols_digest.is_none() {
+            self.symbols_digest = other.symbols_digest;
+        }
         if self.bpe_tokens.is_none() {
             self.bpe_tokens = other.bpe_tokens;
         }
@@ -134,6 +149,18 @@ impl FileMetrics {
             self.deep_symbols = other.deep_symbols;
         }
     }
+}
+
+/// SHA-256 hex of the sorted, deduplicated public symbols of `text`; empty without any.
+fn symbols_digest(rel: &str, text: &str) -> String {
+    let symbols: BTreeSet<String> = crate::analysis::detector::all_public_symbols(rel, text)
+        .into_iter()
+        .collect();
+    if symbols.is_empty() {
+        return String::new();
+    }
+    let joined: Vec<String> = symbols.into_iter().collect();
+    sha256_hex(joined.join("\n").as_bytes())
 }
 
 /// One cached file: the stat and content hash it was computed for, plus its metrics.
@@ -430,9 +457,37 @@ impl AnalyzedFileCache {
     pub fn bpe_tokens(&self, rel: &str) -> usize {
         let need = Need {
             bpe: true,
-            symbols: None,
+            ..Need::default()
         };
         self.get(rel, need).bpe_tokens.unwrap_or(0)
+    }
+
+    /// Digest of the public symbols of `rel` (empty without any or when unreadable).
+    pub fn symbols_digest(&self, rel: &str) -> String {
+        let need = Need {
+            digest: true,
+            ..Need::default()
+        };
+        self.get(rel, need).symbols_digest.unwrap_or_default()
+    }
+
+    /// Computes the BPE tokens of `rel` and, with `digest`, its symbols digest in one pass.
+    pub(crate) fn prefetch(&self, rel: &str, digest: bool) {
+        let need = Need {
+            bpe: true,
+            symbols: None,
+            digest,
+        };
+        self.get(rel, need);
+    }
+
+    /// Whether this run already holds what [`AnalyzedFileCache::prefetch`] computes.
+    pub(crate) fn is_prefetched(&self, rel: &str, digest: bool) -> bool {
+        self.run.lock().is_ok_and(|run| {
+            run.get(rel).is_some_and(|e| {
+                e.metrics.bpe_tokens.is_some() && (!digest || e.metrics.symbols_digest.is_some())
+            })
+        })
     }
 
     /// BPE tokens of `rel` already known to this run, without reading the file.
@@ -444,8 +499,8 @@ impl AnalyzedFileCache {
     /// Symbols of `rel` (empty when unreadable).
     pub fn symbols(&self, rel: &str, deep: bool) -> Vec<String> {
         let need = Need {
-            bpe: false,
             symbols: Some(deep),
+            ..Need::default()
         };
         self.get(rel, need)
             .symbols_slot(deep)
@@ -664,6 +719,117 @@ mod tests {
             vec!["metrics_v1.json".to_string()],
             "atomic write leaves no tmp"
         );
+    }
+
+    fn digest_of(name: &str, source: &str) -> String {
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join(name), source).unwrap();
+        AnalyzedFileCache::new(repo.path()).symbols_digest(name)
+    }
+
+    #[test]
+    fn symbols_digest_sees_every_public_symbol() {
+        let many: String = (0..40).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
+        assert_ne!(
+            digest_of("a.rs", &many),
+            digest_of("a.rs", &many.replace("f39()", "f39(x: u8)")),
+            "40th function"
+        );
+        let method = "pub struct S;\nimpl S {\n    pub fn m(&self) {}\n}\n";
+        assert_ne!(
+            digest_of("a.rs", method),
+            digest_of("a.rs", &method.replace("m(&self)", "m(&mut self)")),
+            "public method"
+        );
+        let first: String = (0..12)
+            .map(|i| format!("def f{i}():\n    pass\n"))
+            .collect();
+        let late = format!("{first}{}def tail(a):\n    pass\n", "\n".repeat(200));
+        assert_ne!(
+            digest_of("a.py", &late),
+            digest_of("a.py", &late.replace("tail(a)", "tail(a, b)")),
+            "Python function after line 200 and the 10th symbol"
+        );
+        let class = "class A:\n    def run(self):\n        pass\n";
+        assert_ne!(
+            digest_of("a.py", class),
+            digest_of("a.py", &class.replace("run(self)", "run(self, x)")),
+            "Python method"
+        );
+        let after_one_liner =
+            "def one(): return 1\nclass A:\n    def run(self):  # note\n        pass\n";
+        assert_ne!(
+            digest_of("a.py", after_one_liner),
+            digest_of(
+                "a.py",
+                &after_one_liner.replace("run(self)", "run(self, x)")
+            ),
+            "method after a one-line function"
+        );
+        for (name, source) in [
+            ("a.ts", "export default function f(a) {}\n"),
+            ("a.go", "func Serve(a int) {}\n"),
+            (
+                "A.java",
+                "public class A {\n    public void run(int a) {}\n}\n",
+            ),
+        ] {
+            assert_ne!(
+                digest_of(name, source),
+                digest_of(name, &source.replace("(a", "(b").replace("int a", "int b")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn symbols_digest_ignores_bodies_comments_private_items_order_and_line_endings() {
+        let rust = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\n";
+        let base = digest_of("a.rs", rust);
+        assert_eq!(base.len(), 64);
+        for (what, changed) in [
+            ("body", rust.replace("    x\n}", "    x + 1\n}")),
+            ("comment", format!("// note\n{rust}")),
+            (
+                "private function",
+                rust.replace("hidden()", "hidden(y: u8)"),
+            ),
+            ("CRLF", rust.replace('\n', "\r\n")),
+        ] {
+            assert_eq!(base, digest_of("a.rs", &changed), "{what}");
+        }
+        assert_eq!(
+            digest_of("a.rs", "pub fn a() {}\npub fn b() {}\n"),
+            digest_of("a.rs", "pub fn b() {}\npub fn a() {}\n"),
+            "reordering"
+        );
+
+        let python = "def a(\n    x,\n):\n    return x\n\ndef _hidden():\n    pass\n";
+        let base = digest_of("a.py", python);
+        for (what, changed) in [
+            (
+                "nested function",
+                python.replace(
+                    "    return x",
+                    "    def inner():\n        pass\n    return x",
+                ),
+            ),
+            (
+                "private function",
+                python.replace("_hidden()", "_hidden(y)"),
+            ),
+            ("CRLF", python.replace('\n', "\r\n")),
+        ] {
+            assert_eq!(base, digest_of("a.py", &changed), "{what}");
+        }
+
+        for (name, source) in [
+            ("a.go", "func helper(a int) {}\n"),
+            ("a.ts", "function helper(a) {}\n"),
+            ("a.rs", "fn helper(a: u8) {}\n"),
+        ] {
+            assert_eq!(digest_of(name, source), "", "{name}");
+        }
     }
 
     #[test]

@@ -1,7 +1,47 @@
 use super::text::{apply_options, mask_code, signature_text, Flavor, LineRules};
 use super::{LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::extract_multiline_symbols;
+use crate::analysis::detector::{extract_multiline_symbols, extract_multiline_symbols_within};
 use crate::analysis::pack::CompressOptions;
+
+/// `source` without the lines of function bodies, so that nested definitions are not
+/// taken for public symbols.
+fn without_function_bodies(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut body_of: Option<usize> = None;
+    let mut signature_of: Option<usize> = None;
+    let mut open_brackets: i32 = 0;
+    for line in source.lines() {
+        let code = line.trim_start();
+        let indent = line.len() - code.len();
+        if signature_of.is_none() {
+            let filler = code.is_empty() || code.starts_with('#');
+            if body_of.is_some_and(|def| filler || indent > def) {
+                continue;
+            }
+            body_of = None;
+            if code.starts_with("def ") || code.starts_with("async def ") {
+                signature_of = Some(indent);
+                open_brackets = 0;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+        if signature_of.is_some() {
+            // A signature goes on while a bracket is open or the line is continued.
+            for c in code.chars() {
+                match c {
+                    '(' | '[' | '{' => open_brackets += 1,
+                    ')' | ']' | '}' => open_brackets -= 1,
+                    _ => {}
+                }
+            }
+            if open_brackets <= 0 && !code.ends_with('\\') {
+                body_of = signature_of.take();
+            }
+        }
+    }
+    out
+}
 
 /// Python: top-level `def`/`class` signatures; compression normalizes whitespace.
 pub struct PythonAdapter;
@@ -17,6 +57,11 @@ impl LanguageAdapter for PythonAdapter {
 
     fn extract_symbols(&self, source: &str) -> Vec<String> {
         extract_multiline_symbols(source, "py", false)
+    }
+
+    fn extract_all_symbols(&self, source: &str, _ext: &str) -> Vec<String> {
+        let outside = without_function_bodies(source);
+        extract_multiline_symbols_within(&outside, "py", usize::MAX, usize::MAX)
     }
 
     fn compress_source(&self, source: &str) -> String {

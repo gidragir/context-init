@@ -2137,14 +2137,40 @@ pub(crate) fn compute_symbols(path: &str, content: &str, deep: bool) -> Vec<Stri
     extract_multiline_symbols(content, &ext, deep)
 }
 
+/// Every public symbol of a file, with the fallbacks of [`compute_symbols`] and no limits.
+/// The result does not depend on line endings.
+pub(crate) fn all_public_symbols(path: &str, content: &str) -> Vec<String> {
+    let content = content.replace("\r\n", "\n");
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if let Some(adapter) = crate::analysis::lang::adapter_for_ext(&ext) {
+        let syms = adapter.extract_all_symbols(&content, &ext);
+        if !syms.is_empty() {
+            return syms;
+        }
+    }
+    extract_multiline_symbols_within(&content, &ext, usize::MAX, usize::MAX)
+}
+
 pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
+    extract_rust_symbols_within(content, deep, if deep { 30 } else { 10 })
+}
+
+/// Public items of Rust `content`, with `members` (trait and impl methods) on request;
+/// stops after the item that reaches `max_symbols`.
+pub(crate) fn extract_rust_symbols_within(
+    content: &str,
+    members: bool,
+    max_symbols: usize,
+) -> Vec<String> {
     let mut symbols = Vec::new();
     let file = match syn::parse_file(content) {
         Ok(f) => f,
         Err(_) => return Vec::new(),
     };
-
-    let max_symbols = if deep { 30 } else { 10 };
 
     for item in file.items {
         if item_attrs(&item).is_some_and(has_cfg_test) {
@@ -2204,7 +2230,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                             symbols.push(sanitized);
                         }
                     }
-                    if deep {
+                    if members {
                         for trait_item in &t.items {
                             if let syn::TraitItem::Fn(trait_fn) = trait_item {
                                 let sig = &trait_fn.sig;
@@ -2251,7 +2277,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     }
                 }
             }
-            syn::Item::Impl(imp) if deep => {
+            syn::Item::Impl(imp) if members => {
                 for item in &imp.items {
                     if let syn::ImplItem::Fn(method) = item {
                         if is_syn_pub(&method.vis) {
@@ -2359,9 +2385,19 @@ fn normalize_signature_whitespace(s: &str) -> String {
 }
 
 pub fn extract_multiline_symbols(content: &str, ext: &str, deep: bool) -> Vec<String> {
-    let mut symbols = Vec::new();
     let max_lines = if deep { usize::MAX } else { 200 };
     let max_symbols = if deep { 30 } else { 10 };
+    extract_multiline_symbols_within(content, ext, max_lines, max_symbols)
+}
+
+/// Public signatures in the first `max_lines` lines of `content`, at most `max_symbols`.
+pub(crate) fn extract_multiline_symbols_within(
+    content: &str,
+    ext: &str,
+    max_lines: usize,
+    max_symbols: usize,
+) -> Vec<String> {
+    let mut symbols = Vec::new();
 
     let lines: Vec<&str> = content.lines().take(max_lines).collect();
     let mut idx = 0;

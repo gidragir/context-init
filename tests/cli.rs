@@ -1,5 +1,8 @@
 //! End-to-end tests of the `context-init` binary with an isolated HOME/XDG environment.
 
+#[path = "../crates/ci-core/src/analysis/detector/metadata_fixture.rs"]
+mod metadata_fixture;
+
 use ci_mcp::{ContextInitServer, McpTaskParams};
 use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
@@ -313,11 +316,9 @@ fn cli_pack_files_filter_and_validation() {
     assert!(ok.status.success(), "{}{}", stdout(&ok), stderr(&ok));
 }
 
-#[test]
-fn cli_pack_reaches_every_file_of_a_large_subsystem() {
-    let sb = Sandbox::new("pack_many");
-    sb.write_fixture();
-    let dir = sb.project().join("manyfiles");
+/// `manyfiles/`: 20 source files, more than `key_files` holds.
+fn write_many_files(root: &Path) {
+    let dir = root.join("manyfiles");
     fs::create_dir_all(&dir).unwrap();
     for i in 0..20 {
         fs::write(
@@ -326,6 +327,89 @@ fn cli_pack_reaches_every_file_of_a_large_subsystem() {
         )
         .unwrap();
     }
+}
+
+/// Commits the project, builds its base and commits that too; `check` is then clean.
+fn init_committed(sb: &Sandbox) {
+    let root = sb.project();
+    sb.git_in(&root, &["init", "-q"]);
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "sources"]);
+    let init = sb.run(&["init", ".", "--compact"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "base"]);
+    assert_clean_check(sb);
+}
+
+fn assert_clean_check(sb: &Sandbox) {
+    let check = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        check.status.success(),
+        "{}{}",
+        stdout(&check),
+        stderr(&check)
+    );
+}
+
+fn assert_drift_in(sb: &Sandbox, subsystem: &str) {
+    let check = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert_eq!(check.status.code(), Some(1), "{}", stdout(&check));
+    assert!(stdout(&check).contains(subsystem), "{}", stdout(&check));
+}
+
+#[test]
+fn cli_check_reports_a_public_symbol_change_in_any_subsystem_file() {
+    let sb = Sandbox::new("digest_drift");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    fs::write(
+        sb.project().join("manyfiles/a8.rs"),
+        "pub fn many_8() {}\nfn hidden() -> u8 {\n    1\n}\n",
+    )
+    .unwrap();
+    init_committed(&sb);
+
+    fs::write(
+        sb.project().join("manyfiles/a8.rs"),
+        "pub fn many_8() {}\nfn hidden() -> u8 {\n    2\n}\n",
+    )
+    .unwrap();
+    assert_clean_check(&sb);
+
+    fs::write(sb.project().join("manyfiles/a9.rs"), "pub struct ZZ;\n").unwrap();
+    assert_drift_in(&sb, "manyfiles");
+
+    let update = sb.run(&["update", ".", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert_clean_check(&sb);
+    sb.git_in(&sb.project(), &["add", "-A"]);
+    sb.git_in(&sb.project(), &["commit", "-q", "-m", "change"]);
+    let again = sb.run(&["update", ".", "--compact"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn cli_check_reports_a_public_symbol_change_in_a_large_metadata_subsystem() {
+    let sb = Sandbox::new("digest_drift_1c");
+    fs::create_dir_all(sb.project()).unwrap();
+    metadata_fixture::write_billing_project(&sb.project());
+    init_committed(&sb);
+
+    fs::write(
+        sb.project().join("src/Catalogs/In19/ManagerModule.bsl"),
+        "Function Release() Export\n    Return 1;\nEndFunction\n",
+    )
+    .unwrap();
+    assert_drift_in(&sb, "subsystem_billing");
+}
+
+#[test]
+fn cli_pack_reaches_every_file_of_a_large_subsystem() {
+    let sb = Sandbox::new("pack_many");
+    sb.write_fixture();
+    write_many_files(&sb.project());
     assert!(sb.run(&["init", ".", "--compact"]).status.success());
     let one = sb.run(&["pack", "manyfiles", ".", "--files", "manyfiles/a9.rs"]);
     assert!(one.status.success(), "{}{}", stdout(&one), stderr(&one));

@@ -1097,6 +1097,7 @@ fn merge_detected(existing: &mut SubsystemInfo, new_sub: &SubsystemInfo) {
     existing.entrypoints = new_sub.entrypoints.clone();
     existing.key_files = new_sub.key_files.clone();
     existing.key_symbols = new_sub.key_symbols.clone();
+    existing.symbols_digest = new_sub.symbols_digest.clone();
     existing.test_command = new_sub.test_command.clone();
     existing.tokens = new_sub.tokens;
     existing.parent = new_sub.parent.clone();
@@ -1725,6 +1726,7 @@ mod tests {
             entrypoints: Vec::new(),
             key_files: Vec::new(),
             key_symbols: Vec::new(),
+            symbols_digest: None,
             tags: vec!["core".to_string()],
             test_command: None,
             tokens: 100,
@@ -1829,6 +1831,7 @@ mod tests {
             entrypoints: Vec::new(),
             key_files: Vec::new(),
             key_symbols: Vec::new(),
+            symbols_digest: None,
             tags: Vec::new(),
             test_command: None,
             tokens: 1,
@@ -2692,6 +2695,35 @@ mod tests {
         .unwrap();
         assert_eq!(n, 1);
         id
+    }
+
+    #[test]
+    fn update_adds_the_symbols_digest_to_an_index_without_one() {
+        let root = quiet_root("digest_upgrade");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let l0 = kd.join("L0_index.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&l0).unwrap()).unwrap();
+        for sub in json["subsystems"].as_array_mut().unwrap() {
+            sub.as_object_mut().unwrap().remove("symbols_digest");
+        }
+        fs::write(&l0, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
+        let has_digest = || {
+            L0Index::load_from_file(&l0)
+                .unwrap()
+                .subsystems
+                .iter()
+                .any(|s| s.symbols_digest.is_some())
+        };
+        assert!(!has_digest());
+
+        assert!(!plan(&analysis, &subs, &kd).is_empty());
+        update(&analysis, &subs, &kd, None).unwrap();
+        assert!(has_digest());
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

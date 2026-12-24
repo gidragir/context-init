@@ -257,12 +257,13 @@ fn load_objects(root: &Path, files: &[String]) -> Vec<(String, MdoObject)> {
     out
 }
 
-fn subsystem_file(root: &Path, rel: &str, entrypoint: bool) -> SubsystemFile {
-    let lines = fs::read_to_string(root.join(rel)).map_or(0, |t| t.lines().count());
+/// A file of a metadata module. Its `lines` stay `0`: the key files of these modules are
+/// picked by path, so the file is not read.
+fn subsystem_file(rel: &str, entrypoint: bool) -> SubsystemFile {
     SubsystemFile {
         path: rel.to_string(),
         is_entrypoint: entrypoint,
-        lines,
+        lines: 0,
     }
 }
 
@@ -318,7 +319,7 @@ pub(crate) fn discover_mdo_subsystems(root: &Path, files: &[String]) -> Vec<Disc
             entrypoints: entry.map(|e| vec![e.to_string()]).unwrap_or_default(),
             files: rels
                 .iter()
-                .map(|r| subsystem_file(root, r, Some(r.as_str()) == entry))
+                .map(|r| subsystem_file(r, Some(r.as_str()) == entry))
                 .collect(),
             key_files,
             symbols,

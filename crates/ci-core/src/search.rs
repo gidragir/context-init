@@ -286,6 +286,7 @@ mod tests {
             entrypoints: Vec::new(),
             key_files: Vec::new(),
             key_symbols: symbols.iter().map(|s| s.to_string()).collect(),
+            symbols_digest: None,
             tags: Vec::new(),
             test_command: None,
             tokens: 1,

@@ -306,6 +306,7 @@ mod tests {
                 key_files: vec![],
                 files: vec![],
                 key_symbols: vec![],
+                symbols_digest: None,
                 test_command: None,
                 tokens: 0,
                 parent: None,

@@ -291,6 +291,10 @@ pub struct SubsystemInfo {
     pub files: Vec<SubsystemFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_symbols: Vec<String>,
+    /// Digest of the public symbols of all non-test source files, so a change outside
+    /// `key_symbols` is seen as drift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbols_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command: Option<String>,
     /// BPE token count of the subsystem sources; in memory only (split decisions), never

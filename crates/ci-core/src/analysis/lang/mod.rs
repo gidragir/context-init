@@ -43,6 +43,11 @@ pub trait LanguageAdapter: Send + Sync {
     fn extensions(&self) -> &'static [&'static str];
     /// Exported / public signatures of `source`.
     fn extract_symbols(&self, source: &str) -> Vec<String>;
+    /// Every public signature of a file with extension `ext`, without line or symbol limits.
+    fn extract_all_symbols(&self, source: &str, ext: &str) -> Vec<String> {
+        let _ = ext;
+        self.extract_symbols(source)
+    }
     /// `source` with bodies elided, keeping signatures, directives and comments.
     fn compress_source(&self, source: &str) -> String;
     /// `(name, full text)` of every method / function in `source`, in file order.

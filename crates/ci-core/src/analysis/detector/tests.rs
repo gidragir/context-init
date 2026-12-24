@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "metadata_fixture.rs"]
+mod metadata_fixture;
+
 /// [`discover_subsystems`] over the default scope of `root`.
 fn discover_in(
     root: &Path,
@@ -1994,34 +1997,7 @@ fn test_split_root_src_packs_nested_src_once() {
 #[test]
 fn metadata_project_loses_no_file_beyond_the_key_files() {
     let dir = tempfile::tempdir().unwrap();
-    let mut expected = BTreeSet::new();
-    let mut write = |rel: String, text: String| {
-        let path = dir.path().join(&rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        expected.insert(rel);
-    };
-    let mut content = String::new();
-    for prefix in ["In", "Out"] {
-        for i in 0..20 {
-            let name = format!("{prefix}{i:02}");
-            write(
-                format!("src/Catalogs/{name}/{name}.mdo"),
-                format!("<m:Catalog xmlns:m=\"urn:x\"><name>{name}</name></m:Catalog>"),
-            );
-            write(
-                format!("src/Catalogs/{name}/ManagerModule.bsl"),
-                "Function Version() Export\n    Return 1;\nEndFunction\n".to_string(),
-            );
-            if prefix == "In" {
-                content.push_str(&format!("<content>Catalog.{name}</content>"));
-            }
-        }
-    }
-    write(
-        "src/Subsystems/Billing/Billing.mdo".to_string(),
-        format!("<m:Subsystem xmlns:m=\"urn:x\"><name>Billing</name>{content}</m:Subsystem>"),
-    );
+    let expected = metadata_fixture::write_billing_project(dir.path());
 
     let analysis = super::analyze_project(dir.path(), false, false).unwrap();
     let modules = &analysis.detected_modules;

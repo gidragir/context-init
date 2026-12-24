@@ -3,7 +3,7 @@ use super::text::{
     SpanRules,
 };
 use super::{LanguageAdapter, SymbolSpan, ELIDED_BODY};
-use crate::analysis::detector::extract_multiline_symbols;
+use crate::analysis::detector::{extract_multiline_symbols, extract_multiline_symbols_within};
 use crate::analysis::pack::CompressOptions;
 
 /// Lexical brace-matching adapter for TypeScript, JavaScript, Kotlin, Java, Go, C#, etc.
@@ -32,6 +32,21 @@ impl LanguageAdapter for BraceLangAdapter {
             }
         }
         Vec::new()
+    }
+
+    fn extract_all_symbols(&self, source: &str, ext: &str) -> Vec<String> {
+        // The rules are chosen by extension, so that private declarations of one language
+        // are not picked up by the rules of another.
+        let all = |rules| extract_multiline_symbols_within(source, rules, usize::MAX, usize::MAX);
+        match ext {
+            "go" => all("go"),
+            "java" | "cs" => all(""),
+            _ => {
+                let mut exports = all("");
+                exports.retain(|s| s.starts_with("export "));
+                exports
+            }
+        }
     }
 
     fn compress_with(&self, source: &str, ext: &str, opts: &CompressOptions) -> String {

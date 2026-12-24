@@ -1,6 +1,6 @@
 use super::text::{apply_options, brace_spans, mask_code, Flavor, LineRules, SpanRules};
 use super::{LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::extract_rust_symbols;
+use crate::analysis::detector::{extract_rust_symbols, extract_rust_symbols_within};
 use crate::analysis::pack::{
     compress_code, compress_rust_ast, compress_rust_ast_with, CompressOptions,
 };
@@ -19,6 +19,10 @@ impl LanguageAdapter for RustAdapter {
 
     fn extract_symbols(&self, source: &str) -> Vec<String> {
         extract_rust_symbols(source, false)
+    }
+
+    fn extract_all_symbols(&self, source: &str, _ext: &str) -> Vec<String> {
+        extract_rust_symbols_within(source, true, usize::MAX)
     }
 
     fn compress_source(&self, source: &str) -> String {

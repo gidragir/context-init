@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::analysis::cache::AnalyzedFileCache;
+use crate::analysis::cache::{sha256_hex, AnalyzedFileCache};
 use crate::analysis::detector;
 use crate::analysis::ProjectAnalysis;
 use crate::storage::SubsystemInfo;
@@ -24,6 +24,7 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
             key_files: analysis.root_entrypoints.clone(),
             files: Vec::new(),
             key_symbols: Vec::new(),
+            symbols_digest: None,
             test_command: analysis.commands.test.clone(),
             tokens: 0,
             parent: None,
@@ -83,6 +84,7 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
                 key_files: m.key_files.clone(),
                 files: m.files.clone(),
                 key_symbols: m.symbols.clone(),
+                symbols_digest: None,
                 test_command: m.test_cmd.clone(),
                 tokens: 0,
                 parent: m.parent.clone(),
@@ -98,16 +100,23 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
         // through the same cache, which also persists them for the next run.
         Some(cache) => {
             let paths: BTreeSet<&str> = subsystems.iter().flat_map(|s| token_paths(s)).collect();
-            prefetch_bpe_tokens(cache, &paths.into_iter().collect::<Vec<_>>());
+            let digested: BTreeSet<&str> =
+                subsystems.iter().flat_map(|s| digest_paths(s)).collect();
+            prefetch(cache, &paths.into_iter().collect::<Vec<_>>(), &|p| {
+                digested.contains(p)
+            });
             for sub in &mut subsystems {
                 sub.tokens = subsystem_tokens_cached(cache, sub);
+                sub.symbols_digest = subsystem_digest(cache, sub);
             }
             let _ = cache.save();
             cache.release_contents();
         }
         None => {
+            let cache = AnalyzedFileCache::new(&analysis.root_dir);
             for sub in &mut subsystems {
                 sub.tokens = subsystem_tokens(&analysis.root_dir, sub);
+                sub.symbols_digest = subsystem_digest(&cache, sub);
             }
         }
     }
@@ -123,12 +132,48 @@ fn token_paths(sub: &SubsystemInfo) -> Vec<&str> {
     }
 }
 
+/// Non-test source files of a subsystem, whose public symbols make up its digest.
+fn digest_paths(sub: &SubsystemInfo) -> BTreeSet<&str> {
+    sub.files
+        .iter()
+        .map(|f| f.path.as_str())
+        .filter(|p| {
+            let ext = Path::new(p).extension().and_then(|e| e.to_str());
+            ext.is_some_and(|e| {
+                detector::SOURCE_CODE_EXTENSIONS.contains(&e.to_lowercase().as_str())
+            }) && !detector::is_test_path(p)
+        })
+        .collect()
+}
+
+/// Short hash over the per-file symbol digests; `None` when no file has public symbols.
+fn subsystem_digest(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> Option<String> {
+    let mut lines = String::new();
+    for path in digest_paths(sub) {
+        let digest = cache.symbols_digest(path);
+        if !digest.is_empty() {
+            lines.push_str(&format!("{path}\0{digest}\n"));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let mut hash = sha256_hex(lines.as_bytes());
+    hash.truncate(16);
+    Some(hash)
+}
+
 /// Counts the BPE tokens of `paths` not yet known to `cache` on all cores.
 pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str]) {
+    prefetch(cache, paths, &|_| false);
+}
+
+/// [`prefetch_bpe_tokens`] that also computes the symbols digest of the `digested` paths.
+fn prefetch(cache: &AnalyzedFileCache, paths: &[&str], digested: &(dyn Fn(&str) -> bool + Sync)) {
     let missing: Vec<&str> = paths
         .iter()
         .copied()
-        .filter(|p| cache.cached_bpe_tokens(p).is_none())
+        .filter(|p| !cache.is_prefetched(p, digested(p)))
         .collect();
     if missing.len() < 2 {
         return;
@@ -139,7 +184,7 @@ pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str]) {
         for part in missing.chunks(chunk) {
             scope.spawn(move || {
                 for p in part {
-                    cache.bpe_tokens(p);
+                    cache.prefetch(p, digested(p));
                 }
             });
         }
