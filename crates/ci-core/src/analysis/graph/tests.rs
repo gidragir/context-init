@@ -11,7 +11,7 @@ fn data(path: &str, source: &str) -> FileGraphData {
         .replace("{ pub fn ", "{\npub fn ")
         .replace("} fn ", "}\nfn ")
         .replace("} }", "}\n}");
-    file_data(path, &source, "rs", adapter).unwrap()
+    file_data(path, &source, "rs", adapter, None).unwrap()
 }
 
 fn graph(files: &[(&str, &str)]) -> SymbolGraph {
@@ -450,4 +450,161 @@ fn a_reexport_is_not_dropped() {
         "f::hit()",
         "a::x::hit",
     );
+}
+
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+/// `from>file` of every edge.
+fn targets(g: &SymbolGraph) -> Vec<String> {
+    let edge = |e: &GraphEdge| format!("{}>{}", label(g, e.from), g.nodes()[e.to].file);
+    g.edges().iter().map(edge).collect()
+}
+
+const CONFIG: &str =
+    "pub struct Config;\nimpl Config {\n    pub fn new() {}\n    pub fn load(&self) {}\n}\n";
+
+#[test]
+fn imports_and_written_paths_choose_the_target() {
+    let run = "pub fn run() {}\n";
+    let get = format!("{CONFIG}pub fn get() -> Config {{ Config }}\n");
+    let top = format!("{CONFIG}fn top() {{\n    crate::a::get().load();\n}}\n");
+    let written = format!(
+        "mod b;\nuse b::Config as Other;\n{CONFIG}fn top() {{\n    b::Config::new();\n    Other::new();\n    Config::new();\n}}\n"
+    );
+    let table: [(Files, &[&str]); 7] = [
+        // Two imports of one name in one block: cfg twins.
+        (
+            &[
+                ("src/lib.rs", "use unix::run;\nuse windows::run;\nfn top() {\n    run();\n}\n"),
+                ("src/unix.rs", run),
+                ("src/windows.rs", run),
+            ],
+            &[],
+        ),
+        // An import inside a block is for that block only, and wins over the module there.
+        (
+            &[
+                (
+                    "src/lib.rs",
+                    "use a::run;\nfn top() {\n    run();\n}\nmod inner {\n    use crate::b::run;\n    fn deep() {\n        run();\n    }\n}\n",
+                ),
+                ("src/a.rs", run),
+                ("src/b.rs", run),
+            ],
+            &["top>src/a.rs", "deep>src/b.rs"],
+        ),
+        (
+            &[(
+                "src/lib.rs",
+                "fn run() {}\nmod outer {\n    pub fn run() {}\n    mod inner {\n        use super::run;\n        fn deep() {\n            run();\n        }\n    }\n}\n",
+            )],
+            &["deep>src/lib.rs"],
+        ),
+        // A type is read with the imports of the place that wrote it.
+        (
+            &[("src/a.rs", &get), ("src/b.rs", &top)],
+            &["top>src/a.rs", "top>src/a.rs"],
+        ),
+        (
+            &[("src/lib.rs", &written), ("src/b.rs", CONFIG)],
+            &["top>src/b.rs", "top>src/b.rs", "top>src/lib.rs"],
+        ),
+        // A head that only names a module elsewhere is not evidence.
+        (
+            &[
+                ("a/src/deep/util.rs", "pub fn go() {}\n"),
+                ("b/src/lib.rs", "fn top() {\n    util::go();\n}\n"),
+            ],
+            &[],
+        ),
+        // A project impl for an external type.
+        (
+            &[(
+                "src/lib.rs",
+                "use std::path::PathBuf;\ntrait Shout {\n    fn shout(&self) {}\n}\nimpl Shout for PathBuf {\n    fn shout(&self) {}\n}\nfn top(p: PathBuf) {\n    p.shout();\n}\n",
+            )],
+            &["top>src/lib.rs"],
+        ),
+    ];
+    for (files, want) in table {
+        assert_eq!(targets(&graph(files)), want, "{files:?}");
+    }
+}
+
+#[test]
+fn a_call_is_dropped_only_on_evidence() {
+    // The call in `top`, and whether the caller of `symbol` must be listed or counted.
+    let table = [
+        (
+            "fn top(v: Vec<u8>) {\n    v.twice();\n}",
+            "Ext::twice",
+            true,
+        ),
+        ("fn top(h: Holder) {\n    h.twice();\n}", "Ext::twice", true),
+        (
+            "fn top(h: Holder) {\n    h.clone();\n}",
+            "Ext::clone",
+            false,
+        ),
+        ("fn top(v: Vec<u8>) {\n    v.hit();\n}", "Aa::hit", false),
+        ("fn top() {\n    clap::hit();\n}", "hit", false),
+    ];
+    for (top, symbol, listed) in table {
+        let source = format!(
+            "trait Ext {{\n    fn twice(&self) {{}}\n    fn clone(&self) {{}}\n}}\nstruct Holder;\nstruct Aa;\nimpl Aa {{\n    fn hit(&self) {{}}\n}}\nfn hit() {{}}\n{top}\n"
+        );
+        let answer = ask(
+            &graph(&[("src/lib.rs", &source)]),
+            symbol,
+            QueryMode::Callers,
+            1,
+            0.6,
+        );
+        let found = answer
+            .matches
+            .iter()
+            .any(|m| !m.hops.is_empty() || m.hidden > 0);
+        assert_eq!(found, listed, "{top}");
+    }
+}
+
+#[test]
+fn packages_are_named_by_their_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\n[lib]\nname = \"my_crate\"\n",
+        ),
+        (
+            "src/util.rs",
+            "pub fn go() {}\npub struct Command;\nimpl Command {\n    pub fn new() {}\n}\n",
+        ),
+        (
+            "src/cli.rs",
+            "use clap::Command;\nfn top() {\n    Command::new();\n}\n",
+        ),
+        ("tests/t.rs", "fn t() {\n    my_crate::util::go();\n}\n"),
+        (
+            "crates/searcher/Cargo.toml",
+            "[package]\nname = \"grep-searcher\"\n",
+        ),
+        ("crates/searcher/src/lib.rs", "pub fn scan() {}\n"),
+        (
+            "crates/cli/src/main.rs",
+            "fn main() {\n    grep_searcher::scan();\n}\n",
+        ),
+    ];
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let g = SymbolGraph::build(dir.path(), &files.map(|f| f.0.to_string()), None);
+    assert_eq!(
+        targets(&g),
+        ["main>crates/searcher/src/lib.rs", "t>src/util.rs"]
+    );
+    let scan = g.nodes().iter().find(|n| n.name == "scan").unwrap();
+    assert_eq!(scan.module, ["grep_searcher"]);
 }

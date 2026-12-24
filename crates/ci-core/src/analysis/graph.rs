@@ -19,6 +19,10 @@ pub struct RawImport {
     pub path: Vec<String>,
     pub name: String,
     pub alias: Option<String>,
+    /// The first and last line of the block the `use` stands in; all lines at the top level.
+    pub lines: (usize, usize),
+    /// The inline modules around it.
+    pub inline: Vec<String>,
 }
 
 /// How a symbol is used.
@@ -85,6 +89,7 @@ pub struct TypeFact {
     pub span: Option<usize>,
     pub name: String,
     pub ty: String,
+    pub line: usize,
 }
 
 /// Everything the symbol graph takes from one file.
@@ -123,6 +128,8 @@ pub struct SymbolNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileGraphData {
     pub rel_path: String,
+    /// The crate, then the modules.
+    pub module: Vec<String>,
     pub nodes: Vec<SymbolNode>,
     /// Type and trait of each trait implementation.
     pub impls: Vec<(String, String)>,
@@ -282,17 +289,33 @@ impl SymbolGraph {
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
         // More parts than workers would not help: a part is small next to a thread.
         let chunk = sources.len().div_ceil(workers).max(1);
+        let manifest_text = |path: &str| {
+            let safe = is_safe_source(root, &canonical_root, path);
+            safe.then(|| std::fs::read_to_string(root.join(path)).ok())
+                .flatten()
+        };
+        let mut packages: HashMap<&str, Option<String>> = HashMap::new();
+        for &(path, ..) in &sources {
+            if let Some(dir) = package_dir(path) {
+                let read = || package_name(&manifest_text(&format!("{dir}Cargo.toml"))?);
+                packages.entry(dir).or_insert_with(read);
+            }
+        }
         let read: Vec<(&str, Option<FileGraphData>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = sources
                 .chunks(chunk)
                 .map(|part| {
-                    let canonical_root = &canonical_root;
+                    let (canonical_root, packages) = (&canonical_root, &packages);
                     scope.spawn(move || {
                         let data = part.iter().map(|&(path, ext, adapter)| {
                             let data = is_safe_source(root, canonical_root, path)
                                 .then(|| std::fs::read_to_string(root.join(path)).ok())
                                 .flatten()
-                                .and_then(|s| resolve::file_data(path, &s, ext, adapter));
+                                .and_then(|s| {
+                                    let package =
+                                        package_dir(path).and_then(|d| packages[d].as_deref());
+                                    resolve::file_data(path, &s, ext, adapter, package)
+                                });
                             (ext, data)
                         });
                         data.collect::<Vec<_>>()
@@ -544,6 +567,25 @@ impl SymbolGraph {
             trait_callers,
         }
     }
+}
+
+/// The directory, with its slash, whose manifest names the crate of `path`.
+fn package_dir(path: &str) -> Option<&str> {
+    let mut at = 0;
+    for part in path.split('/') {
+        if matches!(part, "src" | "tests" | "benches" | "examples") {
+            return Some(&path[..at]);
+        }
+        at += part.len() + 1;
+    }
+    None
+}
+
+/// The crate name that a manifest declares.
+fn package_name(manifest: &str) -> Option<String> {
+    let manifest: toml::Table = toml::from_str(manifest).ok()?;
+    let name = |table| manifest.get(table)?.get("name")?.as_str();
+    Some(name("lib").or_else(|| name("package"))?.replace('-', "_"))
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
-    AmbiguousRef, FileGraphData, GraphEdge, Receiver, RefTarget, ResolutionTier, Root, Step,
-    SymbolNode, UnresolvedRef,
+    AmbiguousRef, FileGraphData, GraphEdge, RawImport, Receiver, RefTarget, ResolutionTier, Root,
+    Step, SymbolNode, UnresolvedRef,
 };
 use crate::analysis::lang::{symbol_name, LanguageAdapter, SymbolSpan};
 
@@ -35,6 +35,10 @@ fn listed(list: &str, name: &str) -> bool {
     list.split_whitespace().any(|w| w == name)
 }
 
+/// Methods that a type gets without writing them: derived, or from a blanket implementation.
+const DERIVED: &str = "\
+    clone clone_from cmp partial_cmp eq ne hash fmt default to_string to_owned into try_into";
+
 /// Methods that give the type they are called on.
 const KEEP: &str = "\
     as_deref as_deref_mut as_mut as_ref by_ref chain clone cloned context copied filter \
@@ -47,11 +51,12 @@ pub(super) fn file_data(
     source: &str,
     ext: &str,
     adapter: &dyn LanguageAdapter,
+    package: Option<&str>,
 ) -> Option<FileGraphData> {
     let spans = adapter.extract_symbol_spans(source, ext);
     let mut refs = adapter.extract_references(source, ext, &spans)?;
     let lines: Vec<&str> = source.lines().collect();
-    let module = module_of(rel_path);
+    let module = module_of(rel_path, package);
     let test_file = rel_path
         .split('/')
         .any(|c| matches!(c, "tests" | "benches" | "tests.rs"));
@@ -127,6 +132,7 @@ pub(super) fn file_data(
     }
     Some(FileGraphData {
         rel_path: rel_path.to_string(),
+        module,
         nodes,
         impls,
         refs,
@@ -134,13 +140,14 @@ pub(super) fn file_data(
 }
 
 /// The crate (the directory before `src`) and the module path of a file.
-fn module_of(path: &str) -> Vec<String> {
+fn module_of(path: &str, package: Option<&str>) -> Vec<String> {
     let parts: Vec<&str> = path.split('/').collect();
     let stem = |p: &str| p.trim_end_matches(".rs").replace('-', "_");
     let last = parts.len() - 1;
+    let named = |dir: &str| package.map_or_else(|| stem(dir), str::to_string);
     let (krate, rest) = match parts.iter().position(|p| *p == "src") {
-        Some(0) => ("crate".to_string(), &parts[1..]),
-        Some(i) => (stem(parts[i - 1]), &parts[i + 1..]),
+        Some(0) => (named("crate"), &parts[1..]),
+        Some(i) => (named(parts[i - 1]), &parts[i + 1..]),
         None if parts[last] == "mod.rs" && last > 0 => (stem(parts[last - 1]), &parts[..0]),
         None => (stem(parts[last]), &parts[..0]),
     };
@@ -250,35 +257,56 @@ enum Found {
     Nothing,
 }
 
-#[derive(Default)]
 struct File<'a> {
-    module: Vec<String>,
-    /// Name or alias -> the imported path.
-    imports: HashMap<&'a str, Vec<String>>,
+    /// Name or alias -> the `use` items of that name.
+    imports: HashMap<&'a str, Vec<&'a RawImport>>,
     has_glob: bool,
     subsystem: Option<String>,
+}
+
+/// The place a path or a type is written at.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    file: usize,
+    line: usize,
+    module: &'a [String],
+}
+
+/// Where the first segment of a path leads.
+#[derive(PartialEq)]
+enum Head {
+    Ours,
+    /// Only the name of a module that is not visible from here.
+    Elsewhere,
+    External,
 }
 
 /// Lookup tables over all declarations.
 #[derive(Default)]
 struct Resolver<'a> {
     nodes: &'a [SymbolNode],
+    data: &'a [FileGraphData],
     files: Vec<File<'a>>,
     file_of: Vec<usize>,
     /// Functions and values outside `impl` and `trait`, by name.
     free: HashMap<&'a str, Vec<usize>>,
+    /// The same by file, module and name.
+    scoped: HashMap<(usize, &'a [String], &'a str), Vec<usize>>,
     /// Functions and values by owner and name.
     owned: HashMap<(&'a str, &'a str), Vec<usize>>,
     methods: HashMap<&'a str, Vec<usize>>,
+    /// Methods of traits and of their implementations.
+    trait_methods: HashSet<&'a str>,
     /// How many structs, enums and unions have the name.
     types: HashMap<&'a str, usize>,
-    /// Names of types and traits that the project declares or implements something for.
-    known: HashSet<&'a str>,
+    /// Names of the types and traits that the project declares.
+    declared: HashSet<&'a str>,
     traits: HashMap<&'a str, BTreeSet<&'a str>>,
-    crates: HashSet<String>,
-    module_names: HashSet<String>,
-    /// Field types by struct and field.
-    fields: HashMap<(&'a str, &'a str), Vec<(usize, &'a str)>>,
+    /// Every module with its parents, and their names.
+    modules: HashSet<&'a [String]>,
+    module_names: HashSet<&'a str>,
+    /// Field types by struct and field, with the place that wrote them.
+    fields: HashMap<(&'a str, &'a str), Vec<(Site<'a>, &'a str)>>,
     /// Result types of functions, types of values.
     results: HashMap<usize, &'a str>,
     /// The answer for a method name on a receiver of unknown type.
@@ -286,22 +314,27 @@ struct Resolver<'a> {
 }
 
 /// Edges and ambiguous references of `files`, whose nodes are `nodes` in the same order.
-pub(super) fn resolve(
-    nodes: &[SymbolNode],
-    files: &[FileGraphData],
+pub(super) fn resolve<'a>(
+    nodes: &'a [SymbolNode],
+    files: &'a [FileGraphData],
     subsystem_of: impl Fn(&str) -> Option<String>,
 ) -> (Vec<GraphEdge>, Vec<AmbiguousRef>) {
     let mut r = Resolver {
         nodes,
+        data: files,
         ..Resolver::default()
     };
+    let traits: HashSet<&str> = nodes
+        .iter()
+        .filter(|n| n.kind == "trait")
+        .map(|n| n.name.as_str())
+        .collect();
     for (i, n) in nodes.iter().enumerate() {
-        r.known.extend(n.owner.as_deref());
         if matches!(
             n.kind.as_str(),
             "struct" | "enum" | "union" | "trait" | "type"
         ) {
-            r.known.insert(&n.name);
+            r.declared.insert(&n.name);
         }
         match (n.kind.as_str(), &n.owner) {
             ("fn" | "const" | "static", None) => r.free.entry(&n.name).or_default().push(i),
@@ -309,6 +342,9 @@ pub(super) fn resolve(
                 r.owned.entry((owner, &n.name)).or_default().push(i);
                 if n.kind == "fn" {
                     r.methods.entry(&n.name).or_default().push(i);
+                    if n.trait_name.is_some() || traits.contains(owner.as_str()) {
+                        r.trait_methods.insert(&n.name);
+                    }
                 }
             }
             ("struct" | "enum" | "union", _) => *r.types.entry(&n.name).or_default() += 1,
@@ -319,34 +355,47 @@ pub(super) fn resolve(
         let offset = r.file_of.len();
         r.file_of.resize(offset + data.nodes.len(), f);
         let mut file = File {
-            module: module_of(&data.rel_path),
             imports: HashMap::new(),
+            has_glob: false,
             subsystem: subsystem_of(&data.rel_path),
-            ..File::default()
         };
         for import in &data.refs.imports {
             if import.name == "*" {
                 file.has_glob = true;
                 continue;
             }
-            let mut path = import.path.clone();
-            path.push(import.name.clone());
             let known_as = import.alias.as_deref().unwrap_or(&import.name);
-            file.imports.insert(known_as, path);
+            file.imports.entry(known_as).or_default().push(import);
         }
-        r.crates.extend(file.module.first().cloned());
-        r.module_names.extend(file.module.iter().cloned());
-        r.module_names
-            .extend(data.nodes.iter().flat_map(|n| n.module.iter().cloned()));
+        let modules = data.nodes.iter().map(|n| &n.module);
+        for module in modules.chain([&data.module]) {
+            // Parents are there when the module is.
+            for end in (1..=module.len()).rev() {
+                if !r.modules.insert(&module[..end]) {
+                    break;
+                }
+                r.module_names.insert(&module[end - 1]);
+            }
+        }
         r.files.push(file);
+        for (i, n) in data.nodes.iter().enumerate() {
+            if n.owner.is_none() && matches!(n.kind.as_str(), "fn" | "const" | "static") {
+                let key = (f, n.module.as_slice(), n.name.as_str());
+                r.scoped.entry(key).or_default().push(offset + i);
+            }
+        }
         for (ty, implemented) in &data.impls {
             r.traits.entry(ty).or_default().insert(implemented);
-            r.known.insert(ty);
         }
         for t in &data.refs.types {
             if let Some(owner) = &t.owner {
+                let at = Site {
+                    file: f,
+                    line: t.line,
+                    module: &data.module,
+                };
                 let facts = r.fields.entry((owner, &t.name)).or_default();
-                facts.push((f, &t.ty));
+                facts.push((at, &t.ty));
             } else if let Some(span) = t.span {
                 r.results.insert(offset + span, &t.ty);
             }
@@ -432,16 +481,19 @@ impl<'a> Resolver<'a> {
 
     fn reference(&mut self, reference: &'a UnresolvedRef, from: usize) -> Found {
         let file = self.file_of[from];
-        let module = &self.nodes[from].module;
+        let at = Site {
+            file,
+            line: reference.line,
+            module: &self.nodes[from].module,
+        };
         let name = reference.name.as_str();
         let found = match &reference.target {
-            RefTarget::Path(q) => self.path(q, name, file, module),
+            RefTarget::Path(q) => self.path(q, name, at),
             RefTarget::Method(receiver) => {
-                let ty = receiver.as_ref().and_then(|r| self.eval(r, file, module));
-                match ty {
+                match receiver.as_ref().and_then(|r| self.eval(r, at)) {
                     // A single letter that no type has is a generic parameter.
-                    Some(ty) if base(&ty).len() > 1 || self.known.contains(base(&ty)) => {
-                        self.method(&ty, name, &[], file)
+                    Some((ty, at)) if base(&ty).len() > 1 || self.declared.contains(base(&ty)) => {
+                        self.method(&ty, name, at)
                     }
                     _ => Found::Unmatched(true),
                 }
@@ -454,11 +506,11 @@ impl<'a> Resolver<'a> {
                 let tier = bucket.first().map(|&i| self.near(file, i));
                 tier.map_or(Found::Nothing, |t| self.found(bucket, t, None, false))
             }
-            // A method named by its path.
-            Found::Targets(c, ResolutionTier::ReceiverType)
-                if matches!(reference.target, RefTarget::Path(_)) =>
+            // The type was written in the target's file, not here.
+            Found::Targets(c, ResolutionTier::SameFile)
+                if c.iter().any(|&i| self.file_of[i] != file) =>
             {
-                Found::Targets(c, ResolutionTier::ExplicitImport)
+                Found::Targets(c, ResolutionTier::ReceiverType)
             }
             found => found,
         }
@@ -498,10 +550,28 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The path with its first segment replaced by what it imports or stands for.
-    fn expand(&self, file: usize, path: &[String], module: &[String]) -> Vec<String> {
+    /// The `use` that brings `name` to `at`: of the innermost block. `None` when that block
+    /// has several.
+    fn import(&self, at: Site, name: &str) -> Option<Option<&'a RawImport>> {
+        let all = self.files[at.file].imports.get(name).into_iter().flatten();
+        let visible = all
+            .take(MAX_CANDIDATES)
+            .filter(|i| i.lines.0 <= at.line && at.line <= i.lines.1);
+        let Some(best) = visible.clone().min_by_key(|i| i.lines.1 - i.lines.0) else {
+            return Some(None);
+        };
+        let differs = |i: &&&RawImport| i.lines == best.lines && i.path != best.path;
+        match visible.clone().any(|i| differs(&i)) {
+            true => None,
+            false => Some(Some(*best)),
+        }
+    }
+
+    /// The path with its first segment replaced by what it imports or stands for; `None`
+    /// when the imports of that segment disagree.
+    fn expand(&self, at: Site, path: &[String]) -> Option<Vec<String>> {
         let mut path = path.to_vec();
-        let mut module = module;
+        let mut module = at.module.to_vec();
         for _ in 0..MAX_HOPS {
             let Some(head) = path.first().cloned() else {
                 break;
@@ -512,111 +582,124 @@ impl<'a> Resolver<'a> {
                 "self" => (module.len(), 1),
                 "super" => (module.len().saturating_sub(supers), supers),
                 _ => {
-                    let Some(import) = self.files[file].imports.get(head.as_str()) else {
+                    let Some(import) = self.import(at, &head)? else {
                         break;
                     };
-                    let same = import.first() == Some(&head);
-                    path.splice(..1, import.iter().cloned());
+                    let same = import.path.first().unwrap_or(&import.name) == &head;
+                    let full = import.path.iter().chain([&import.name]).cloned();
+                    path.splice(..1, full);
                     if same {
                         break;
                     }
-                    module = &self.files[file].module;
+                    module = [&self.data[at.file].module[..], &import.inline].concat();
                     continue;
                 }
             };
             path.splice(..skip, module[..keep].iter().cloned());
             break;
         }
-        path
+        Some(path)
     }
 
-    /// True for a first segment of a path outside the project. A package with its `src` at the
-    /// root is named by no directory, so there an unknown crate may be that package.
-    fn outside(&self, head: &str) -> bool {
-        matches!(head, "std" | "core" | "alloc")
-            || !["crate", head].iter().any(|k| self.crates.contains(*k))
-                && !self.module_names.contains(head)
+    fn head(&self, head: &str, at: Site) -> Head {
+        let is = |parent: &[String]| {
+            let child = [parent, &[head.to_string()]].concat();
+            self.modules.contains(child.as_slice())
+        };
+        if matches!(head, "std" | "core" | "alloc") {
+            Head::External
+        } else if is(&[]) || is(at.module) || is(&self.data[at.file].module) {
+            Head::Ours
+        } else if self.module_names.contains(head) {
+            Head::Elsewhere
+        } else {
+            Head::External
+        }
     }
 
-    /// What `q::name` means, as seen from `module` of `file`.
-    fn path(&self, q: &[String], name: &str, file: usize, module: &[String]) -> Found {
+    /// What `q::name` means at `at`.
+    fn path(&self, q: &[String], name: &str, at: Site) -> Found {
+        let conflict = || Found::Ambiguous(None, false);
         if !q.is_empty() {
-            let expanded = self.expand(file, q, module);
-            return self.qualified(&expanded, name, file);
+            let expanded = self.expand(at, q);
+            return expanded.map_or_else(conflict, |q| self.qualified(&q, name, at));
         }
-        let bucket = capped(self.free.get(name));
-        let visible =
-            |i: &&usize| self.file_of[**i] == file && module.starts_with(&self.nodes[**i].module);
-        let local = bucket.iter().filter(visible);
-        if let Some(depth) = local.clone().map(|&i| self.nodes[i].module.len()).max() {
-            let inner = local.filter(|&&i| self.nodes[i].module.len() == depth);
-            let inner = inner.copied().collect();
-            return self.found(inner, ResolutionTier::SameFile, None, false);
-        }
-        let info = &self.files[file];
-        if info.imports.contains_key(name) {
-            let path = self.expand(file, &[name.to_string()], module);
-            return match path.split_last() {
-                Some((name, q)) if !q.is_empty() => self.qualified(q, name, file),
-                _ => Found::Nothing,
-            };
-        }
-        // Without a glob import, a name that is not visible here is not of the project.
-        match info.has_glob {
-            true => Found::Unmatched(false),
-            false => Found::Nothing,
+        // The functions of the nearest enclosing module of this file.
+        let mut ends = (0..=at.module.len()).rev().take(MAX_CANDIDATES);
+        let local = ends.find_map(|end| self.scoped.get(&(at.file, &at.module[..end], name)));
+        let Some(import) = self.import(at, name) else {
+            return conflict();
+        };
+        match import {
+            // An import of an inner block wins over the module around it.
+            Some(i) if local.is_none() || i.lines != (0, usize::MAX) => {
+                let path = self.expand(at, &[name.to_string()]);
+                match path.as_deref().and_then(<[String]>::split_last) {
+                    Some((name, q)) if !q.is_empty() => self.qualified(q, name, at),
+                    _ => Found::Nothing,
+                }
+            }
+            _ => match local {
+                Some(_) => self.found(
+                    capped(local).to_vec(),
+                    ResolutionTier::SameFile,
+                    None,
+                    false,
+                ),
+                // Without a glob import, a name that is not visible here is not of the project.
+                None if self.files[at.file].has_glob => Found::Unmatched(false),
+                None => Found::Nothing,
+            },
         }
     }
 
     /// [`path`](Self::path) of an expanded path.
-    fn qualified(&self, q: &[String], name: &str, file: usize) -> Found {
+    fn qualified(&self, q: &[String], name: &str, at: Site) -> Found {
         let Some(last) = q.last() else {
             return Found::Nothing;
         };
-        if matches!(q[0].as_str(), "std" | "core" | "alloc") {
-            return Found::Nothing;
-        }
         if last.starts_with(char::is_uppercase) {
-            return self.method(&q.join("::"), name, &q[..q.len() - 1], file);
+            return self.method(&q.join("::"), name, at);
         }
-        let bucket = capped(self.free.get(name));
-        // The exact module, its end, then a module that may only re-export the name.
-        for way in 0..3 {
-            let fits = |&&i: &&usize| {
-                let module = &self.nodes[i].module;
-                match way {
-                    0 => module == q,
-                    1 => module.ends_with(q),
-                    _ => module.starts_with(q),
-                }
-            };
-            let c: Vec<usize> = bucket.iter().filter(fits).copied().collect();
-            if !c.is_empty() {
-                let same = c.iter().all(|&i| self.file_of[i] == file);
-                let tier = match same {
-                    true => ResolutionTier::SameFile,
-                    false => ResolutionTier::ExplicitImport,
-                };
-                return self.found(c, tier, None, false);
-            }
+        match self.head(&q[0], at) {
+            Head::External => return Found::Nothing,
+            Head::Elsewhere => return Found::Ambiguous(None, false),
+            Head::Ours => {}
         }
-        match self.outside(&q[0]) {
-            true => Found::Nothing,
-            false => Found::Unmatched(false),
+        let c = by_module(capped(self.free.get(name)), self.nodes, q);
+        let same = c.iter().all(|&i| self.file_of[i] == at.file);
+        let tier = match same {
+            true => ResolutionTier::SameFile,
+            false => ResolutionTier::ExplicitImport,
+        };
+        match c.is_empty() {
+            true => Found::Unmatched(false),
+            false => self.found(c, tier, None, false),
         }
     }
 
-    /// What `ty::name` means; `ty` may be written with its path.
-    fn method(&self, ty: &str, name: &str, prefix: &[String], file: usize) -> Found {
+    /// What `ty::name` means; `ty` is written at `at`, maybe with its path.
+    fn method(&self, ty: &str, name: &str, at: Site) -> Found {
         let written = ty.split('<').next().unwrap_or_default();
         let written: Vec<String> = written.split("::").map(str::to_string).collect();
-        let full = self.expand(file, &written, &self.files[file].module);
-        // Imported under another name, the type is not one of this file.
-        let renamed = full.last() != written.last();
-        if full.len() > 1 && self.outside(&full[0]) {
+        let Some(full) = self.expand(at, &written) else {
+            return Found::Ambiguous(Some(base(ty).to_string()), true);
+        };
+        let Some((ty, prefix)) = full.split_last() else {
             return Found::Nothing;
+        };
+        let ty = ty.as_str();
+        let head = prefix.first().map_or(Head::Ours, |h| self.head(h, at));
+        let declared = self.declared.contains(ty);
+        // For an external type only a trait implementation can add methods.
+        let elsewise = || match self.trait_methods.contains(name) {
+            true => Found::Unmatched(true),
+            false => Found::Nothing,
+        };
+        // A project type of the name is not the one the path means.
+        if head == Head::External && declared {
+            return elsewise();
         }
-        let ty = full.last().map_or("", String::as_str);
         let of = |owner: &str| capped(self.owned.get(&(owner, name))).to_vec();
         let mut c = of(ty);
         // An inherent method wins over one of a trait.
@@ -624,65 +707,59 @@ impl<'a> Resolver<'a> {
             c.retain(|&i| self.nodes[i].trait_name.is_none());
         }
         if c.is_empty() {
-            for implemented in self
-                .traits
-                .get(ty)
-                .into_iter()
-                .flatten()
-                .take(MAX_CANDIDATES)
-            {
+            let traits = self.traits.get(ty).into_iter().flatten();
+            for implemented in traits.take(MAX_CANDIDATES) {
                 let defaults = of(implemented).into_iter();
                 c.extend(defaults.filter(|&i| self.nodes[i].trait_name.is_none()));
             }
         }
         if c.is_empty() {
-            // A single letter is a generic parameter; a std method may be derived.
-            return match self.known.contains(ty) {
-                false if ty.len() > 1 => Found::Nothing,
-                true if listed(STD_METHODS, name) => Found::Nothing,
+            return match declared {
+                true if listed(DERIVED, name) => Found::Nothing,
+                false if ty.len() > 1 => elsewise(),
                 _ => Found::Unmatched(true),
             };
         }
-        // Several types of the name: this file, then the written or imported path.
-        if !self.one_target(&c) && self.types.get(ty).is_some_and(|&n| n > 1) {
-            if renamed {
-                c.retain(|&i| self.file_of[i] != file);
-            }
-            let prefix = match prefix {
-                [] => full.split_last().map_or(&[][..], |s| s.1),
-                _ => prefix,
-            };
-            let here = c
-                .iter()
-                .copied()
-                .filter(|&i| !renamed && self.file_of[i] == file);
-            let mut kept: Vec<usize> = here.collect();
-            if kept.is_empty() && !prefix.is_empty() {
-                let there = |&i: &usize| self.nodes[i].module.starts_with(prefix);
-                kept = c.iter().copied().filter(there).collect();
-            }
-            if !kept.is_empty() {
-                c = kept;
+        let unsure = Found::Ambiguous(Some(ty.to_string()), true);
+        if head == Head::Elsewhere {
+            return unsure;
+        }
+        // Several types of the name: the written path, else this file, then this module.
+        if self.types.get(ty).is_some_and(|&n| n > 1) {
+            if !prefix.is_empty() {
+                c = by_module(&c, self.nodes, prefix);
+                if c.is_empty() {
+                    return unsure;
+                }
+            } else {
+                let own = |&i: &usize| self.file_of[i] == at.file;
+                let near = |&i: &usize| self.nodes[i].module == at.module;
+                if c.iter().any(own) {
+                    c.retain(own);
+                } else if c.iter().any(near) {
+                    c.retain(near);
+                }
             }
         }
-        let tier = match c.iter().all(|&i| self.file_of[i] == file) {
+        let tier = match c.iter().all(|&i| self.file_of[i] == at.file) {
             true => ResolutionTier::SameFile,
             false => ResolutionTier::ReceiverType,
         };
         self.found(c, tier, Some(ty), true)
     }
 
-    /// The type of a receiver, when every step to it is known.
-    fn eval(&self, receiver: &Receiver, file: usize, module: &[String]) -> Option<String> {
+    /// The type of a receiver and where it is written, when every step to it is known.
+    fn eval(&self, receiver: &Receiver, mut at: Site<'a>) -> Option<(String, Site<'a>)> {
         let mut ty = match &receiver.root {
             Root::Type(t) => t.clone(),
             Root::Item(path) => {
                 let (name, q) = path.split_last()?;
-                let Found::Targets(c, _) = self.path(q, name, file, module) else {
+                let Found::Targets(c, _) = self.path(q, name, at) else {
                     return None;
                 };
-                let first = c.first()?;
-                self.results.get(first)?.to_string()
+                let (result, written) = self.result(*c.first()?)?;
+                at = written;
+                result
             }
         };
         for step in &receiver.steps {
@@ -692,25 +769,40 @@ impl<'a> Resolver<'a> {
                 Step::Elem => element(t)?.to_string(),
                 Step::Field(field) => {
                     let facts = self.fields.get(&(base(t), field.as_str()))?;
-                    let here = facts.iter().take(MAX_CANDIDATES).find(|f| f.0 == file);
+                    let here = facts
+                        .iter()
+                        .take(MAX_CANDIDATES)
+                        .find(|f| f.0.file == at.file);
                     let one = facts.first().filter(|_| facts.len() == 1);
-                    here.or(one)?.1.to_string()
+                    let fact = here.or(one)?;
+                    at = fact.0;
+                    fact.1.to_string()
                 }
-                Step::Method(m) => self.method_result(t, m, file)?,
+                Step::Method(m) => {
+                    let (ty, written) = self.method_result(t, m, at)?;
+                    at = written;
+                    ty
+                }
             };
         }
-        Some(peel(&ty).to_string())
+        Some((peel(&ty).to_string(), at))
+    }
+
+    /// The declared result of a node, and where it is written.
+    fn result(&self, node: usize) -> Option<(String, Site<'a>)> {
+        let n = &self.nodes[node];
+        let at = Site {
+            file: self.file_of[node],
+            line: n.line,
+            module: &n.module,
+        };
+        Some((self.results.get(&node)?.to_string(), at))
     }
 
     /// The type of `ty.name()`: of the project method, else known from the name.
-    fn method_result(&self, ty: &str, name: &str, file: usize) -> Option<String> {
-        match self.method(ty, name, &[], file) {
-            Found::Targets(c, _) => {
-                return c
-                    .first()
-                    .and_then(|i| self.results.get(i))
-                    .map(|r| r.to_string());
-            }
+    fn method_result(&self, ty: &str, name: &str, at: Site<'a>) -> Option<(String, Site<'a>)> {
+        match self.method(ty, name, at) {
+            Found::Targets(c, _) => return self.result(*c.first()?),
             Found::Ambiguous(..) => return None,
             Found::Unmatched(_) | Found::Nothing => {}
         }
@@ -719,6 +811,23 @@ impl<'a> Resolver<'a> {
             _ if name.starts_with("unwrap") || name == "expect" => inside(ty),
             _ => return None,
         };
-        Some(out.to_string())
+        Some((out.to_string(), at))
     }
+}
+
+/// The candidates in the module `q`, else ending with it, else below it (it may only
+/// re-export the name).
+fn by_module(c: &[usize], nodes: &[SymbolNode], q: &[String]) -> Vec<usize> {
+    for way in 0..3 {
+        let fits = |&&i: &&usize| match way {
+            0 => nodes[i].module == q,
+            1 => nodes[i].module.ends_with(q),
+            _ => nodes[i].module.starts_with(q),
+        };
+        let found: Vec<usize> = c.iter().filter(fits).copied().collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
 }

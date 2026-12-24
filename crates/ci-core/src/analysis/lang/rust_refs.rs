@@ -532,6 +532,7 @@ impl<'a> Scanner<'a> {
     fn fields(&mut self) {
         self.outer = HashSet::new();
         self.skip_attributes();
+        let line = self.tokens.get(self.pos).map_or(0, |t| t.line);
         if !self.eat("struct") {
             return;
         }
@@ -563,6 +564,7 @@ impl<'a> Scanner<'a> {
                     span: None,
                     name,
                     ty,
+                    line,
                 });
             }
             self.eat(",");
@@ -587,6 +589,7 @@ impl<'a> Scanner<'a> {
         self.pos += 1;
         self.eat("mut");
         let name = plain(self.peek());
+        let line = self.tokens.get(self.pos).map_or(0, |t| t.line);
         self.pos += 1;
         let ty = if kind == "fn" {
             // Names of nested functions hide outer ones in the whole body.
@@ -610,6 +613,7 @@ impl<'a> Scanner<'a> {
                 span: Some(self.from),
                 name,
                 ty,
+                line,
             });
         }
         if kind == "fn" && self.peek() != "{" {
@@ -1038,11 +1042,35 @@ impl<'a> Scanner<'a> {
 
     /// Every `use` item; the prefixes of nested groups are on an explicit stack.
     fn imports(&mut self) {
+        // Per open brace: its line, the imports waiting before it, whether it is a module.
+        let mut blocks: Vec<(usize, usize, bool)> = Vec::new();
+        let mut waiting: Vec<usize> = Vec::new();
+        let mut inline: Vec<&str> = Vec::new();
         while self.pos < self.end {
+            let k = self.pos;
             self.pos += 1;
-            if self.at(self.pos - 1) != "use" || self.peek() == "<" {
+            match self.at(k) {
+                "{" => {
+                    let module = k >= 2 && self.at(k - 2) == "mod";
+                    if module {
+                        inline.push(self.at(k - 1));
+                    }
+                    blocks.push((self.tokens[k].line, waiting.len(), module));
+                }
+                "}" => {
+                    if let Some((line, from, module)) = blocks.pop() {
+                        for i in waiting.drain(from..) {
+                            self.out.imports[i].lines = (line, self.tokens[k].line);
+                        }
+                        inline.truncate(inline.len() - usize::from(module));
+                    }
+                }
+                _ => {}
+            }
+            if self.at(k) != "use" || self.peek() == "<" {
                 continue;
             }
+            let first = self.out.imports.len();
             let mut prefix: Vec<&str> = Vec::new();
             let mut groups = Vec::new();
             while self.pos < self.end && !self.eat(";") {
@@ -1074,6 +1102,10 @@ impl<'a> Scanner<'a> {
                     _ => {}
                 }
             }
+            for import in &mut self.out.imports[first..] {
+                import.inline = inline.iter().take(MAX_PATH).map(|m| plain(m)).collect();
+            }
+            waiting.extend(first..self.out.imports.len());
         }
     }
 
@@ -1082,6 +1114,8 @@ impl<'a> Scanner<'a> {
             path: path.iter().map(|s| plain(s)).collect(),
             name: plain(name),
             alias,
+            lines: (0, usize::MAX),
+            inline: Vec::new(),
         });
     }
 }
