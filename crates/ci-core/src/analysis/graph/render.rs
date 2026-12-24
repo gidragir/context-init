@@ -217,7 +217,10 @@ mod tests {
             .iter()
             .map(|(p, s)| resolve::file_data(p, s, "rs", adapter, None).unwrap())
             .collect();
-        SymbolGraph::from_files(data, |p| p.split('/').next().map(str::to_string))
+        let listed = |p: &&str| (p.to_string(), p.split('/').next().unwrap().to_string());
+        let mut graph = SymbolGraph::from_files(data);
+        graph.subsystems = files.iter().map(|f| listed(&f.0)).collect();
+        graph
     }
 
     fn ask(g: &SymbolGraph, symbol: &str, mode: QueryMode) -> String {
@@ -346,7 +349,7 @@ fn top() {\n    mid();\n    let f = leaf;\n}\n\
             .iter()
             .map(|(p, s)| resolve::file_data(p, s, "rs", adapter, None).unwrap())
             .collect();
-        let without = SymbolGraph::from_files(data, |_| None);
+        let without = SymbolGraph::from_files(data);
         let text = ask(&without, "leaf", QueryMode::Impact);
         assert!(!text.contains("subsystems"), "{text}");
     }
