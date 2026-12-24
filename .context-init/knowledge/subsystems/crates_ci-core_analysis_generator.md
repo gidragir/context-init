@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/generator.rs
 source:
   kind: git
-  blob_sha: 6e8a2a0310e7e128b3ac5e4dc9030ef3b41d2e49
-  commit_sha: 987bb92d1a081b7b2ad5f46feb599f5a861d0e77
+  blob_sha: 16460f28b54356f105bb10f6c1fb173ddf98f95c
+  commit_sha: 802a776483523ff1eb694b9649e0170a654c04ea
 generated_by:
   component: context-init
   role: update
@@ -32,14 +32,14 @@ freshness:
 ```text
 pub struct GenerateOptions
 pub type CardCache = BTreeMap<String, String>
+pub(crate) struct GitCtx
 pub fn render_subsystem_card_okf(sub: &SubsystemInfo, analysis: &ProjectAnalysis, git_source: Option<CardSource>, role: &str, model: &str, ) -> String
+pub(crate) fn render_card_for(sub: &SubsystemInfo, analysis: &ProjectAnalysis, role: &str, git: &GitCtx, ) -> String
+pub(crate) struct CardHeader
+pub(crate) enum Ownership
+pub(crate) fn classify_card(disk: Option<&str>, candidates: &[(&SubsystemInfo, &ProjectAnalysis)], ) -> Ownership
+pub(crate) fn commit_files(files: &[(std :: path :: PathBuf, String)]) -> Result<()>
 pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>
-pub fn audit(analysis: &ProjectAnalysis, knowledge_dir: &Path) -> Result<DriftReport>
-pub fn audit_with_cache(analysis: &ProjectAnalysis, knowledge_dir: &Path, cards: &mut CardCache, ) -> Result<DriftReport>
-pub fn newer_generator_message(index: &L0Index) -> Option<String>
-pub struct UpdateStats
-pub struct UpdateReport
-pub fn update(analysis: &ProjectAnalysis, new_subsystems: &[SubsystemInfo], knowledge_dir: &Path, agents_md: Option<StorageMode>, ) -> Result<(usize, usize)>
 ```
 
 ## 🧪 Запуск и тестирование
