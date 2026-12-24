@@ -1,0 +1,383 @@
+use std::time::Instant;
+
+use super::resolve::file_data;
+use super::*;
+
+fn data(path: &str, source: &str) -> FileGraphData {
+    let adapter = adapter_for_ext("rs").unwrap();
+    // A declaration is found only at the start of a line.
+    let source = source
+        .replace("{ fn ", "{\nfn ")
+        .replace("{ pub fn ", "{\npub fn ")
+        .replace("} fn ", "}\nfn ")
+        .replace("} }", "}\n}");
+    file_data(path, &source, "rs", adapter).unwrap()
+}
+
+fn graph(files: &[(&str, &str)]) -> SymbolGraph {
+    let data = files.iter().map(|(p, s)| data(p, s)).collect();
+    SymbolGraph::from_files(data, |p| p.split('/').next().map(str::to_string))
+}
+
+fn label(g: &SymbolGraph, i: usize) -> String {
+    let n = &g.nodes()[i];
+    match &n.owner {
+        Some(owner) => format!("{owner}::{}", n.name),
+        None => n.name.clone(),
+    }
+}
+
+/// `from>to:tier` of every edge.
+fn edges(g: &SymbolGraph) -> Vec<String> {
+    let edge = |e: &GraphEdge| {
+        let (from, to) = (label(g, e.from), label(g, e.to));
+        format!("{from}>{to}:{}", e.tier.confidence())
+    };
+    g.edges().iter().map(edge).collect()
+}
+
+fn ask(g: &SymbolGraph, symbol: &str, mode: QueryMode, depth: usize, min: f64) -> GraphAnswer {
+    g.query(&GraphQuery {
+        symbol: symbol.to_string(),
+        file: None,
+        mode,
+        depth,
+        min_confidence: min,
+    })
+    .unwrap()
+}
+
+/// `name@depth` of the hops of the only match.
+fn hops(g: &SymbolGraph, symbol: &str, mode: QueryMode, depth: usize, min: f64) -> Vec<String> {
+    let answer = ask(g, symbol, mode, depth, min);
+    assert_eq!(answer.total, 1, "{answer:?}");
+    let hop = |h: &Hop| format!("{}@{}", label(g, h.node), h.depth);
+    answer.matches[0].hops.iter().map(hop).collect()
+}
+
+#[test]
+fn every_tier_is_reached() {
+    let g = graph(&[
+        (
+            "a/src/lib.rs",
+            "use crate::other::imported;\nfn local() {}\n\
+             fn top(s: a::other::Thing, x: X) {\n    local();\n    imported();\n    s.work();\n    x.near();\n    x.far();\n}\n",
+        ),
+        (
+            "a/src/other.rs",
+            "pub fn imported() {}\npub struct Thing;\nimpl Thing { pub fn work(&self) {} }\n\
+             pub struct N;\nimpl N { pub fn near(&self) {} }\n",
+        ),
+        ("b/src/lib.rs", "pub struct F;\nimpl F { pub fn far(&self) {} }\n"),
+    ]);
+    assert_eq!(
+        edges(&g),
+        [
+            "top>local:0.98",
+            "top>imported:0.92",
+            "top>Thing::work:0.9",
+            "top>N::near:0.75",
+            "top>F::far:0.65",
+        ]
+    );
+}
+
+#[test]
+fn shared_names_stay_ambiguous() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "struct A;\nstruct B;\nimpl A { fn new() -> A { A } fn run(&self) {} fn build(&self) {} }\n\
+         impl B { fn new() -> B { B } fn run(&self) {} fn build(&self) {} }\n\
+         fn top(x: X) {\n    x.new();\n    x.run();\n    x.build();\n}\n",
+    )]);
+    assert!(edges(&g).is_empty(), "{:?}", edges(&g));
+    let answer = ask(&g, "A::build", QueryMode::Callers, 1, 0.6);
+    assert_eq!(answer.matches[0].hidden, 1);
+    assert!(answer.matches[0].hops.is_empty());
+    assert_eq!(hops(&g, "A::build", QueryMode::Callers, 1, 0.4), ["top@1"]);
+    assert_eq!(
+        hops(&g, "top", QueryMode::Callees, 1, 0.4),
+        [
+            "A::new@1",
+            "A::run@1",
+            "A::build@1",
+            "B::new@1",
+            "B::run@1",
+            "B::build@1"
+        ]
+    );
+    assert_eq!(
+        ask(&g, "top", QueryMode::Callees, 1, 0.6).matches[0].hidden,
+        3
+    );
+}
+
+#[test]
+fn a_std_name_on_an_unknown_receiver_is_hidden_and_counted() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "struct A;\nimpl A { fn len(&self) -> usize { 0 } }\nfn top(x: X) { x.len(); }\nfn known(a: A) { a.len(); }\nfn outside(v: Vec<A>, s: String) { v.len(); s.len(); }\n",
+    )]);
+    assert_eq!(edges(&g), ["known>A::len:0.98"]);
+    assert_eq!(
+        ask(&g, "A::len", QueryMode::Callers, 1, 0.6).matches[0].hidden,
+        1
+    );
+}
+
+#[test]
+fn recursion_terminates_in_all_modes() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "fn a() { b(); }\nfn b() { a(); }\nfn s() { s(); }\n",
+    )]);
+    for mode in [QueryMode::Callers, QueryMode::Callees, QueryMode::Impact] {
+        for min in [0.4, 0.6] {
+            assert_eq!(hops(&g, "a", mode, 9, min), ["b@1"]);
+            assert_eq!(hops(&g, "s", mode, 9, min), ["s@1"]);
+        }
+    }
+}
+
+#[test]
+fn a_call_through_a_trait_reaches_its_declaration() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "trait Act {\n    fn act(&self);\n    fn twice(&self) {}\n}\nstruct A;\nstruct B;\n\
+         impl Act for A { fn act(&self) {} }\nimpl Act for B { fn act(&self) {} }\n\
+         impl<T: Act> Act for Box<T> { fn act(&self) {} }\n\
+         fn dynamic(x: Box<dyn Act>) { x.act(); }\nfn generic<T: Act>(x: &T) { x.act(); }\n\
+         fn unknown(x: X) { x.act(); }\nfn fixed(a: A) { a.act(); a.twice(); }\n",
+    )]);
+    assert_eq!(
+        edges(&g),
+        [
+            "dynamic>Act::act:0.98",
+            "generic>Act::act:0.98",
+            "unknown>Act::act:0.75",
+            "fixed>Act::twice:0.98",
+            "fixed>A::act:0.98",
+        ]
+    );
+    assert_eq!(
+        ask(&g, "A::act", QueryMode::Callers, 1, 0.6).matches[0].trait_callers,
+        3
+    );
+}
+
+#[test]
+fn conversions_of_one_type_are_not_one_target() {
+    let g = graph(&[
+        (
+            "src/lib.rs",
+            "struct T;\nimpl From<u8> for T { fn from(x: u8) -> T { T } }\nfn top() { T::from(1); }\n",
+        ),
+        (
+            "src/more.rs",
+            "impl From<u16> for T { fn from(x: u16) -> T { T } }\n",
+        ),
+    ]);
+    assert!(edges(&g).is_empty(), "{:?}", edges(&g));
+    assert_eq!(
+        ask(&g, "T::from", QueryMode::Callers, 1, 0.6).matches[0].hidden,
+        1
+    );
+}
+
+#[test]
+fn imports_aliases_reexports_and_globs_are_followed() {
+    let g = graph(&[
+        (
+            "k/src/lib.rs",
+            "pub use inner::deep;\nmod inner;\nmod other;\npub fn base() {}\n\
+             mod tests {\n    use super::*;\n    #[test]\n    fn t() { base(); }\n}\n",
+        ),
+        ("k/src/inner.rs", "pub fn deep() {}\n"),
+        ("k/src/other.rs", "pub fn deep() {}\npub fn named() {}\n"),
+        (
+            "u/src/lib.rs",
+            "use k::deep;\nuse k::other::named as short;\nuse serde_json::base;\n\
+             fn top() { deep(); short(); base(); std::fs::named(); }\n",
+        ),
+    ]);
+    assert_eq!(
+        edges(&g),
+        ["t>base:0.98", "top>deep:0.92", "top>named:0.92"]
+    );
+    let deep = g
+        .edges()
+        .iter()
+        .find(|e| label(&g, e.to) == "deep")
+        .unwrap();
+    assert_eq!(g.nodes()[deep.to].file, "k/src/inner.rs");
+    assert!(g.nodes()[g.edges()[0].from].is_test);
+}
+
+#[test]
+fn types_of_one_name_are_told_apart() {
+    let other = "pub struct S;\nimpl S { pub fn go() {} }\nfn here() { S::go(); }\n";
+    let g = graph(&[
+        ("a/src/s.rs", other),
+        ("b/src/s.rs", other),
+        ("c/src/lib.rs", "use b::s::S;\nfn there() { S::go(); }\n"),
+        ("d/src/lib.rs", "fn lost() { S::go(); }\n"),
+    ]);
+    let to: Vec<(&str, &str)> = g
+        .edges()
+        .iter()
+        .map(|e| {
+            (
+                g.nodes()[e.from].file.as_str(),
+                g.nodes()[e.to].file.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        to,
+        [
+            ("a/src/s.rs", "a/src/s.rs"),
+            ("b/src/s.rs", "b/src/s.rs"),
+            ("c/src/lib.rs", "b/src/s.rs"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_twins_are_both_linked() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "#[cfg(unix)]\nfn os() {}\n#[cfg(windows)]\nfn os() {}\nfn top() { os(); }\n",
+    )]);
+    assert_eq!(edges(&g), ["top>os:0.98", "top>os:0.98"]);
+}
+
+#[test]
+fn receivers_follow_fields_results_and_wrappers() {
+    let g = graph(&[(
+        "src/lib.rs",
+        "struct Item;\nimpl Item { fn hit(&self) {} }\nstruct Other;\nimpl Other { fn hit(&self) {} }\n\
+         struct Holder { items: Vec<Arc<Item>>, lock: Mutex<Item> }\n\
+         impl Holder { fn make() -> Result<Self> { todo() } }\n\
+         fn top() {\n    let h = Holder::make().unwrap();\n    for i in h.items.iter() {\n        i.hit();\n    }\n    h.lock.lock().unwrap().hit();\n}\n",
+    )]);
+    assert_eq!(
+        edges(&g),
+        [
+            "top>Holder::make:0.98",
+            "top>Item::hit:0.98",
+            "top>Item::hit:0.98"
+        ]
+    );
+}
+
+#[test]
+fn symbols_are_matched_by_suffix_and_file() {
+    let g = graph(&[
+        ("a/src/x.rs", "struct S;\nimpl S { fn go(&self) {} }\n"),
+        ("b/src/y.rs", "fn go() {}\n"),
+    ]);
+    let total = |symbol: &str, file: Option<&str>| {
+        let query = GraphQuery {
+            symbol: symbol.to_string(),
+            file: file.map(str::to_string),
+            mode: QueryMode::Callers,
+            depth: 1,
+            min_confidence: 0.6,
+        };
+        g.query(&query).map(|a| a.total)
+    };
+    for (symbol, expected) in [
+        ("go", 2),
+        ("S::go()", 1),
+        ("x.S.go", 1),
+        ("a::x::S::go", 1),
+        ("y::S::go", 0),
+    ] {
+        assert_eq!(total(symbol, None).unwrap(), expected, "{symbol}");
+    }
+    assert_eq!(total("go", Some("src/y.rs")).unwrap(), 1);
+    assert_eq!(total("go", Some("rc/y.rs")).unwrap(), 0);
+    assert!(total("go", Some("../y.rs")).is_err());
+}
+
+#[test]
+fn subsystem_edges_count_calls_between_subsystems() {
+    let g = graph(&[
+        ("a/src/lib.rs", "pub fn x() {}\nfn own() { x(); }\n"),
+        (
+            "b/src/lib.rs",
+            "fn y() { a::x(); a::x(); }\nfn z() {\n    a::x();\n}\n",
+        ),
+    ]);
+    let expected = BTreeMap::from([(("b".to_string(), "a".to_string()), 2)]);
+    assert_eq!(g.subsystem_edges(0.6), expected);
+    assert!(g.subsystem_edges(0.99).is_empty());
+}
+
+#[test]
+fn the_order_of_files_does_not_matter() {
+    let files = [
+        (
+            "a/src/lib.rs",
+            "pub fn x() {}\nfn own(v: V) { x(); v.step(); }\n",
+        ),
+        (
+            "b/src/lib.rs",
+            "struct S;\nimpl S { fn step(&self) { a::x(); } }\n",
+        ),
+        (
+            "c/src/lib.rs",
+            "struct T;\nimpl T { fn step(&self) { a::x(); } }\n",
+        ),
+    ];
+    let mut reversed = files;
+    reversed.reverse();
+    let (one, two) = (graph(&files), graph(&reversed));
+    assert_eq!(one.nodes(), two.nodes());
+    assert_eq!(one.edges(), two.edges());
+    let answer = |g: &SymbolGraph| ask(g, "x", QueryMode::Impact, 3, 0.4);
+    assert_eq!(answer(&one), answer(&two));
+}
+
+#[test]
+fn build_reads_safe_files_and_counts_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "fn a() {}\nfn b() { a(); }\n").unwrap();
+    std::fs::write(dir.path().join("x.ts"), "function f() {}\n").unwrap();
+    std::fs::write(dir.path().join("bad.rs"), [0xff, 0xfe]).unwrap();
+    let files = ["lib.rs", "x.ts", "bad.rs", "gone.rs", "README.md"].map(str::to_string);
+    let g = SymbolGraph::build(dir.path(), &files, None);
+    assert_eq!((g.file_count(), g.edges().len()), (1, 1));
+    assert_eq!(g.unsupported(), &BTreeMap::from([("ts".to_string(), 1)]));
+    assert_eq!(g.unreadable(), &BTreeMap::from([("rs".to_string(), 2)]));
+}
+
+/// Time to parse, resolve and query `n` functions of one name and `n` calls of it.
+fn crowd(n: usize) -> f64 {
+    let mut source = String::from("struct S;\n");
+    for i in 0..n {
+        source.push_str(&format!(
+            "impl S{i} {{ fn go(&self) {{}} }}\nfn same() {{}}\n"
+        ));
+    }
+    source.push_str("fn top(x: X) {\n");
+    source.push_str(&"    x.go();\n    same();\n".repeat(n));
+    source.push_str("}\n");
+    let start = Instant::now();
+    let g = graph(&[("src/lib.rs", &source)]);
+    assert!(g.edges().is_empty());
+    for (symbol, mode) in [
+        ("go", QueryMode::Callers),
+        ("same", QueryMode::Impact),
+        ("top", QueryMode::Callees),
+    ] {
+        assert!(ask(&g, symbol, mode, 5, 0.4).total >= 1);
+    }
+    start.elapsed().as_secs_f64()
+}
+
+#[test]
+fn many_same_names_do_not_grow_quadratically() {
+    let (small, big) = (crowd(5_000), crowd(20_000));
+    assert!(big < small * 10.0 + 0.5, "{small} -> {big}");
+}
