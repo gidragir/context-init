@@ -130,6 +130,8 @@ impl ContextInitServer {
     /// Fails when the argument names a path or a repository that does not exist (a removed
     /// worktree, a typo): an answer about another tree would look like the one asked for.
     /// A nonexistent absolute `arg_path` fails even though `arg_project` takes precedence.
+    /// Without an argument, a first client root (or, with no roots, a `default_root`) that
+    /// no longer exists fails too, instead of being answered from one of its parents.
     pub async fn resolve_project_root(
         &self,
         arg_path: Option<&str>,
@@ -206,6 +208,7 @@ impl ContextInitServer {
         // Cascade Step 2: MCP roots/list registered by client
         let registered_roots = self.roots.read().await;
         if let Some(first_root) = registered_roots.first() {
+            ensure_exists("client root", first_root)?;
             if let Some(root) = find_project_root_upward(first_root) {
                 return Ok(root);
             }
@@ -215,6 +218,7 @@ impl ContextInitServer {
 
         // Cascade Step 3: Default root or current working directory
         if let Some(ref def) = self.default_root {
+            ensure_exists("default root", def)?;
             if let Some(root) = find_project_root_upward(def) {
                 return Ok(root);
             }
@@ -351,6 +355,17 @@ impl ContextInitServer {
             }
         }))
     }
+}
+
+/// Rejects a fallback root that is gone: climbing from it would answer from another tree.
+fn ensure_exists(what: &str, root: &Path) -> Result<(), rmcp::ErrorData> {
+    if root.exists() {
+        return Ok(());
+    }
+    Err(rmcp::ErrorData::invalid_params(
+        format!("{what} does not exist: {}", root.display()),
+        None,
+    ))
 }
 
 /// Climbs directory tree upward from `start` to locate the project root marker.

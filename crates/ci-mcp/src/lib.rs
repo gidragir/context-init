@@ -342,6 +342,73 @@ mod tests {
         assert_eq!(own.root, fs::canonicalize(&root).unwrap());
     }
 
+    /// A project with a `.git` marker, so an upward climb from a removed subdirectory
+    /// would find it.
+    fn repo_with_removed_worktree(tmp: &TempDirGuard) -> (PathBuf, PathBuf) {
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join(".worktrees")).unwrap();
+        let repo = fs::canonicalize(repo).unwrap();
+        let gone = repo.join(".worktrees/removed");
+        (repo, gone)
+    }
+
+    #[tokio::test]
+    async fn removed_client_root_is_an_error() {
+        let tmp = TempDirGuard::new("gone_client_root");
+        let (repo, gone) = repo_with_removed_worktree(&tmp);
+        // A live default root and a live second root do not stand in for the first one.
+        let server = ContextInitServer::new(Some(repo.clone()));
+        server.set_roots(vec![gone.clone(), repo.clone()]).await;
+
+        let err = server.resolve_project_root(None, None).await.unwrap_err();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(
+            err.message.contains(&*gone.to_string_lossy()),
+            "{}",
+            err.message
+        );
+
+        // An explicit `path` still wins over the dead root.
+        let explicit = server
+            .resolve_project_root(Some(&repo.to_string_lossy()), None)
+            .await
+            .unwrap();
+        assert_eq!(explicit, repo);
+
+        // A live subdirectory root still climbs to the project root.
+        let nested = repo.join("src/handlers");
+        fs::create_dir_all(&nested).unwrap();
+        server.set_roots(vec![nested]).await;
+        assert_eq!(server.resolve_project_root(None, None).await.unwrap(), repo);
+    }
+
+    #[tokio::test]
+    async fn removed_default_root_is_an_error() {
+        let tmp = TempDirGuard::new("gone_default_root");
+        let (repo, gone) = repo_with_removed_worktree(&tmp);
+        let server = ContextInitServer::new(Some(gone.clone()));
+
+        let err = server.resolve_project_root(None, None).await.unwrap_err();
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(
+            err.message.contains(&*gone.to_string_lossy()),
+            "{}",
+            err.message
+        );
+
+        let explicit = server
+            .resolve_project_root(Some(&repo.to_string_lossy()), None)
+            .await
+            .unwrap();
+        assert_eq!(explicit, repo);
+
+        let nested = repo.join("src");
+        fs::create_dir_all(&nested).unwrap();
+        let server = ContextInitServer::new(Some(nested));
+        assert_eq!(server.resolve_project_root(None, None).await.unwrap(), repo);
+    }
+
     #[tokio::test]
     async fn submit_with_a_bad_path_keeps_the_package() {
         let tmp = TempDirGuard::new("submit_bad_path");
