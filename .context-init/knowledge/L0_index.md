@@ -37,7 +37,7 @@ rtk cargo run
 | **Ci Core Analysis Detector Tests Classifier** | Модуль-файл `crates/ci-core/src/analysis/detector/tests_classifier.rs` | `-` | [subsystems/crates_ci-core_analysis_detector_tests_classifier.md](subsystems/crates_ci-core_analysis_detector_tests_classifier.md) |
 | **Ci Core Analysis Generator** | Модуль-файл `crates/ci-core/src/analysis/generator.rs` | `-` | [subsystems/crates_ci-core_analysis_generator.md](subsystems/crates_ci-core_analysis_generator.md) |
 | **Ci Core Analysis Lang** | Модуль языковых адаптеров для анализа кода в ci-core, включая Rust, Python и другие. | `crates/ci-core/src/analysis/lang/mod.rs` | [subsystems/crates_ci-core_analysis_lang.md](subsystems/crates_ci-core_analysis_lang.md) |
-| **Ci Core Analysis Lang Brace** | Языковой адаптер для обработки фигурных скобок в анализе кода. | `-` | [subsystems/crates_ci-core_analysis_lang_brace.md](subsystems/crates_ci-core_analysis_lang_brace.md) |
+| **Ci Core Analysis Lang Brace** | Адаптер языков со скобочным синтаксисом: TypeScript, JavaScript, Java, C#, Go. | `-` | [subsystems/crates_ci-core_analysis_lang_brace.md](subsystems/crates_ci-core_analysis_lang_brace.md) |
 | **Ci Core Analysis Lang Kotlin** | Модуль-файл `crates/ci-core/src/analysis/lang/kotlin.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_kotlin.md](subsystems/crates_ci-core_analysis_lang_kotlin.md) |
 | **Ci Core Analysis Lang Mdo** | Модуль-файл `crates/ci-core/src/analysis/lang/mdo.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_mdo.md](subsystems/crates_ci-core_analysis_lang_mdo.md) |
 | **Ci Core Analysis Lang Text** | Модуль-файл `crates/ci-core/src/analysis/lang/text.rs` | `-` | [subsystems/crates_ci-core_analysis_lang_text.md](subsystems/crates_ci-core_analysis_lang_text.md) |
