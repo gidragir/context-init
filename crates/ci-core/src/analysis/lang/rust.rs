@@ -1,6 +1,9 @@
-use super::text::{apply_options, brace_spans, mask_code, Flavor, LineRules, SpanRules};
-use super::{LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::{extract_rust_symbols, extract_rust_symbols_within};
+use super::brace::cut_value;
+use super::text::{
+    apply_options, blank_comments, brace_spans, mask_code, Flavor, LineRules, SpanRules,
+};
+use super::{members, merged, public_chains, LanguageAdapter, SymbolSpan};
+use crate::analysis::detector::extract_rust_symbols;
 use crate::analysis::pack::{
     compress_code, compress_rust_ast, compress_rust_ast_with, CompressOptions,
 };
@@ -21,8 +24,28 @@ impl LanguageAdapter for RustAdapter {
         extract_rust_symbols(source, false)
     }
 
-    fn public_signatures(&self, source: &str, _ext: &str) -> Vec<String> {
-        extract_rust_symbols_within(source, true, usize::MAX, true)
+    fn public_signatures(&self, source: &str, ext: &str) -> Vec<String> {
+        let code = blank_comments(source, Flavor::rust());
+        let mut spans = extract_rust_symbol_spans(&code);
+        let found = members(source, ext, &spans);
+        for span in &mut spans {
+            if matches!(span.kind, "const" | "static") {
+                cut_value(&mut span.signature, ext);
+            }
+        }
+        let mut declarations = merged(spans, found);
+        let lines = mask_code(source, Flavor::rust());
+        let tests: Vec<(usize, usize)> = declarations
+            .iter()
+            .filter(|d| under_cfg_test(&lines, d.line_start - 1))
+            .map(|d| (d.line_start, d.line_end))
+            .collect();
+        declarations.retain(|d| {
+            !tests
+                .iter()
+                .any(|&(from, to)| (from..=to).contains(&d.line_start))
+        });
+        public_chains(&declarations)
     }
 
     fn compress_source(&self, source: &str) -> String {
@@ -73,6 +96,26 @@ impl LanguageAdapter for RustAdapter {
         }
         out
     }
+}
+
+/// Whether the attributes of the declaration on the 0-based line `at` of masked `lines` compile
+/// it for tests only: `cfg(test)`, or `test` as a direct operand of `cfg(all(..))`.
+fn under_cfg_test(lines: &[String], mut at: usize) -> bool {
+    let attribute = |line: &String| line.trim_start().starts_with("#[");
+    while at > 0 && attribute(&lines[at - 1]) {
+        at -= 1;
+    }
+    lines[at..].iter().take_while(|l| attribute(l)).any(|line| {
+        let line: String = line.split_whitespace().collect();
+        let operands = line.split_once("#[cfg(all(").map(|(_, rest)| {
+            let mut depth = 0i32;
+            rest.split(move |c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth < 0 || (depth == 0 && c == ',')
+            })
+        });
+        line.contains("#[cfg(test)]") || operands.is_some_and(|mut o| o.any(|o| o == "test"))
+    })
 }
 
 /// Skips a balanced `open ... close` group at the start of `s` (which must start with `open`).

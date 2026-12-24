@@ -2037,3 +2037,38 @@ fn loose_module_next_to_metadata_objects_stays_in_a_subsystem() {
         layout(&analysis)
     );
 }
+
+#[test]
+fn card_signatures_drop_values_and_keep_defaults_and_aliases() {
+    for (ext, raw, want) in [
+        ("kt", "fun f(a: Int = 1): T = a + 1", "fun f(a: Int = 1): T"),
+        (
+            "",
+            "public static final int Limit = 5;",
+            "public static final int Limit",
+        ),
+        ("", "public int Total => Sum(4);", "public int Total"),
+        (
+            "ts",
+            "export const f = (a: number): T => a + 1;",
+            "export const f = (a: number): T",
+        ),
+        (
+            "ts",
+            "export const Limit = 5 export const x",
+            "export const Limit",
+        ),
+        (
+            "ts",
+            "export type Run = string;",
+            "export type Run = string",
+        ),
+        (
+            "ts",
+            "export function f<T = string>(a: T): () => void {",
+            "export function f<T = string>(a: T): () => void",
+        ),
+    ] {
+        assert_eq!(clean_multiline_signature(raw, ext), want, "{raw}");
+    }
+}

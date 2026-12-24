@@ -1,9 +1,7 @@
 //! Declarations that the adapters do not report as spans: fields, properties, enum
 //! variants, constants, variables and re-exports outside functions.
 
-use super::text::{
-    blank, is_assign, is_ident_char, strip_annotations, strip_generics, symbol_name, Flavor,
-};
+use super::text::{blank, is_assign, is_ident_char, strip_annotations, strip_generics, Flavor};
 use super::SymbolSpan;
 
 /// A public or private declaration that adapters do not report as a span: a field, property,
@@ -13,6 +11,8 @@ pub(crate) struct Member {
     pub name: String,
     /// `kind` is `MEMBER`; `signature` is the header without value and body.
     pub span: SymbolSpan,
+    /// The local name that a script export list or CommonJS export makes public.
+    pub local: Option<String>,
 }
 
 pub(crate) const MEMBER: &str = "member";
@@ -192,6 +192,14 @@ fn string(chars: &[char]) -> String {
     chars.iter().collect()
 }
 
+/// `text` on one line.
+fn one_line(text: &[char]) -> String {
+    string(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn skip_annotations(code: &[char], from: usize, to: usize) -> usize {
     let Some(from) = next_code(code, from, to) else {
         return to;
@@ -298,8 +306,7 @@ impl Scan {
 
     /// The text of `from..to` on one line, literals kept.
     fn collapse(&self, from: usize, to: usize) -> String {
-        let head = string(&self.text[from..to]);
-        head.split_whitespace().collect::<Vec<_>>().join(" ")
+        one_line(&self.text[from..to])
     }
 
     /// The identifier at or after `from`, as text, with its position.
@@ -322,7 +329,33 @@ impl Scan {
             line_start: line,
             line_end: line,
         };
-        self.found.push((at, Member { name, span }));
+        let member = Member {
+            name,
+            span,
+            local: None,
+        };
+        self.found.push((at, member));
+    }
+
+    /// The identifier that ends `from..to`, trailing blanks aside: its start and end.
+    fn last_word(&self, from: usize, mut to: usize) -> (usize, usize) {
+        while to > from && self.code[to - 1].is_whitespace() {
+            to -= 1;
+        }
+        let mut at = to;
+        while at > from && is_ident_char(self.code[at - 1]) {
+            at -= 1;
+        }
+        (at, to)
+    }
+
+    /// The last member recorded makes the identifier that is all of `from..to` public.
+    fn exports_local(&mut self, from: usize, to: usize) {
+        let (name, _, after) = self.word(from, to);
+        let alone = next_code(&self.code, after, to).is_none_or(|k| self.code[k] == ';');
+        if let Some((_, member)) = self.found.last_mut() {
+            member.local = (alone && !name.is_empty()).then_some(name);
+        }
     }
 
     /// Records the name at `at..end`, declared by the entry that starts at `from`.
@@ -403,20 +436,14 @@ impl Scan {
     /// `val` / `var` parameters of a Kotlin primary constructor in the class header `from..to`.
     fn constructor(&mut self, from: usize, to: usize) {
         let code = &self.code;
-        let Some(open) = top(code, from, to, |k| matches!(code[k], '(' | '{' | ':')) else {
+        let header = top(code, from, to, |k| {
+            // Not a `:` or a `(` of a function type among the type parameters.
+            let count = |wanted| code[from..k].iter().filter(|&&c| c == wanted).count();
+            matches!(code[k], '(' | '{' | ':') && count('<') <= count('>')
+        });
+        let Some(open) = header.filter(|&k| code[k] == '(') else {
             return;
         };
-        // A `:` inside the type parameters does not end the header.
-        let header = string(&code[from..open]);
-        if code[open] == ':' && header.matches('<').count() > header.matches('>').count() {
-            let Some(open) = (open..to).find(|&k| code[k] == '(') else {
-                return;
-            };
-            return self.constructor(open, to);
-        }
-        if code[open] != '(' {
-            return;
-        }
         let close = top(code, open + 1, to, |k| code[k] == ')').unwrap_or(to);
         for (start, end) in entries(&self.code, open + 1, close, LIST) {
             self.property(start, end);
@@ -538,6 +565,7 @@ impl Scan {
         if let Some(default) = default {
             if !listed("function class interface enum", &word) {
                 self.add(default, String::new(), "export default".to_string(), true);
+                self.exports_local(from, end);
             }
             return;
         }
@@ -548,20 +576,13 @@ impl Scan {
                 let k = next_code(&self.code, after, end).unwrap_or(end);
                 self.export_list(start, k, end, to)
             }
-            (_, Some((k, '='))) if public => {
-                let (name, _, last) = self.word(k + 1, end);
-                let single = next_code(&self.code, last, end).is_none_or(|k| self.code[k] == ';');
-                let (name, last) = if single {
-                    (name, last)
-                } else {
-                    (String::new(), k + 1)
-                };
-                let signature = self.collapse(start, last);
-                self.add(k, name, signature, true);
-            }
-            ("import", _) if public => {
-                let (_, at, last) = self.word(after, end);
-                self.push((start, end), at, last, true);
+            // `export = x` and `export import a = b` are their own signatures.
+            (word, next) if public && (word == "import" || next.is_some_and(|n| n.1 == '=')) => {
+                let signature = self.collapse(start, end);
+                self.add(after.min(end), String::new(), signature, true);
+                if let Some((k, '=')) = next {
+                    self.exports_local(k + 1, end);
+                }
             }
             ("const" | "let" | "var", _) => self.variables(start, after, end, public),
             ("namespace" | "module" | "global", _) => {
@@ -597,8 +618,10 @@ impl Scan {
             return self.add(at, name, signature, true);
         }
         let close = closing(&self.code, at, end);
+        let local = next_code(&self.code, close + 1, stmt_end).is_none();
         for (mut from, to) in pieces(&self.code, at + 1, close, LIST) {
-            // The exported name is the last word: `a as c`.
+            // The exported name is the last word, the local one the first: `a as c`.
+            let start = from;
             let mut found = None;
             loop {
                 let (name, at, after) = self.word(from, to);
@@ -610,6 +633,16 @@ impl Scan {
             }
             if let Some((name, at)) = found {
                 self.add(at, name, signature.clone(), true);
+                if local {
+                    let (word, _, after) = self.word(start, to);
+                    let from = if word == "type" && after < at {
+                        after
+                    } else {
+                        start
+                    };
+                    let (_, _, end) = self.word(from, to);
+                    self.exports_local(from, end);
+                }
             }
         }
     }
@@ -672,13 +705,16 @@ impl Scan {
                     continue;
                 }
                 let code = &self.code;
-                let head = top(code, part, part_end, |k| matches!(code[k], ':' | '('));
-                let head = string(&code[part..head.unwrap_or(part_end)]);
-                let head = head.trim_end();
-                let name = &head[head.trim_end_matches(is_ident_char).len()..];
-                if !name.is_empty() {
-                    let at = part + head.chars().count() - name.chars().count();
-                    self.push((start, end), at, at + name.chars().count(), true);
+                let colon = top(code, part, part_end, |k| matches!(code[k], ':' | '('));
+                let (at, after) = self.last_word(part, colon.unwrap_or(part_end));
+                if at < after {
+                    let renamed = colon.filter(|&k| self.code[k] == ':');
+                    self.push((start, end), at, after, true);
+                    match renamed {
+                        Some(colon) => self.exports_local(colon + 1, part_end),
+                        None if colon.is_none() => self.exports_local(at, after),
+                        None => {}
+                    }
                 }
             }
             return;
@@ -688,6 +724,7 @@ impl Scan {
             if name.chars().all(is_ident_char) {
                 let to = start + path.chars().count();
                 self.push((start, end), to - name.chars().count(), to, true);
+                self.exports_local(assign + 1, end);
             }
         }
     }
@@ -830,12 +867,10 @@ impl Scan {
                 self.use_tree(open + 1, closing(&self.code, open, end), signature);
                 continue;
             }
-            let part = string(&self.code[start..end]);
-            let part = part.trim_end();
-            let name = &part[part.trim_end_matches(is_ident_char).len()..];
-            let at = start + part.chars().count() - name.chars().count();
-            let name = if name == "self" { "" } else { name };
-            self.add(at, name.to_string(), signature.to_string(), true);
+            let (at, after) = self.last_word(start, end);
+            let name = string(&self.code[at..after]);
+            let name = if name == "self" { String::new() } else { name };
+            self.add(at, name, signature.to_string(), true);
         }
     }
 
@@ -972,15 +1007,10 @@ impl Scan {
             let mut header = self.text[from..first].to_vec();
             header.extend(&self.text[start..end]);
             header.extend(&self.text[last..cut]);
-            let header = string(&header);
-            let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
+            let header = one_line(&header);
             let name = string(&self.code[start..end]);
             self.add(start, name, header, self.code[start].is_uppercase());
         }
-    }
-
-    fn go_push(&mut self, entry: (usize, usize), at: usize, end: usize) {
-        self.push(entry, at, end, self.code[at].is_uppercase());
     }
 
     /// Fields of `Name struct { .. }` and methods of `Name interface { .. }`.
@@ -999,7 +1029,7 @@ impl Scan {
             let follows = self.code.get(after).copied().filter(|_| after < end);
             if interface {
                 if at < after && follows == Some('(') {
-                    self.go_push((start, end), at, after);
+                    self.push((start, end), at, after, self.code[at].is_uppercase());
                 }
                 continue;
             }
@@ -1010,7 +1040,7 @@ impl Scan {
                     (at, after) = ident(&self.code, after + 1, end);
                 }
                 if at < after {
-                    self.go_push((start, end), at, after);
+                    self.push((start, end), at, after, self.code[at].is_uppercase());
                 }
             } else {
                 self.go_names(start, at, end);
@@ -1063,16 +1093,7 @@ pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Memb
         Lang::Bsl => scan.bsl(spans),
     }
     scan.found.sort_by_key(|(at, _)| *at);
-    let mut out: Vec<Member> = scan.found.into_iter().map(|(_, member)| member).collect();
-    if lang == Lang::Script {
-        // `const run = () => 1` is already a span.
-        out.retain(|m| {
-            !spans
-                .iter()
-                .any(|s| s.line_start == m.span.line_start && symbol_name(s) == m.name)
-        });
-    }
-    out
+    scan.found.into_iter().map(|(_, member)| member).collect()
 }
 
 #[cfg(test)]
@@ -1257,6 +1278,7 @@ mod tests {
                     ("rest", 2, "const { a, b: c, ...rest }", false),
                     ("x", 3, "export let [x, [y]]", true),
                     ("y", 3, "export let [x, [y]]", true),
+                    ("Run", 4, "export const Run", true),
                     ("Color", 7, "export namespace Color", true),
                     ("Red", 8, "export const Red", true),
                     ("flag", 11, "var flag: boolean", false),
@@ -1271,8 +1293,8 @@ mod tests {
                     ("", 2, "export * from './n'", true),
                     ("ns", 3, "export * as ns from './o'", true),
                     ("", 4, "export default", true),
-                    ("Limit", 7, "export = Limit", true),
-                    ("Alias", 8, "export import Alias", true),
+                    ("", 7, "export = Limit", true),
+                    ("", 8, "export import Alias = Color.Red", true),
                     ("T", 9, "export type { T } from './t'", true),
                 ],
             ),

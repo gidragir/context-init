@@ -51,7 +51,11 @@ pub struct FileMetrics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep_symbols: Option<Vec<String>>,
     /// SHA-256 of all public symbols, empty without any. Filled on demand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "public_digest",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub symbols_digest: Option<String>,
 }
 
@@ -747,6 +751,17 @@ mod tests {
             "// Function V() Export\nFunction W(A) Export // note\n    Return 1;\nEndFunction\n";
         const RS: &str = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\ntrait P {\n    fn p(&self);\n}\n";
         const RS_TWO_NEW: &str = "pub struct A;\npub struct B;\nimpl A { pub fn new() -> Self { A } }\nimpl B { pub fn new() -> Self { B } }\n";
+        const TS_MEMBERS: &str = "export interface A {\n  run: string\n}\nexport type P = { size: number }\nexport enum E { Red, Blue = 7 }\nexport class B {\n  static LIMIT = 1\n  private hid = 2\n}\nconst local = 4\n";
+        const TS_EXPORTS: &str = "const a = 1\nfunction run(x: number) {}\nexport { a as b }\nexports.LIMIT = 5\nmodule.exports = { c: run }\n";
+        const TS_HANDLER: &str = "export class A {\n  onClick = (e: E) => {\n    go(e)\n  }\n}\n";
+        const TSX: &str = "export interface P {\n  title: string\n}\nfunction Run(p: P) {\n  return <a>{1}</a>\n}\nexport { Run }\n";
+        const JAVA_MEMBERS: &str = "public class A {\n    public static final int RUN = 1;\n    protected int size;\n    private int hid = 2;\n    public enum E { RED, BLUE }\n}\n";
+        const CS_MEMBERS: &str = "public class A\n{\n    public const int Run = 1;\n    public string Name { get; set; } = \"a\";\n    public int Total => Sum(4);\n    private int hid = 2;\n}\n";
+        const GO_MEMBERS: &str = "package p\n\nconst Run = 1\n\ntype T struct {\n\tSize int\n\thid int\n}\n\ntype I interface {\n\tDo(a int) error\n}\n";
+        const KT_MEMBERS: &str = "val run: Int = 1\nprivate val hid = 2\nenum class E { RED, BLUE }\nclass A(val size: Int) {\n    fun go(x: Int = 1): Int = x\n}\n";
+        const PY_MEMBERS: &str = "RUN = 1\n_hid = 2\nclass A:\n    size: int = 3\n";
+        const RS_MEMBERS: &str = "pub const LIMIT: u8 = 1;\npub static SEEN: u8 = 2;\npub struct S {\n    pub size: u8,\n    hid: u8,\n}\npub enum E {\n    Red,\n    Blue = 7,\n}\npub use a::run;\n#[cfg(test)]\npub mod t {\n    pub fn probe() {}\n}\n#[cfg(all(unix, test))]\npub const ONLY: u8 = 3;\n";
+        const BSL_MEMBERS: &str = "Перем Run Экспорт;\nПерем Hid;\n";
         let many: String = (0..40).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
         let late = format!(
             "{}{}def tail(a):\n    pass\n",
@@ -909,15 +924,105 @@ mod tests {
                 "other",
                 false,
             ),
+            ("a.ts", TS_MEMBERS, "run: string", "ran: string", true),
+            ("a.ts", TS_MEMBERS, "  run: string\n", "", true),
+            ("a.ts", TS_MEMBERS, "size", "width", true),
+            ("a.ts", TS_MEMBERS, "Red,", "Red, Green,", true),
+            ("a.ts", TS_MEMBERS, "LIMIT = 1", "LIMIT = 9", false),
+            ("a.ts", TS_MEMBERS, "Blue = 7", "Blue = 8", false),
+            ("a.ts", TS_MEMBERS, "hid", "hod", false),
+            ("a.ts", TS_MEMBERS, "local", "locale", false),
+            ("a.ts", TS_EXPORTS, "x: number", "x: string", true),
+            ("a.ts", TS_EXPORTS, "exports.LIMIT", "exports.CAP", true),
+            ("a.ts", TS_EXPORTS, "c: run", "d: run", true),
+            ("a.ts", TS_EXPORTS, "a = 1", "a = 2", false),
+            (
+                "a.js",
+                "function run(a) {}\nexport default run\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
+            (
+                "a.js",
+                "exports.run = run\nfunction run(a) {\n  return 1\n}\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
+            (
+                "a.js",
+                "exports.run = run\nfunction run(a) {\n  return 1\n}\n",
+                "return 1",
+                "return 2",
+                false,
+            ),
+            ("a.ts", TS_HANDLER, "go(e)", "go(e, 1)", false),
+            ("a.tsx", TSX, "title", "name", true),
+            ("a.tsx", TSX, "p: P", "p: Q", true),
+            ("a.tsx", TSX, "{1}", "{2}", false),
+            ("A.java", JAVA_MEMBERS, "RUN", "RAN", true),
+            (
+                "A.java",
+                JAVA_MEMBERS,
+                "    protected int size;\n",
+                "",
+                true,
+            ),
+            ("A.java", JAVA_MEMBERS, "RED,", "RED, NEW,", true),
+            ("A.java", JAVA_MEMBERS, "RUN = 1", "RUN = 9", false),
+            ("A.java", JAVA_MEMBERS, "hid", "hod", false),
+            ("A.cs", CS_MEMBERS, "Name", "Title", true),
+            (
+                "A.cs",
+                CS_MEMBERS,
+                "    private",
+                "    public int More;\n    private",
+                true,
+            ),
+            ("A.cs", CS_MEMBERS, "Run = 1", "Run = 9", false),
+            ("A.cs", CS_MEMBERS, "\"a\"", "\"b\"", false),
+            ("A.cs", CS_MEMBERS, "Sum(4)", "Sum(5)", false),
+            ("a.go", GO_MEMBERS, "Run", "Ran", true),
+            ("a.go", GO_MEMBERS, "Size", "Len", true),
+            ("a.go", GO_MEMBERS, "Do(", "Did(", true),
+            ("a.go", GO_MEMBERS, "Run = 1", "Run = 9", false),
+            ("a.go", GO_MEMBERS, "hid", "hod", false),
+            ("A.kt", KT_MEMBERS, "run", "ran", true),
+            ("A.kt", KT_MEMBERS, "size", "width", true),
+            ("A.kt", KT_MEMBERS, "RED, ", "", true),
+            ("A.kt", KT_MEMBERS, "Int = 1\n", "Int = 9\n", false),
+            ("A.kt", KT_MEMBERS, "hid", "hod", false),
+            ("A.kt", KT_MEMBERS, "= x", "= x + 1", false),
+            ("a.py", PY_MEMBERS, "RUN", "RAN", true),
+            ("a.py", PY_MEMBERS, "size", "width", true),
+            ("a.py", PY_MEMBERS, "RUN = 1", "RUN = 9", false),
+            ("a.py", PY_MEMBERS, "_hid", "_hod", false),
+            ("a.rs", RS_MEMBERS, "size", "width", true),
+            ("a.rs", RS_MEMBERS, "Red,", "Green,", true),
+            ("a.rs", RS_MEMBERS, "a::run", "a::stop", true),
+            ("a.rs", RS_MEMBERS, "SEEN", "SAW", true),
+            ("a.rs", RS_MEMBERS, "= 1;", "= 9;", false),
+            ("a.rs", RS_MEMBERS, "= 2;", "= 9;", false),
+            ("a.rs", RS_MEMBERS, "Blue = 7", "Blue = 8", false),
+            ("a.rs", RS_MEMBERS, "hid", "hod", false),
+            ("a.rs", RS_MEMBERS, "probe", "probe2", false),
+            ("a.rs", RS_MEMBERS, "ONLY", "SOLE", false),
+            ("a.bsl", BSL_MEMBERS, "Run", "Ran", true),
+            ("a.bsl", BSL_MEMBERS, "Hid", "Hod", false),
         ];
+        let mut wrong = Vec::new();
         for (file, source, from, to, moves) in cases {
             assert!(source.contains(from), "{file}: {from}");
             let base = digest_of(file, source);
             let edited = digest_of(file, &source.replacen(from, to, 1));
-            assert_eq!(base != edited, *moves, "{file}: {from} -> {to}");
+            if (base != edited) != *moves {
+                wrong.push(format!("{file}: {from} -> {to}"));
+            }
             let crlf = digest_of(file, &source.replace('\n', "\r\n"));
             assert_eq!(base, crlf, "{file}: CRLF");
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         assert_eq!(digest_of("a.rs", RS).len(), 64);
         assert_eq!(digest_of("a.sh", "export FOO=1\necho hello\n"), "");
         assert_eq!(
