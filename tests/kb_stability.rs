@@ -236,6 +236,40 @@ fn nested_in_monorepo() -> Proj {
     }
 }
 
+/// A crate whose root `src/` holds files next to subdirectories.
+fn root_src_with_subdirs() -> Proj {
+    Proj {
+        name: "root_src",
+        dir: ".",
+        files: vec![
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/main.rs",
+                "mod api;\n\nfn main() {\n    let _s = \"BODY_V1\";\n}\n",
+            ),
+            ("src/api/mod.rs", "pub mod users;\n"),
+            ("src/api/users.rs", "pub fn users() -> u32 {\n    1\n}\n"),
+            (
+                "README.md",
+                "# demo\n\nA crate with files directly in src.\n\nDOC_V1 sits here.\n",
+            ),
+            ("src/old.rs", "pub fn old() {}\n"),
+            ("src/move_me.rs", "pub fn moved() {}\n"),
+        ],
+        body_file: "src/main.rs",
+        symbol_file: "src/main.rs",
+        symbol: "\npub fn brand_new_symbol() {}\n",
+        doc_file: "README.md",
+        new_src: ("rs", "pub fn added() {}\n"),
+        delete_file: "src/old.rs",
+        rename_from: "src/move_me.rs",
+        rename_to: "src/moved_now.rs",
+    }
+}
+
 /// One change applied identically in every place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
@@ -797,6 +831,11 @@ fn docs_with_mise_is_stable() {
 #[test]
 fn project_nested_in_a_monorepo_is_stable() {
     run_matrix(nested_in_monorepo());
+}
+
+#[test]
+fn root_src_with_subdirs_is_stable() {
+    run_matrix(root_src_with_subdirs());
 }
 
 /// `rtk` on the machine decides the form of the commands only for a base that has none yet:

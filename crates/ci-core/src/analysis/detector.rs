@@ -336,7 +336,7 @@ pub fn analyze_module_in_place(
         with_rtk: opts.with_rtk,
         split_threshold: opts.split_threshold_tokens,
     };
-    let DirModules::Single(module) = inspect_dir(&ctx, &dir, &child_paths, &knobs) else {
+    let DirModules::Single(module) = inspect_dir(&ctx, &dir, &child_paths, &[], &knobs) else {
         return Ok(None);
     };
     let _ = file_cache.save();
@@ -1107,6 +1107,25 @@ fn discover_subsystems(
         }
     }
 
+    // Files placed directly in `src/` next to its subdirectories belong to `src` itself;
+    // the subdirectories are excluded from it as inspected on their own.
+    let add_root_src = has_src_subdirs
+        && !dirs_to_inspect.contains(&src_dir)
+        && ctx.scope.read_dir(&src_dir).into_iter().any(|path| {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            ctx.scope.is_file(&path)
+                && SOURCE_CODE_EXTENSIONS.contains(&ext.as_str())
+                && ctx.scope.allows_file(&path)
+                && !is_ignored_filename(&file_name_of(&path))
+        });
+    if add_root_src {
+        dirs_to_inspect.push(src_dir.clone());
+    }
+
     // 4. Если в src/ нет поддиректорий, но есть несколько файлов
     let mut flat_src_modules: Vec<DiscoveredModule> = Vec::new();
     if !has_src_subdirs && ctx.scope.is_dir(&src_dir) {
@@ -1179,7 +1198,7 @@ fn discover_subsystems(
                     }
                 }
             } else if !dirs_to_inspect.contains(&src_dir) {
-                dirs_to_inspect.push(src_dir);
+                dirs_to_inspect.push(src_dir.clone());
             }
         }
     }
@@ -1214,6 +1233,8 @@ fn discover_subsystems(
     dirs_to_inspect.sort();
 
     let mut result = Vec::new();
+    // Modules of the added root `src`: they yield their ids to all other modules.
+    let mut root_src_modules = Vec::new();
     for dir in &dirs_to_inspect {
         if is_ignored_path(dir, root) || !ctx.scope.allows_dir(dir) {
             continue;
@@ -1229,15 +1250,26 @@ fn discover_subsystems(
             with_rtk,
             split_threshold,
         };
-        match inspect_dir(ctx, dir, &child_inspected_dirs, &knobs) {
+        let is_root_src = add_root_src && *dir == src_dir;
+        // Only the added root `src` keeps its inspected subdirectories out of a split.
+        let split_excluded: &[PathBuf] = if is_root_src {
+            &child_inspected_dirs
+        } else {
+            &[]
+        };
+        let target = if is_root_src {
+            &mut root_src_modules
+        } else {
+            &mut result
+        };
+        match inspect_dir(ctx, dir, &child_inspected_dirs, split_excluded, &knobs) {
             DirModules::Empty => {}
-            DirModules::Single(m) => result.push(m),
-            DirModules::Split(ms) => result.extend(ms),
+            DirModules::Single(m) => target.push(m),
+            DirModules::Split(ms) => target.extend(ms),
         }
     }
 
     result.extend(flat_src_modules);
-    result.sort_by(|a, b| a.dir_path.cmp(&b.dir_path));
 
     // Disambiguate duplicate IDs from colliding dir paths (e.g. a/b_c vs a_b/c)
     let mut id_counts: HashMap<String, usize> = HashMap::new();
@@ -1249,8 +1281,36 @@ fn discover_subsystems(
             m.id = crate::analysis::generator::disambiguate_id(&m.id, &m.dir_path);
         }
     }
+    yield_taken_ids(&mut root_src_modules, &id_counts);
+    result.extend(root_src_modules);
+    result.sort_by(|a, b| a.dir_path.cmp(&b.dir_path));
 
     result
+}
+
+/// Disambiguates the ids of `added` modules that are `taken` by other modules or repeat
+/// among themselves, so adding them never renames a module that existed without them.
+fn yield_taken_ids(added: &mut [DiscoveredModule], taken: &HashMap<String, usize>) {
+    let mut own: HashMap<String, usize> = HashMap::new();
+    for m in added.iter() {
+        *own.entry(m.id.clone()).or_default() += 1;
+    }
+    let mut renamed: HashMap<String, String> = HashMap::new();
+    for m in added.iter_mut() {
+        if taken.contains_key(&m.id) || own[&m.id] > 1 {
+            let id = crate::analysis::generator::disambiguate_id(&m.id, &m.dir_path);
+            // A repeated id has no single successor for its children to follow.
+            if own[&m.id] == 1 {
+                renamed.insert(m.id.clone(), id.clone());
+            }
+            m.id = id;
+        }
+    }
+    for m in added.iter_mut() {
+        if let Some(id) = m.parent.as_ref().and_then(|p| renamed.get(p)) {
+            m.parent = Some(id.clone());
+        }
+    }
 }
 
 /// Detection settings shared by every inspected directory.
@@ -1272,11 +1332,13 @@ enum DirModules {
 }
 
 /// Builds the module(s) of one top-level inspected `dir` (absolute), skipping the subtrees of
-/// `child_inspected_dirs` (inspected on their own).
+/// `child_inspected_dirs` (inspected on their own). A split skips the top-level directories
+/// in `split_excluded`.
 fn inspect_dir(
     ctx: &Ctx,
     dir: &Path,
     child_inspected_dirs: &[PathBuf],
+    split_excluded: &[PathBuf],
     knobs: &DirKnobs,
 ) -> DirModules {
     let DirKnobs {
@@ -1325,7 +1387,7 @@ fn inspect_dir(
         .then(|| tokens_if_over(ctx, &all_files, split_threshold))
         .flatten();
     if let Some(counts) = counts {
-        let entries = module_entries(ctx, dir, 0, true, &counts);
+        let entries = module_entries(ctx, dir, 0, true, &counts, split_excluded);
         let split = SplitContext {
             ctx,
             counts: &counts,
@@ -1497,12 +1559,14 @@ struct ModuleEntry {
 ///
 /// `depth` is the depth of `dir` below the module root, matching the limit of
 /// `collect_files_recursive`, so a split covers the same files as the whole module.
+/// Directories in `excluded` are left out: they are inspected on their own.
 fn module_entries(
     ctx: &Ctx,
     dir: &Path,
     depth: usize,
     top: bool,
     counts: &TokenCounts,
+    excluded: &[PathBuf],
 ) -> Vec<ModuleEntry> {
     let src = dir.join("src");
     let mut sources: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), depth + 1)];
@@ -1523,7 +1587,10 @@ fn module_entries(
             let mut files = Vec::new();
             let is_dir = ctx.scope.is_dir(&path);
             if is_dir {
-                if IGNORED_DIRS.contains(&name.as_str()) || !ctx.scope.allows_dir(&path) {
+                if IGNORED_DIRS.contains(&name.as_str())
+                    || !ctx.scope.allows_dir(&path)
+                    || excluded.contains(&path)
+                {
                     continue;
                 }
                 collect_files_recursive(ctx, &path, &mut files, depth, 12);
@@ -1765,8 +1832,14 @@ impl SplitContext<'_> {
             }
             match (&child.dir, child.tokens > self.threshold) {
                 (Some(child_dir), true) => {
-                    let mut child_entries =
-                        module_entries(self.ctx, child_dir, child.dir_depth, false, self.counts);
+                    let mut child_entries = module_entries(
+                        self.ctx,
+                        child_dir,
+                        child.dir_depth,
+                        false,
+                        self.counts,
+                        &[],
+                    );
                     if let Some(file) = &child.file {
                         // `foo.rs` declares the `foo/` module: it stays with its children.
                         let rel = self.ctx.rel(file);

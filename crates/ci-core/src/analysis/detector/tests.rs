@@ -1742,3 +1742,220 @@ fn fallback_name_submodule_uses_own_dir() {
     fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
     assert_eq!(fallback_project_name(&sub), "sub");
 }
+
+/// Temp project holding `files` (relative path, content).
+fn project_with(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "test_root_src_{tag}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    for (rel, content) in files {
+        let path = temp_dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    temp_dir
+}
+
+/// `(id, files)` of every detected module, ordered by id.
+fn layout(analysis: &ProjectAnalysis) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = analysis
+        .detected_modules
+        .iter()
+        .map(|m| {
+            (
+                m.id.as_str(),
+                m.files.iter().map(|f| f.path.as_str()).collect(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn test_root_src_files_next_to_subdirs_form_src_subsystem() {
+    let dir = project_with(
+        "main",
+        &[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/main.rs", "mod api;\nfn main() {}\n"),
+            ("src/api/mod.rs", "pub mod f1;\n"),
+            ("src/api/f1.rs", "pub fn f1() {}\n"),
+            ("src/api/f2.rs", "pub fn f2() {}\n"),
+            ("src/api/f3.rs", "pub fn f3() {}\n"),
+        ],
+    );
+    let analysis = analyze_project(&dir, false, false).unwrap();
+    assert_eq!(
+        layout(&analysis),
+        vec![
+            ("src", vec!["src/main.rs"]),
+            (
+                "src_api",
+                vec![
+                    "src/api/mod.rs",
+                    "src/api/f1.rs",
+                    "src/api/f2.rs",
+                    "src/api/f3.rs"
+                ]
+            ),
+        ]
+    );
+    let src = analysis
+        .detected_modules
+        .iter()
+        .find(|m| m.id == "src")
+        .unwrap();
+    assert_eq!(src.entrypoints, vec!["src/main.rs"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_root_src_files_covered_for_lib_typescript_and_python() {
+    for (tag, direct, nested, nested_id) in [
+        ("lib", "src/lib.rs", "src/api/mod.rs", "src_api"),
+        ("ts", "src/index.ts", "src/api/users.ts", "src_api"),
+        ("py", "src/app.py", "src/pkg/core.py", "src_pkg"),
+    ] {
+        let dir = project_with(tag, &[(direct, "\n"), (nested, "\n")]);
+        let analysis = analyze_project(&dir, false, false).unwrap();
+        assert_eq!(
+            layout(&analysis),
+            vec![("src", vec![direct]), (nested_id, vec![nested])],
+            "{tag}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn test_root_src_in_workspace_packs_every_file_once() {
+    let dir = project_with(
+        "ws",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\n\n[workspace]\nmembers = [\"crates/*\"]\n",
+            ),
+            ("src/main.rs", "fn main() {}\n"),
+            ("src/cli/mod.rs", "pub fn cli() {}\n"),
+            ("crates/alpha/Cargo.toml", "[package]\nname = \"alpha\"\n"),
+            ("crates/alpha/src/lib.rs", "pub mod inner;\n"),
+            ("crates/alpha/src/inner/mod.rs", "pub fn inner() {}\n"),
+        ],
+    );
+    let analysis = analyze_project(&dir, false, false).unwrap();
+    assert_eq!(
+        layout(&analysis),
+        vec![
+            (
+                "crates_alpha",
+                vec![
+                    "crates/alpha/Cargo.toml",
+                    "crates/alpha/src/inner/mod.rs",
+                    "crates/alpha/src/lib.rs"
+                ]
+            ),
+            ("src", vec!["src/main.rs"]),
+            ("src_cli", vec!["src/cli/mod.rs"]),
+        ]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_root_src_without_direct_code_adds_no_subsystem() {
+    let dir = project_with(
+        "doc",
+        &[
+            ("src/README.md", "# Sources\n"),
+            ("src/api/mod.rs", "pub fn api() {}\n"),
+        ],
+    );
+    let analysis = analyze_project(&dir, false, false).unwrap();
+    assert_eq!(layout(&analysis), vec![("src_api", vec!["src/api/mod.rs"])]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_flat_root_src_ids_are_unchanged() {
+    let two = project_with("flat2", &[("src/main.rs", "\n"), ("src/util.rs", "\n")]);
+    let analysis = analyze_project(&two, false, false).unwrap();
+    let ids: Vec<&str> = layout(&analysis).iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, vec!["src"]);
+
+    let four = project_with(
+        "flat4",
+        &[
+            ("src/main.rs", "\n"),
+            ("src/a.rs", "\n"),
+            ("src/b.rs", "\n"),
+            ("src/c.rs", "\n"),
+        ],
+    );
+    let analysis = analyze_project(&four, false, false).unwrap();
+    let ids: Vec<&str> = layout(&analysis).iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, vec!["src_a", "src_b", "src_c", "src_core"]);
+    let _ = fs::remove_dir_all(&two);
+    let _ = fs::remove_dir_all(&four);
+}
+
+#[test]
+fn test_split_root_src_yields_ids_to_existing_subsystems() {
+    let big = rust_source("big", 1500);
+    let dir = project_with(
+        "collide",
+        &[
+            ("src/main.rs", "mod api;\nfn main() {}\n"),
+            ("src/api.rs", &big),
+            ("src/api_handlers.rs", &big),
+            ("src/api/mod.rs", "pub mod handlers;\n"),
+            ("src/api/handlers.rs", &big),
+        ],
+    );
+    let analysis = analyze_with_threshold(&dir, 1200);
+
+    let by_id = |id: &str| {
+        analysis
+            .detected_modules
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing {id} in {:?}", layout(&analysis)))
+    };
+    assert_eq!(by_id("src").dir_path, "src");
+    assert_eq!(by_id("src_api").dir_path, "src/api");
+    assert_eq!(by_id("src_api_handlers").dir_path, "src/api/handlers.rs");
+    for path in ["src/api.rs", "src/api_handlers.rs"] {
+        let m = analysis
+            .detected_modules
+            .iter()
+            .find(|m| m.dir_path == path)
+            .unwrap_or_else(|| panic!("{path} not split off: {:?}", layout(&analysis)));
+        assert_eq!(m.parent.as_deref(), Some("src"));
+        crate::storage::validate_subsystem_id(&m.id).unwrap();
+    }
+
+    let mut ids = std::collections::BTreeSet::new();
+    let mut files = std::collections::BTreeSet::new();
+    for m in &analysis.detected_modules {
+        assert!(ids.insert(&m.id), "duplicate id {}", m.id);
+        for f in &m.files {
+            assert!(files.insert(f.path.as_str()), "{} packed twice", f.path);
+        }
+    }
+    assert_eq!(
+        files.into_iter().collect::<Vec<_>>(),
+        vec![
+            "src/api.rs",
+            "src/api/handlers.rs",
+            "src/api/mod.rs",
+            "src/api_handlers.rs",
+            "src/main.rs"
+        ]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
