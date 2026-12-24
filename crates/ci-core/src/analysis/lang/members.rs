@@ -54,7 +54,6 @@ const EXPORTS: Split = 8;
 /// Python: only a bracket or a trailing `\` continues a line, and `}` ends nothing.
 const INDENTED: Split = 16;
 
-const NONE: Split = 0;
 const LIST: Split = COMMA | ANGLES;
 const SCRIPT: Split = LINES | EXPORTS;
 const OBJECT: Split = LINES | LIST;
@@ -497,7 +496,7 @@ impl Scan {
 
     /// Entries of a class-like block or of a Kotlin file.
     fn class_body(&mut self, from: usize, to: usize, kotlin: bool) {
-        let split = if kotlin { LINES } else { NONE };
+        let split = if kotlin { LINES } else { 0 };
         for (start, end) in entries(&self.code, from, to, split) {
             if kotlin {
                 self.property(start, end);
@@ -651,12 +650,11 @@ impl Scan {
         if self.code[at] == '*' {
             let signature = self.collapse(start, stmt_end);
             let (word, _, after) = self.word(at + 1, end);
-            let (name, at) = match word.as_str() {
-                "as" => {
-                    let (name, at, _) = self.word(after, end);
-                    (name, at)
-                }
-                _ => (String::new(), at),
+            let (name, at) = if word == "as" {
+                let (name, at, _) = self.word(after, end);
+                (name, at)
+            } else {
+                (String::new(), at)
             };
             return self.add(at, name, signature, true);
         }
@@ -875,7 +873,7 @@ impl Scan {
 
     /// `pub use` of a file or of a `mod` block.
     fn rust_items(&mut self, from: usize, to: usize) {
-        for (start, end) in entries(&self.code, from, to, NONE) {
+        for (start, end) in entries(&self.code, from, to, 0) {
             let (at, public) = self.rust_visibility(start, end);
             let (word, _, after) = self.word(at, end);
             if word == "use" && public {

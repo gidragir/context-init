@@ -142,7 +142,8 @@ pub(super) fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
         let n = at(i + 1);
         if c == '\n' {
             line_comment = false;
-            while matches!(stack.last(), Some(Ctx::Str(_))) {
+            // A Rust `"` literal may span lines.
+            while matches!(stack.last(), Some(&Ctx::Str(q)) if q != '"' || !f.rust) {
                 stack.pop();
             }
             out.push('\n');

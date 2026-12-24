@@ -37,7 +37,7 @@ impl LanguageAdapter for RustAdapter {
             }
         }
         let mut declarations = merged(spans, found);
-        drop_test_only(source, &mut declarations);
+        hide_test_only(source, &mut declarations);
         public_chains(&declarations)
     }
 
@@ -91,9 +91,9 @@ impl LanguageAdapter for RustAdapter {
     }
 }
 
-/// Drops the declarations compiled for tests only, and what is inside them: the attributes hold
+/// Hides the declarations compiled for tests only, and so what is inside them: the attributes hold
 /// `cfg(test)`, or `test` as a direct operand of `cfg(all(..))`.
-fn drop_test_only(source: &str, declarations: &mut Vec<SymbolSpan>) {
+fn hide_test_only(source: &str, declarations: &mut [SymbolSpan]) {
     let code = blank(source, Flavor::rust(), false);
     let breaks = code.match_indices('\n').map(|(at, _)| at + 1);
     let starts: Vec<usize> = std::iter::once(0).chain(breaks).collect();
@@ -111,16 +111,9 @@ fn drop_test_only(source: &str, declarations: &mut Vec<SymbolSpan>) {
     };
     let found = code.match_indices("#[cfg(").filter(for_tests);
     let test_lines: HashSet<usize> = found.map(|(at, _)| item(at)).collect();
-    let tests: Vec<(usize, usize)> = declarations
-        .iter()
-        .filter(|d| test_lines.contains(&item(starts[d.line_start - 1])))
-        .map(|d| (d.line_start, d.line_end))
-        .collect();
-    declarations.retain(|d| {
-        !tests
-            .iter()
-            .any(|&(from, to)| (from..=to).contains(&d.line_start))
-    });
+    for d in declarations {
+        d.is_public &= !test_lines.contains(&item(starts[d.line_start - 1]));
+    }
 }
 
 /// Skips a balanced `open ... close` group at the start of `s` (which must start with `open`).
@@ -249,5 +242,16 @@ mod tests {
             spans[3].signature,
             "fn hidden<'a>(&self, x: &'a str) where Self: Sized,"
         );
+    }
+
+    #[test]
+    fn a_multi_line_string_hides_no_following_item() {
+        let src = "pub const A: &str = \"\nabc\n\";\npub fn g(size: u8) {}\n";
+        let spans = extract_rust_symbol_spans(src);
+        let got: Vec<(&str, usize, usize)> = spans
+            .iter()
+            .map(|s| (s.kind, s.line_start, s.line_end))
+            .collect();
+        assert_eq!(got, vec![("const", 1, 3), ("fn", 4, 4)], "{spans:?}");
     }
 }

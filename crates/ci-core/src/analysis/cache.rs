@@ -766,6 +766,8 @@ mod tests {
 
         // (file, source, edited text, replacement, whether the digest changes)
         let cases: &[(&str, &str, &str, &str, bool)] = &[
+            ("a.rs", "pub const A: &str = \"\nabc\n\";\npub fn g(size: u8) {}\n", "size: u8", "size: u16", true),
+            ("a.rs", "pub const A: &str = \"\nabc\n\";\npub fn g(size: u8) {}\n", "abc", "abd", false),
             ("a.ts", "interface Foo {\n  size: number\n}\nexport { type Foo }\nexport function h() {}\n", "size", "width", true),
             ("a.ts", "interface Foo {\n  size: number\n}\nexport { type Foo as G }\n", "size", "width", true),
             ("a.ts", "declare global {\n  namespace Express {\n    export interface Request {\n      user: string\n    }\n  }\n}\n", "user", "name", true),
