@@ -4,22 +4,19 @@ mod brace;
 mod bsl;
 mod kotlin;
 pub mod mdo;
-// Read by search and the digest from the next change on.
-#[allow(dead_code)]
 mod members;
 mod python;
 mod rust;
 mod text;
-mod values;
 
 use std::path::Path;
 
 pub use brace::BraceLangAdapter;
 pub use bsl::BslAdapter;
 pub use kotlin::KotlinAdapter;
+pub(crate) use members::members;
 pub use python::PythonAdapter;
 pub use rust::RustAdapter;
-pub(crate) use values::value_declarations;
 
 use crate::analysis::pack::CompressOptions;
 

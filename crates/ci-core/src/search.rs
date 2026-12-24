@@ -1,7 +1,7 @@
 //! Full-text retrieval over the L0 index (D18): a BM25 index with Russian and English
 //! stemming. LLM reranking lives in `ci-mcp`; this module is deterministic.
 
-use crate::analysis::lang::{adapter_for_ext, adapter_for_path, symbol_name, value_declarations};
+use crate::analysis::lang::{adapter_for_ext, adapter_for_path, members, symbol_name};
 use crate::analysis::pack::is_safe_source;
 use crate::openviking::{extract_l0_abstract, OkfCard};
 use crate::storage::{L0Index, SubsystemInfo};
@@ -160,6 +160,7 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
     let spans = adapter.extract_symbol_spans(source, ext);
     let symbols: Vec<String> = spans.iter().map(|s| fold(&symbol_name(s))).collect();
     let mut out = Vec::new();
+    let mut others = None;
     for name in present {
         let wanted = fold(name);
         let before = out.len();
@@ -178,8 +179,13 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
                 }),
         );
         if out.len() == before {
-            let lines = value_declarations(source, ext, &spans, name);
-            out.extend(lines.into_iter().map(|line| (line, Kind::Value, name)));
+            let others = others.get_or_insert_with(|| members(source, ext, &spans));
+            out.extend(
+                others
+                    .iter()
+                    .filter(|m| fold(&m.name) == wanted)
+                    .map(|m| (m.span.line_start, Kind::Value, name)),
+            );
         }
     }
     out.sort_unstable();
@@ -1004,6 +1010,18 @@ mod tests {
             ("js", "const add = (a) => a + 1\nclass C {\n    static LIMIT = 1\n}\n", "LIMIT", 3),
             ("rs", "\u{feff}pub struct First;\n", "First", 1),
             ("ts", "\u{feff}export const first = 1;\n", "first", 1),
+            ("ts", "export interface A {\n  run: string\n}\n", "run", 2),
+            ("java", "public class A {\n    public static final int RUN = 1;\n}\n", "RUN", 2),
+            ("java", "public enum E { RUN }\n", "RUN", 1),
+            ("go", "package m\n\nconst Run = 1\n", "Run", 3),
+            ("go", "package m\n\ntype A struct {\n\tRun int\n}\n", "Run", 4),
+            ("kt", "val run: Int = 1\n", "run", 1),
+            ("kt", "enum class E { RUN }\n", "RUN", 1),
+            ("py", "RUN = 1\n", "RUN", 1),
+            ("rs", "pub struct A { pub run: u8 }\n", "run", 1),
+            ("rs", "pub use dep::Run;\n", "Run", 1),
+            ("js", "exports.run = run\n", "run", 1),
+            ("js", "export { Run }\nfunction Run() {}\n", "Run", 2),
         ];
         for (ext, source, name, line) in table {
             let lines: Vec<usize> = declarations_in(source, ext, &[name])

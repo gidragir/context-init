@@ -1013,6 +1013,16 @@ pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
         let first = tail.split_whitespace().next().unwrap_or("");
         return ident(first.rsplit("::").next().unwrap_or(first));
     }
+    if matches!(span.kind, "const" | "static") {
+        let mut words = sig
+            .split_whitespace()
+            .skip_while(|w| *w != span.kind)
+            .skip(1);
+        let name = words.find(|w| *w != "mut").map(ident).unwrap_or_default();
+        if !name.is_empty() {
+            return name;
+        }
+    }
     if CONTAINER_KINDS.contains(&span.kind) {
         let words: Vec<&str> = sig.split_whitespace().collect();
         if let Some(p) = words.iter().position(|w| *w == span.kind) {
@@ -1127,7 +1137,9 @@ mod tests {
                    pub(crate) enum Choice {}\n\
                    pub(crate) trait Act {}\n\
                    pub(crate) struct Tuple(u8);\n\
-                   pub(super) fn generic<F: Fn(u8)>(f: F) {}\n";
+                   pub(super) fn generic<F: Fn(u8)>(f: F) {}\n\
+                   pub(crate) const LIMIT: usize = 3;\n\
+                   static mut SEEN: u8 = 0;\n";
         assert_eq!(
             names("rs", src),
             [
@@ -1142,6 +1154,8 @@ mod tests {
                 "Act",
                 "Tuple",
                 "generic",
+                "LIMIT",
+                "SEEN",
             ]
         );
     }
