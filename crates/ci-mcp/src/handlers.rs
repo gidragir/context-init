@@ -22,7 +22,7 @@ use ci_core::config::ROLE_NONE;
 use ci_core::config::{CliOverrides, Config, StorageMode, StoragePaths};
 use ci_core::git::{check_card_staleness, GitBackend, SystemGitBackend};
 use ci_core::openviking::OkfCard;
-use ci_core::search::{Bm25Retriever, Retriever, SearchHit};
+use ci_core::search::{Bm25Retriever, SearchHit};
 use ci_core::storage::{
     compute_project_id, safe_join, subsystem_card_path, subsystem_tokens, L0Index, SubsystemInfo,
     MERGE_CONFLICT_HINT,
@@ -503,13 +503,26 @@ impl ContextHandler {
             card
         };
         // An MCP client is told the tool call; the card file keeps the CLI command.
-        card_content = card_content.replace(
-            &generator::toc_cli_command(&sub.id),
-            &format!(
-                "`context_pack` with `subsystem_id=\"{}\"`, `mode=\"toc\"`",
-                sub.id
-            ),
+        // Only the generated line: the same command in the author's own text stays.
+        let cli = generator::toc_cli_command(&sub.id);
+        let mcp = format!(
+            "`context_pack` with `subsystem_id=\"{}\"`, `mode=\"toc\"`",
+            sub.id
         );
+        let synthesized = format!(
+            "{} more files: ",
+            sub.files.len().saturating_sub(sub.key_files.len())
+        );
+        card_content = card_content
+            .split_inclusive('\n')
+            .map(|line| {
+                if line.starts_with(generator::KEY_FILES_HINT) || line.starts_with(&synthesized) {
+                    line.replace(&cli, &mcp)
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
         if card_in_conflict(&project.root, &project.knowledge_dir, &sub.id) {
             card_content = format!("> {MERGE_CONFLICT_HINT}\n\n{card_content}");
         }
@@ -1053,8 +1066,7 @@ impl ContextHandler {
     ) -> Result<String> {
         let index = project.load_l0_index()?;
         let retriever = Bm25Retriever::build(&index, &project.knowledge_dir)?;
-        let hits = retriever.search(query, top_k)?;
-        let mut hits = retriever.add_declarations(&project.root, &index, query, hits, top_k)?;
+        let mut hits = retriever.search_declared(&project.root, &index, query, top_k)?;
         let budget = project.config.max_response_tokens;
         let render = |hits: &[SearchHit]| -> String {
             let mut out = format!(
@@ -1069,9 +1081,15 @@ impl ContextHandler {
                     .find(|s| s.id == h.subsystem_id)
                     .map(|s| s.tags.join(", "))
                     .unwrap_or_default();
+                // A hit known from its declarations alone has no BM25 score.
+                let score = if h.score > 0.0 {
+                    format!("**Score:** {:.2} | ", h.score)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "### `{}` ({})\n{}\n> **Score:** {:.2} | **Tags:** {}",
-                    h.subsystem_id, h.name, h.summary, h.score, tags
+                    "### `{}` ({})\n{}\n> {score}**Tags:** {}",
+                    h.subsystem_id, h.name, h.summary, tags
                 ));
                 if !h.matched_symbols.is_empty() {
                     out.push_str(&format!(" | **Symbols:** {}", h.matched_symbols.join(", ")));

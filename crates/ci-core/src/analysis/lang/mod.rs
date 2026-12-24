@@ -7,6 +7,7 @@ pub mod mdo;
 mod python;
 mod rust;
 mod text;
+mod values;
 
 use std::path::Path;
 
@@ -15,6 +16,7 @@ pub use bsl::BslAdapter;
 pub use kotlin::KotlinAdapter;
 pub use python::PythonAdapter;
 pub use rust::RustAdapter;
+pub(crate) use values::value_declarations;
 
 use crate::analysis::pack::CompressOptions;
 

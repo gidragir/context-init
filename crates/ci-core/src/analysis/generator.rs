@@ -1285,6 +1285,9 @@ fn shown_files(sub: &SubsystemInfo) -> Vec<&SubsystemFile> {
         .collect()
 }
 
+/// Start of the card line about the files it does not show.
+pub const KEY_FILES_HINT: &str = "Показаны ключевые файлы: ";
+
 /// The CLI command a card names for the files it does not show.
 pub fn toc_cli_command(subsystem_id: &str) -> String {
     format!("`context-init pack {subsystem_id} --toc`")
@@ -1315,7 +1318,7 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
         md.push('\n');
         if shown.len() < sub.files.len() {
             md.push_str(&format!(
-                "Показаны ключевые файлы: {} из {}. Полный список: {}.\n\n",
+                "{KEY_FILES_HINT}{} из {}. Полный список: {}.\n\n",
                 shown.len(),
                 sub.files.len(),
                 toc_cli_command(&sub.id)

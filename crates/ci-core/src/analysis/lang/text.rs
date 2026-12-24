@@ -879,7 +879,7 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn strip_generics(s: &str) -> String {
+pub(super) fn strip_generics(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut depth = 0usize;
     let mut prev = ' ';
@@ -911,8 +911,63 @@ const CONTAINER_KINDS: &[&str] = &[
     "static",
 ];
 
+/// `s` without its leading `@Name(..)`, `[..]` and `#[..]` annotations.
+pub(super) fn strip_annotations(mut s: &str) -> &str {
+    loop {
+        let rest = if let Some(r) = s.strip_prefix('@') {
+            let end = r.find(|c: char| !(is_ident_char(c) || c == '.' || c == ':'));
+            let (name, tail) = r.split_at(end.unwrap_or(r.len()));
+            if name == "interface" {
+                return s; // Java annotation type declaration
+            }
+            if tail.starts_with('(') {
+                after_group(tail)
+            } else {
+                tail
+            }
+        } else if s.starts_with('[') || s.starts_with("#[") {
+            after_group(s.trim_start_matches('#'))
+        } else {
+            return s;
+        };
+        let rest = rest.trim_start();
+        if rest.is_empty() {
+            return s;
+        }
+        s = rest;
+    }
+}
+
+/// What follows the bracket group `s` starts with; brackets inside quotes do not count.
+fn after_group(s: &str) -> &str {
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if c == q && !escaped {
+                quote = None;
+            }
+            escaped = c == '\\' && !escaped;
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &s[i + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
 pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
-    let sig = strip_generics(&span.signature);
+    let sig = strip_generics(strip_annotations(&span.signature));
     let ident = |w: &str| -> String { w.chars().take_while(|c| is_ident_char(*c)).collect() };
     if span.kind == "impl" {
         let tail = sig
@@ -937,10 +992,24 @@ pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
             }
         }
     }
-    let mut s = sig.as_str();
-    if let Some(r) = s.strip_prefix("func (") {
-        s = r.split_once(')').map_or(r, |(_, tail)| tail);
+    if span.kind == "function" {
+        // An arrow function or a wrapped one: the name follows the keyword, not the `(`.
+        let mut words = sig
+            .split_whitespace()
+            .skip_while(|w| matches!(*w, "export" | "default" | "declare"));
+        if matches!(words.next(), Some("const" | "let" | "var" | "val")) {
+            return words.next().map(ident).unwrap_or_default();
+        }
     }
+    if let Some(r) = sig.strip_prefix("func ") {
+        // Skip the receiver; a type parameter list ends the identifier.
+        let r = match r.strip_prefix('(') {
+            Some(recv) => recv.split_once(')').map_or(recv, |(_, tail)| tail),
+            None => r,
+        };
+        return ident(r.trim_start());
+    }
+    let s = sig.as_str();
     let before = s.split('(').next().unwrap_or(s);
     let before = before.trim_end_matches(|c: char| !is_ident_char(c));
     let rev: String = before

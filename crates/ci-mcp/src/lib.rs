@@ -2001,9 +2001,17 @@ mod tests {
                 .unwrap()
         };
         let mcp = "`context_pack` with `subsystem_id=\"many\"`, `mode=\"toc\"`";
+        let prose = "Manual note: run `context-init pack many --toc` in CI.";
+        let written = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{written}\n{prose}\n")).unwrap();
         let from_disk = card();
         assert!(from_disk.contains(mcp), "{from_disk}");
-        assert!(!from_disk.contains("context-init pack"), "{from_disk}");
+        assert!(from_disk.contains(prose), "{from_disk}");
+        assert_eq!(
+            from_disk.matches("context-init pack").count(),
+            1,
+            "{from_disk}"
+        );
         let on_disk = fs::read_to_string(&file).unwrap();
         assert!(
             on_disk.contains("`context-init pack many --toc`"),
