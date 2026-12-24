@@ -543,22 +543,26 @@ impl<'a> Scanner<'a> {
         if self.eat("where") {
             self.until(&["{", "("]);
         }
-        let tuple = self.peek() == "(";
-        if !tuple && self.peek() != "{" {
+        let tuple = self.eat("(");
+        if !tuple && !self.eat("{") {
             return;
         }
-        self.pos += 1;
-        let mut index = 0;
-        while self.pos < self.end && !matches!(self.peek(), ")" | "}") {
-            let before = self.pos;
-            self.skip_attributes();
-            let mut name = index.to_string();
-            if !tuple {
-                name = plain(self.peek());
-                self.pos += 1;
-                self.eat(":");
+        let mut fields = Vec::new();
+        if tuple {
+            while self.pos < self.end && self.peek() != ")" {
+                self.skip_attributes();
+                let ty = self.until(&[",", ")"]);
+                fields.push((fields.len().to_string(), ty));
+                if !self.eat(",") {
+                    break;
+                }
             }
-            let ty = self.until(&[",", ")", "}"]);
+        } else {
+            // Named fields have the shape of parameters.
+            let named = self.params("}").into_iter();
+            fields.extend(named.filter_map(|(p, ty)| Some((plain(p.names.first()?), ty?))));
+        }
+        for (name, ty) in fields {
             if let Some(ty) = self.type_of(ty) {
                 self.out.types.push(TypeFact {
                     owner: Some(owner.clone()),
@@ -567,11 +571,6 @@ impl<'a> Scanner<'a> {
                     ty,
                     line,
                 });
-            }
-            self.eat(",");
-            index += 1;
-            if self.pos == before {
-                return;
             }
         }
     }

@@ -16,7 +16,7 @@ fn data(path: &str, source: &str) -> FileGraphData {
 
 fn graph(files: &[(&str, &str)]) -> SymbolGraph {
     let data = files.iter().map(|(p, s)| data(p, s)).collect();
-    SymbolGraph::from_files(data, |p| p.split('/').next().map(str::to_string))
+    SymbolGraph::from_files(data)
 }
 
 fn label(g: &SymbolGraph, i: usize) -> String {
@@ -33,7 +33,7 @@ fn edges(g: &SymbolGraph) -> Vec<String> {
         let (from, to) = (label(g, e.from), label(g, e.to));
         format!("{from}>{to}:{}", e.tier.confidence())
     };
-    g.edges().iter().map(edge).collect()
+    g.edges().map(edge).collect()
 }
 
 fn ask(g: &SymbolGraph, symbol: &str, mode: QueryMode, depth: usize, min: f64) -> GraphAnswer {
@@ -76,7 +76,7 @@ fn every_tier_is_reached() {
             "top>local:0.98",
             "top>imported:0.92",
             "top>Thing::work:0.9",
-            "top>N::near:0.75",
+            "top>N::near:0.65",
             "top>F::far:0.65",
         ]
     );
@@ -153,8 +153,8 @@ fn a_call_through_a_trait_reaches_its_declaration() {
         edges(&g),
         [
             "dynamic>Act::act:0.98",
-            "generic>Act::act:0.75",
-            "unknown>Act::act:0.75",
+            "generic>Act::act:0.65",
+            "unknown>Act::act:0.65",
             "fixed>Act::twice:0.98",
             "fixed>A::act:0.98",
         ]
@@ -202,7 +202,7 @@ fn imports_aliases_reexports_and_globs_are_followed() {
     ]);
     // A re-export is not followed, so one of two functions `deep` stays ambiguous.
     assert_eq!(edges(&g), ["t>base:0.98", "top>named:0.92"]);
-    assert!(g.nodes()[g.edges()[0].from].is_test);
+    assert!(g.nodes()[g.edges().next().unwrap().from].is_test);
 }
 
 #[test]
@@ -216,7 +216,6 @@ fn types_of_one_name_are_told_apart() {
     ]);
     let to: Vec<(&str, &str)> = g
         .edges()
-        .iter()
         .map(|e| {
             (
                 g.nodes()[e.from].file.as_str(),
@@ -291,13 +290,15 @@ fn symbols_are_matched_by_suffix_and_file() {
 
 #[test]
 fn subsystem_edges_count_calls_between_subsystems() {
-    let g = graph(&[
+    let mut g = graph(&[
         ("a/src/lib.rs", "pub fn x() {}\nfn own() { x(); }\n"),
         (
             "b/src/lib.rs",
             "fn y() { a::x(); a::x(); }\nfn z() {\n    a::x();\n}\n",
         ),
     ]);
+    let listed = |name: &str| (format!("{name}/src/lib.rs"), name.to_string());
+    g.subsystems = BTreeMap::from([listed("a"), listed("b")]);
     let expected = BTreeMap::from([(("b".to_string(), "a".to_string()), 2)]);
     assert_eq!(g.subsystem_edges(0.6), expected);
     assert!(g.subsystem_edges(0.99).is_empty());
@@ -323,7 +324,7 @@ fn the_order_of_files_does_not_matter() {
     reversed.reverse();
     let (one, two) = (graph(&files), graph(&reversed));
     assert_eq!(one.nodes(), two.nodes());
-    assert_eq!(one.edges(), two.edges());
+    assert_eq!(one.edges, two.edges);
     let answer = |g: &SymbolGraph| ask(g, "x", QueryMode::Impact, 3, 0.4);
     assert_eq!(answer(&one), answer(&two));
 }
@@ -336,7 +337,7 @@ fn build_reads_safe_files_and_counts_the_rest() {
     std::fs::write(dir.path().join("bad.rs"), [0xff, 0xfe]).unwrap();
     let files = ["lib.rs", "x.ts", "bad.rs", "gone.rs", "README.md"].map(str::to_string);
     let g = SymbolGraph::build(dir.path(), &files, None);
-    assert_eq!(g.edges().len(), 1);
+    assert_eq!(g.edges().count(), 1);
     let count = |ext: &str, n| BTreeMap::from([(ext.to_string(), n)]);
     let coverage = Coverage {
         files: 1,
@@ -359,7 +360,7 @@ fn crowd(n: usize) -> f64 {
     source.push_str("}\n");
     let start = Instant::now();
     let g = graph(&[("src/lib.rs", &source)]);
-    assert!(g.edges().is_empty());
+    assert_eq!(g.edges().count(), 0);
     for (symbol, mode) in [
         ("go", QueryMode::Callers),
         ("same", QueryMode::Impact),
@@ -461,7 +462,7 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 /// `from>file` of every edge.
 fn targets(g: &SymbolGraph) -> Vec<String> {
     let edge = |e: &GraphEdge| format!("{}>{}", label(g, e.from), g.nodes()[e.to].file);
-    g.edges().iter().map(edge).collect()
+    g.edges().map(edge).collect()
 }
 
 const CONFIG: &str =
@@ -711,7 +712,7 @@ fn a_crowd_of_one_name_keeps_the_local_call() {
             )
         })
         .collect();
-    assert_eq!(SymbolGraph::from_files(data, |_| None).edges().len(), 300);
+    assert_eq!(SymbolGraph::from_files(data).edges().count(), 300);
 }
 
 #[test]

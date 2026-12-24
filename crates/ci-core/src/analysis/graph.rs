@@ -139,7 +139,6 @@ pub struct FileGraphData {
 pub enum ResolutionTier {
     Ambiguous,
     UniqueGlobal,
-    SameSubsystem,
     ReceiverType,
     ExplicitImport,
     SameFile,
@@ -148,7 +147,7 @@ pub enum ResolutionTier {
 impl ResolutionTier {
     /// How likely the edge is right, from 0 to 1.
     pub fn confidence(self) -> f64 {
-        [0.40, 0.65, 0.75, 0.90, 0.92, 0.98][self as usize]
+        [0.40, 0.65, 0.90, 0.92, 0.98][self as usize]
     }
 }
 
@@ -156,24 +155,22 @@ impl ResolutionTier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphEdge {
     pub from: usize,
+    /// A node; from the number of nodes on, the number of what an ambiguous name can mean.
     pub to: usize,
     pub kind: EdgeKind,
     pub line: usize,
     pub tier: ResolutionTier,
 }
 
-/// A use of a name that several declarations can be meant by.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AmbiguousRef {
-    from: usize,
-    line: usize,
-    kind: EdgeKind,
-    meaning: Meaning,
-}
-
 /// What an ambiguous reference can mean: the name, the type when known, and whether it is a
 /// method.
 type Meaning = (String, Option<String>, bool);
+
+/// The number of a meaning, after those of the nodes; a new one when it has none.
+fn number(numbers: &mut HashMap<Meaning, usize>, nodes: usize, meaning: Meaning) -> usize {
+    let next = nodes + numbers.len();
+    *numbers.entry(meaning).or_insert(next)
+}
 
 /// Indexes by key, each group in the order given.
 fn grouped<K: Hash + Eq>(pairs: impl Iterator<Item = (K, usize)>) -> HashMap<K, Vec<usize>> {
@@ -254,11 +251,9 @@ pub struct SymbolGraph {
     edges: Vec<GraphEdge>,
     /// Edge indexes by target; the edges themselves are sorted by source.
     into: HashMap<usize, Vec<usize>>,
-    /// Ambiguous references by source, and their indexes by what they can mean.
-    ambiguous: Vec<AmbiguousRef>,
-    guessed: HashMap<Meaning, Vec<usize>>,
-    /// Functions by what an ambiguous reference to them says.
-    meant: HashMap<Meaning, Vec<usize>>,
+    numbers: HashMap<Meaning, usize>,
+    /// Functions by the number of what an ambiguous reference to them says.
+    meant: HashMap<usize, Vec<usize>>,
     named: HashMap<String, Vec<usize>>,
     subsystems: BTreeMap<String, String>,
     /// What the graph was built from.
@@ -329,46 +324,40 @@ impl SymbolGraph {
             *unreadable.entry(ext.to_string()).or_default() += 1;
         }
         let subsystems = index.iter().flat_map(|i| &i.subsystems);
-        let subsystem_of: HashMap<&str, &String> = subsystems
+        let mut graph = Self::from_files(data);
+        graph.subsystems = subsystems
             .flat_map(|sub| {
                 let listed = sub.files.iter().map(|f| &f.path).chain(&sub.key_files);
-                listed.map(move |path| (path.as_str(), &sub.id))
+                listed.map(move |path| (path.clone(), sub.id.clone()))
             })
             .collect();
-        let mut graph = Self::from_files(data, |p| subsystem_of.get(p).map(|s| s.to_string()));
         graph.coverage.unsupported = unsupported;
         graph.coverage.unreadable = unreadable;
         graph
     }
 
     /// Resolves the references between `files`.
-    pub fn from_files(
-        mut files: Vec<FileGraphData>,
-        subsystem_of: impl Fn(&str) -> Option<String>,
-    ) -> Self {
+    pub fn from_files(mut files: Vec<FileGraphData>) -> Self {
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         let nodes: Vec<SymbolNode> = files.iter().flat_map(|f| f.nodes.clone()).collect();
-        let (edges, mut ambiguous) = resolve::resolve(&nodes, &files, &subsystem_of);
-        ambiguous.sort_by_key(|r| r.from);
+        let (edges, mut numbers) = resolve::resolve(&nodes, &files);
         let into = grouped(edges.iter().enumerate().map(|(i, e)| (e.to, i)));
-        let guessed = ambiguous.iter().enumerate();
-        let guessed = grouped(guessed.map(|(i, r)| (r.meaning.clone(), i)));
-        let functions = nodes.iter().enumerate().filter(|n| n.1.kind == "fn");
-        let meant = grouped(functions.flat_map(|(i, n)| meanings(n).map(move |m| (m, i))));
+        let mut meant: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate().filter(|n| n.1.kind == "fn") {
+            for meaning in meanings(n) {
+                let to = number(&mut numbers, nodes.len(), meaning);
+                meant.entry(to).or_default().push(i);
+            }
+        }
         let named = grouped(nodes.iter().enumerate().map(|(i, n)| (n.name.clone(), i)));
-        let subsystems = files
-            .iter()
-            .filter_map(|f| Some((f.rel_path.clone(), subsystem_of(&f.rel_path)?)))
-            .collect();
         Self {
             nodes,
             edges,
             into,
-            ambiguous,
-            guessed,
+            numbers,
             meant,
             named,
-            subsystems,
+            subsystems: BTreeMap::new(),
             coverage: Coverage {
                 files: files.len(),
                 ..Coverage::default()
@@ -382,8 +371,8 @@ impl SymbolGraph {
     }
 
     /// Resolved uses by source, line and target.
-    pub fn edges(&self) -> &[GraphEdge] {
-        &self.edges
+    pub fn edges(&self) -> impl Iterator<Item = &GraphEdge> {
+        self.edges.iter().filter(|e| e.to < self.nodes.len())
     }
 
     /// The subsystem that lists `file`.
@@ -406,7 +395,7 @@ impl SymbolGraph {
     /// Calls between subsystems: (caller, callee) -> their number.
     pub fn subsystem_edges(&self, min_confidence: f64) -> BTreeMap<(String, String), usize> {
         let mut out = BTreeMap::new();
-        for e in &self.edges {
+        for e in self.edges() {
             let of = |node: usize| self.subsystem_of(&self.nodes[node].file);
             match (of(e.from), of(e.to)) {
                 (Some(a), Some(b)) if a != b && e.tier.confidence() >= min_confidence => {
@@ -463,22 +452,15 @@ impl SymbolGraph {
             .trait_name
             .as_deref()
             .map(|t| (n.name.clone(), Some(t.to_string()), true));
-        let all = meaning.and_then(|m| self.meant.get(&m));
+        let all = meaning.and_then(|m| self.meant.get(self.numbers.get(&m)?));
         let all = all.into_iter().flatten().copied();
         all.filter(|&i| self.nodes[i].trait_name.is_none())
-    }
-
-    fn guesses(&self, meaning: &Meaning) -> impl Iterator<Item = &AmbiguousRef> {
-        let all = self.guessed.get(meaning).into_iter().flatten();
-        all.map(|&i| &self.ambiguous[i])
     }
 
     /// Breadth-first search from `root`; a visited node is not expanded again.
     fn walk(&self, root: usize, query: &GraphQuery) -> Match {
         let callers = query.mode != QueryMode::Callees;
         let trusted = |tier: ResolutionTier| tier.confidence() >= query.min_confidence;
-        let follow = trusted(ResolutionTier::Ambiguous);
-        let guess = ResolutionTier::Ambiguous;
         // Past one step of callers, the callers of a trait's declaration count too.
         let through = callers && (query.mode == QueryMode::Impact || query.depth > 1);
         let (mut hops, mut hidden) = (Vec::new(), 0);
@@ -486,7 +468,7 @@ impl SymbolGraph {
         // Reported nodes; the root is one only when recursion leads back to it.
         let mut seen = HashSet::new();
         // Callers and meanings are read once a query, however many nodes share them.
-        let (mut done, mut read) = (HashSet::new(), HashSet::new());
+        let mut done = HashSet::new();
         for depth in 1..=query.depth.clamp(1, MAX_DEPTH) {
             let mut level: BTreeMap<(usize, usize), Hop> = BTreeMap::new();
             let mut reach = |node: usize, via: usize, line, kind: EdgeKind, tier| {
@@ -506,41 +488,29 @@ impl SymbolGraph {
             for &at in &frontier {
                 if !callers {
                     for e in self.calls_from(at) {
-                        match trusted(e.tier) {
-                            true => reach(e.to, at, e.line, e.kind, e.tier),
-                            false => hidden += 1,
-                        }
-                    }
-                    let start = self.ambiguous.partition_point(|r| r.from < at);
-                    for r in self.ambiguous[start..].iter().take_while(|r| r.from == at) {
-                        if !follow {
+                        if !trusted(e.tier) {
                             hidden += 1;
-                        } else if read.insert(r.meaning.clone()) {
-                            for &to in self.meant.get(&r.meaning).into_iter().flatten() {
-                                reach(to, at, r.line, r.kind, guess);
+                        } else if e.to < self.nodes.len() {
+                            reach(e.to, at, e.line, e.kind, e.tier);
+                        } else if done.insert(e.to) {
+                            for &to in self.meant.get(&e.to).into_iter().flatten() {
+                                reach(to, at, e.line, e.kind, e.tier);
                             }
                         }
                     }
                     continue;
                 }
                 let declared = self.declarations(at).filter(|_| through);
-                for to in std::iter::once(at).chain(declared) {
-                    if !done.insert(to) {
-                        continue;
-                    }
-                    for e in self.calls_to(to) {
-                        match trusted(e.tier) {
-                            true => reach(e.from, at, e.line, e.kind, e.tier),
-                            false => hidden += 1,
-                        }
-                    }
-                    for meaning in meanings(&self.nodes[to]) {
-                        if !read.insert(meaning.clone()) {
+                for node in std::iter::once(at).chain(declared) {
+                    let all = meanings(&self.nodes[node]);
+                    let all = all.filter_map(|m| self.numbers.get(&m).copied());
+                    for to in std::iter::once(node).chain(all) {
+                        if !done.insert(to) {
                             continue;
                         }
-                        for r in self.guesses(&meaning) {
-                            match follow {
-                                true => reach(r.from, at, r.line, r.kind, guess),
+                        for e in self.calls_to(to) {
+                            match trusted(e.tier) {
+                                true => reach(e.from, at, e.line, e.kind, e.tier),
                                 false => hidden += 1,
                             }
                         }
@@ -560,13 +530,14 @@ impl SymbolGraph {
         // Not walked through, the calls of the trait's declaration are only counted.
         let mut trait_callers = 0;
         for declared in self.declarations(root).filter(|_| !through) {
-            let meaning = meanings(&self.nodes[declared]).next();
-            let guessed = meaning.map_or(0, |m| self.guesses(&m).count());
-            let sure = self.calls_to(declared).filter(|e| trusted(e.tier)).count();
-            let unsure = self.calls_to(declared).count() - sure + guessed;
-            trait_callers += sure + if follow { guessed } else { 0 };
-            if callers && !follow {
-                hidden += unsure;
+            let first = meanings(&self.nodes[declared]).next();
+            let first = first.and_then(|m| self.numbers.get(&m).copied());
+            let targets = std::iter::once(declared).chain(first);
+            for e in targets.flat_map(|to| self.calls_to(to)) {
+                match trusted(e.tier) {
+                    true => trait_callers += 1,
+                    false => hidden += usize::from(callers),
+                }
             }
         }
         Match {

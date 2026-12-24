@@ -4,8 +4,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
-    AmbiguousRef, FileGraphData, GraphEdge, RawImport, Receiver, RefTarget, ResolutionTier, Root,
-    Step, SymbolNode, UnresolvedRef,
+    number, FileGraphData, GraphEdge, Meaning, RawImport, Receiver, RefTarget, ResolutionTier,
+    Root, Step, SymbolNode, UnresolvedRef,
 };
 use crate::analysis::lang::{symbol_name, LanguageAdapter, SymbolSpan};
 
@@ -267,7 +267,6 @@ struct File<'a> {
     /// Name or alias -> the `use` items of that name.
     imports: HashMap<&'a str, Vec<&'a RawImport>>,
     has_glob: bool,
-    subsystem: Option<String>,
 }
 
 /// The place a path or a type is written at.
@@ -318,12 +317,12 @@ struct Resolver<'a> {
     unknown: HashMap<&'a str, Option<Vec<usize>>>,
 }
 
-/// Edges and ambiguous references of `files`, whose nodes are `nodes` in the same order.
+/// The edges of `files`, whose nodes are `nodes` in the same order, and the numbers of what
+/// the ambiguous ones can mean.
 pub(super) fn resolve<'a>(
     nodes: &'a [SymbolNode],
     files: &'a [FileGraphData],
-    subsystem_of: impl Fn(&str) -> Option<String>,
-) -> (Vec<GraphEdge>, Vec<AmbiguousRef>) {
+) -> (Vec<GraphEdge>, HashMap<Meaning, usize>) {
     let mut r = Resolver {
         nodes,
         data: files,
@@ -362,7 +361,6 @@ pub(super) fn resolve<'a>(
         let mut file = File {
             imports: HashMap::new(),
             has_glob: false,
-            subsystem: subsystem_of(&data.rel_path),
         };
         for import in &data.refs.imports {
             if import.name == "*" {
@@ -401,41 +399,40 @@ pub(super) fn resolve<'a>(
         }
     }
     let mut edges = Vec::new();
-    let mut ambiguous = Vec::new();
+    let mut numbers = HashMap::new();
     let mut offset = 0;
     for data in files {
         for reference in &data.refs.refs {
             let from = offset + reference.from;
             let (line, kind) = (reference.line, reference.kind);
-            match r.reference(reference, from) {
-                Found::Targets(targets, tier) => {
-                    // A constant gives a type to a receiver but is not called.
-                    let called = targets.into_iter().filter(|&to| nodes[to].kind == "fn");
-                    edges.extend(called.map(|to| GraphEdge {
-                        from,
-                        to,
-                        kind,
-                        line,
-                        tier,
-                    }));
+            let (targets, tier) = match r.reference(reference, from) {
+                // A constant gives a type to a receiver but is not called.
+                Found::Targets(mut c, tier) => {
+                    c.retain(|&to| nodes[to].kind == "fn");
+                    (c, tier)
                 }
                 Found::Ambiguous(owner, method) => {
                     let method = method || owner.is_some();
-                    ambiguous.push(AmbiguousRef {
-                        from,
-                        line,
-                        kind,
-                        meaning: (reference.name.clone(), owner, method),
-                    });
+                    let meaning = (reference.name.clone(), owner, method);
+                    let to = number(&mut numbers, nodes.len(), meaning);
+                    (vec![to], ResolutionTier::Ambiguous)
                 }
-                Found::Unmatched(_) | Found::Nothing => {}
-            }
+                Found::Unmatched(_) | Found::Nothing => continue,
+            };
+            edges.extend(targets.into_iter().map(|to| GraphEdge {
+                from,
+                to,
+                kind,
+                line,
+                tier,
+            }));
         }
         offset += data.nodes.len();
     }
     edges.sort_by_key(|e| (e.from, e.line, e.to, std::cmp::Reverse(e.tier)));
-    edges.dedup_by_key(|e| (e.from, e.line, e.to));
-    (edges, ambiguous)
+    // Every ambiguous reference counts, also two of one line.
+    edges.dedup_by(|a, b| a.to < nodes.len() && (a.from, a.line, a.to) == (b.from, b.line, b.to));
+    (edges, numbers)
 }
 
 /// A bucket cut to the size that is still seen as ambiguous.
@@ -448,14 +445,6 @@ fn capped(bucket: Option<&Vec<usize>>) -> &[usize] {
 }
 
 impl<'a> Resolver<'a> {
-    fn near(&self, file: usize, target: usize) -> ResolutionTier {
-        let own = &self.files[file].subsystem;
-        match own.is_some() && *own == self.files[self.file_of[target]].subsystem {
-            true => ResolutionTier::SameSubsystem,
-            false => ResolutionTier::UniqueGlobal,
-        }
-    }
-
     /// Several candidates; their type is told only when they share it.
     fn unsure(&self, c: &[usize]) -> Found {
         let owner = |&i: &usize| self.nodes[i].owner.as_deref();
@@ -494,11 +483,10 @@ impl<'a> Resolver<'a> {
             }
         };
         match found {
-            Found::Unmatched(true) => self.by_name(name, file),
+            Found::Unmatched(true) => self.by_name(name),
             Found::Unmatched(false) => {
                 let bucket = capped(self.free.get(name)).to_vec();
-                let tier = bucket.first().map(|&i| self.near(file, i));
-                tier.map_or(Found::Nothing, |t| self.found(bucket, t))
+                self.found(bucket, ResolutionTier::UniqueGlobal)
             }
             // The type was written in the target's file, not here.
             Found::Targets(c, ResolutionTier::SameFile)
@@ -511,7 +499,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// A method of a receiver of unknown type.
-    fn by_name(&mut self, name: &'a str, file: usize) -> Found {
+    fn by_name(&mut self, name: &'a str) -> Found {
         let Some(all) = self.methods.get(name) else {
             return Found::Nothing;
         };
@@ -539,7 +527,7 @@ impl<'a> Resolver<'a> {
             self.unknown.insert(name, answer);
         }
         match self.unknown.get(name) {
-            Some(Some(c)) => Found::Targets(c.clone(), self.near(file, c[0])),
+            Some(Some(c)) => Found::Targets(c.clone(), ResolutionTier::UniqueGlobal),
             _ => Found::Ambiguous(None, true),
         }
     }
