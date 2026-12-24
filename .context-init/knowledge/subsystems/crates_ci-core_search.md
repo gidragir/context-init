@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/search.rs
 source:
   kind: git
-  blob_sha: 4e02daaed8406fea5d22e2ec10fbb5a27824d271
-  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
+  blob_sha: 597c3caf5e29258bccff0c705c9149ac33655641
+  commit_sha: 8ab457a23b0d7ed143ced99c8077196345b1dcde
 generated_by:
   component: context-init
   role: update
@@ -32,6 +32,7 @@ freshness:
 ```text
 pub struct SearchHit
 pub trait Retriever
+pub(crate) fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str>
 pub struct Bm25Retriever
 ```
 

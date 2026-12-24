@@ -5,8 +5,9 @@ use super::text::{
     apply_options, blank, blank_comments, brace_spans, mask_code, strip_annotations, Flavor,
     LineRules, SpanRules,
 };
-use super::{members, merged, public_chains, LanguageAdapter, SymbolSpan};
+use super::{members, merged, public_chains, rust_refs, LanguageAdapter, SymbolSpan};
 use crate::analysis::detector::extract_rust_symbols;
+use crate::analysis::graph::ExtractedReferences;
 use crate::analysis::pack::{
     compress_code, compress_rust_ast, compress_rust_ast_with, CompressOptions,
 };
@@ -58,6 +59,15 @@ impl LanguageAdapter for RustAdapter {
 
     fn extract_symbol_spans(&self, source: &str, _ext: &str) -> Vec<SymbolSpan> {
         extract_rust_symbol_spans(source)
+    }
+
+    fn extract_references(
+        &self,
+        source: &str,
+        _ext: &str,
+        spans: &[SymbolSpan],
+    ) -> Option<ExtractedReferences> {
+        Some(rust_refs::extract(source, spans))
     }
 
     fn method_bodies(&self, source: &str) -> Vec<(String, String)> {

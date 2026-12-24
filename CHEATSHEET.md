@@ -112,7 +112,24 @@ context-init pack [OPTIONS] <SUBSYSTEM_ID> [PATH]
 
 ---
 
-### 5. `config` — Конфигурация
+### 5. `graph` — Кто вызывает функцию Rust
+
+```bash
+context-init graph [OPTIONS] <SYMBOL> [PATH]
+```
+
+`<SYMBOL>` — `name`, `Type::name` или `module::Type::name`.
+
+#### Ключевые флаги:
+- `--mode <callers|callees|impact>` — Кто вызывает (по умолчанию), что вызывает она, что затронет правка.
+- `--file <путь>` — Только объявления в файле, путь которого так заканчивается.
+- `--depth <N>` — Число шагов, от 1 до 5 (по умолчанию 1, для `impact` 2).
+- `--min-confidence <0..1>` — Порог уверенности (по умолчанию `0.6`); `0.4` показывает и догадки по имени из строки `hidden`.
+- `--cursor "cur_..."` — Следующая страница.
+
+---
+
+### 6. `config` — Конфигурация
 
 ```bash
 context-init config init [--project] [--force]   # шаблон конфига (по умолчанию глобальный)

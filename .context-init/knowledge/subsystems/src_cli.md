@@ -2,15 +2,15 @@
 directory: src/cli
 source:
   kind: git
-  blob_sha: f34068276a9d16fe807d19cf724a593e4bd6173f2c6c7c395e1f9d01e43c6510
-  commit_sha: f38df912b7c4f4dda9cc0191928dadfd0eb8c94f
+  blob_sha: 0c5faff1d0664624c9136a1ed9012845ec50d54641356c58f8aae398fee58d1e
+  commit_sha: 8ab457a23b0d7ed143ced99c8077196345b1dcde
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 13
-  sampled_entries: 13
+  total_entries: 14
+  sampled_entries: 14
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -29,6 +29,7 @@ freshness:
 | `src/cli/check.rs` | Исходный код |
 | `src/cli/config.rs` | Исходный код |
 | `src/cli/feedback.rs` | Исходный код |
+| `src/cli/graph.rs` | Исходный код |
 | `src/cli/init_update.rs` | Исходный код |
 | `src/cli/mcp.rs` | Исходный код |
 | `src/cli/migrate.rs` | Исходный код |

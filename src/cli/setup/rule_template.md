@@ -19,4 +19,4 @@ Reply ends with `truncated: true`? Repeat the call with `"cursor":"<next_cursor>
 Before reading code broadly, run `{rtk}context-init search "<question>" --compact`,
 then `{rtk}context-init pack <subsystem_id> --compress --max-lines 200` for the best hit
 (`--toc` for the outline, `--files <f> --no-compress` for bodies, `--cursor "cur_..."` for the next page).
-For a known symbol or string, `rg` is faster — use it.
+For a known string, `rg` is faster. Who calls a Rust function, or what a change to it affects: `{rtk}context-init graph <name>` (`--mode impact`), not `rg`.

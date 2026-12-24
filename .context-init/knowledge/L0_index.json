@@ -139,7 +139,7 @@
         "pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize",
         "pub struct DiscoveredModule"
       ],
-      "symbols_digest": "659a9c4e8376d64f",
+      "symbols_digest": "eb3ce02d54b271c0",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "llm",
@@ -337,6 +337,97 @@
       "summary_source": "heuristic"
     },
     {
+      "id": "crates_ci-core_analysis_graph",
+      "name": "Ci Core Analysis Graph",
+      "summary": "Граф вызовов Rust: модель, сборка по всем файлам, обход вызывающих и вызываемых, текст ответа команды `graph`.",
+      "l1_path": "subsystems/crates_ci-core_analysis_graph.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_graph"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/graph.rs",
+        "crates/ci-core/src/analysis/graph/render.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/graph.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/graph/render.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct RawImport",
+        "pub enum Step",
+        "pub enum Root",
+        "pub struct Receiver",
+        "pub enum RefTarget",
+        "pub struct UnresolvedRef",
+        "pub struct TypeFact",
+        "pub struct ExtractedReferences",
+        "pub struct SymbolNode",
+        "pub struct FileGraphData"
+      ],
+      "symbols_digest": "4fa3459fcc0be4e1",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis",
+      "summary_source": "manual"
+    },
+    {
+      "id": "crates_ci-core_analysis_graph_resolve",
+      "name": "Ci Core Analysis Graph Resolve",
+      "summary": "Сопоставляет ссылки с объявлениями и задаёт уверенность ребра. Сомнительный вызов становится неоднозначным и считается скрытым.",
+      "l1_path": "subsystems/crates_ci-core_analysis_graph_resolve.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_graph_resolve"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/graph/resolve.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/graph/resolve.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub(super) fn file_data(rel_path: &str, source: &str, ext: &str, adapter: &dyn LanguageAdapter, package: Option<&str>, ) -> Option<FileGraphData>",
+        "pub(super) fn base(ty: &str) -> &str",
+        "pub(super) fn resolve<'a>(nodes: &'a [SymbolNode], files: &'a [FileGraphData], ) -> (Vec<GraphEdge>, HashMap<Meaning, usize>)"
+      ],
+      "symbols_digest": "d013156307e7b0b1",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis_graph",
+      "summary_source": "manual"
+    },
+    {
+      "id": "crates_ci-core_analysis_graph_tests",
+      "name": "Ci Core Analysis Graph Tests",
+      "summary": "Тесты графа вызовов: уровни уверенности, неоднозначные имена, трейты, циклы, линейность.",
+      "l1_path": "subsystems/crates_ci-core_analysis_graph_tests.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_graph_tests",
+        "tests"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/graph/tests.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/graph/tests.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis_graph",
+      "summary_source": "manual"
+    },
+    {
       "id": "crates_ci-core_analysis_lang",
       "name": "Ci Core Analysis Lang",
       "summary": "Языковые адаптеры ci-core: символы, публичные сигнатуры и сжатие кода для Rust, Python, BSL и языков со скобками; разбор метаданных `.mdo`.",
@@ -390,7 +481,7 @@
         "pub struct BslAdapter",
         "pub struct MdoObject"
       ],
-      "symbols_digest": "bca0a3ddb2df43f9",
+      "symbols_digest": "a506f1740d7e329f",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -484,6 +575,32 @@
       "summary_model": "local"
     },
     {
+      "id": "crates_ci-core_analysis_lang_rust_refs",
+      "name": "Ci Core Analysis Lang Rust Refs",
+      "summary": "Извлекает из файла Rust импорты, вызовы и типы получателей для графа. Работает по лексемам, без разбора синтаксиса.",
+      "l1_path": "subsystems/crates_ci-core_analysis_lang_rust_refs.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_lang_rust_refs"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/lang/rust_refs.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/lang/rust_refs.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences"
+      ],
+      "symbols_digest": "ebd35ec8d8a29b7f",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis_lang",
+      "summary_source": "manual"
+    },
+    {
       "id": "crates_ci-core_analysis_lang_text",
       "name": "Ci Core Analysis Lang Text",
       "summary": "Модуль-файл `crates/ci-core/src/analysis/lang/text.rs`",
@@ -545,10 +662,10 @@
         "pub struct PackedSubsystems",
         "pub fn pack_subsystem(root: &Path, knowledge_dir: &Path, index: &L0Index, subsystem_id: &str, compress: bool, style: PackStyle, ) -> Result<PackedSubsystems>",
         "pub struct InvalidFilePattern",
-        "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>",
-        "pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool"
+        "pub(crate) fn names_path(literal: &str, path: &str) -> bool",
+        "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>"
       ],
-      "symbols_digest": "62c02444b29dc68d",
+      "symbols_digest": "3456d9b0009d6d8f",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -807,9 +924,10 @@
       "key_symbols": [
         "pub struct SearchHit",
         "pub trait Retriever",
+        "pub(crate) fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str>",
         "pub struct Bm25Retriever"
       ],
-      "symbols_digest": "fa740650385c7f12",
+      "symbols_digest": "04602eb2db25d7b1",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -1705,6 +1823,7 @@
         "src/cli/check.rs",
         "src/cli/config.rs",
         "src/cli/feedback.rs",
+        "src/cli/graph.rs",
         "src/cli/init_update.rs",
         "src/cli/mcp.rs",
         "src/cli/migrate.rs",
@@ -1727,6 +1846,10 @@
         },
         {
           "path": "src/cli/feedback.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "src/cli/graph.rs",
           "is_entrypoint": false
         },
         {
@@ -1782,7 +1905,7 @@
         "pub fn run(global: &GlobalArgs, args: &ConfigArgs) -> Result<ExitCode>",
         "pub struct FeedbackArgs"
       ],
-      "symbols_digest": "65a170cf9c83e7c2",
+      "symbols_digest": "12135bca06181b08",
       "summary_source": "heuristic"
     },
     {
@@ -1941,6 +2064,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "b0e8ce8-dirty"
+    "build": "8ab457a"
   }
 }

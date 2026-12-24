@@ -3,6 +3,7 @@
 mod check;
 mod config;
 mod feedback;
+mod graph;
 mod hook;
 mod init_update;
 mod mcp;
@@ -132,6 +133,11 @@ enum Commands {
     Search(search::SearchArgs),
     /// Pack a subsystem's files into compressed AI context
     Pack(pack::PackArgs),
+    /// Who calls a Rust function, what it calls, what a change can reach
+    ///
+    /// Not seen: calls inside macro_rules! bodies, operators, function names in attributes.
+    /// A function passed as a value counts as a call.
+    Graph(graph::GraphArgs),
     /// Run the MCP server on stdio
     Mcp(mcp::McpArgs),
     /// Inspect, create and validate configuration
@@ -160,6 +166,7 @@ fn command_tool_name(cmd: &Commands) -> Option<&'static str> {
         Commands::Workspace(_) => Some("workspace"),
         Commands::Search(_) => Some("search"),
         Commands::Pack(_) => Some("pack"),
+        Commands::Graph(_) => Some("graph"),
         Commands::Config(_) => Some("config"),
         Commands::Migrate(_) => Some("migrate"),
         Commands::Setup(_) => Some("setup"),
@@ -179,6 +186,7 @@ fn command_path(cmd: &Commands) -> PathBuf {
         Commands::Workspace(a) => a.path.clone(),
         Commands::Search(a) => a.path.clone(),
         Commands::Pack(a) => a.path.clone(),
+        Commands::Graph(a) => a.path.clone(),
         Commands::Migrate(a) => a.path.clone(),
         Commands::Feedback(a) => a.path.clone(),
         Commands::Mcp(_)
@@ -260,6 +268,7 @@ fn dispatch(global: &GlobalArgs, command: Option<Commands>) -> Result<ExitCode> 
         Some(Commands::Workspace(args)) => workspace::run(global, &args),
         Some(Commands::Search(args)) => search::run(global, &args),
         Some(Commands::Pack(args)) => pack::run(global, &args),
+        Some(Commands::Graph(args)) => graph::run(global, &args),
         Some(Commands::Mcp(args)) => mcp::run(&args),
         Some(Commands::Config(args)) => config::run(global, &args),
         Some(Commands::Migrate(args)) => migrate::run(global, &args),

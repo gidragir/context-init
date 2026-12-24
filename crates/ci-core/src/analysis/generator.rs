@@ -1515,7 +1515,7 @@ fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> 
 4. `context_pack(subsystem_id, files=[\"<file>\"], compress=false)` — точный код нужных файлов.\n\
 5. `context_check` — проверка архитектурного дрейфа перед сдачей задачи.\n\n\
 Ответ с `truncated: true` — повторите вызов с `cursor` из футера или сузьте `files`.\n\n\
-Без доступа к MCP (субагенты, скрипты): `rtk context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor \"cur_...\"`) и `rtk context-init check --compact`.\n\n\
+Без доступа к MCP (субагенты, скрипты): `rtk context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor \"cur_...\"`) и `rtk context-init check --compact`. Кто вызывает функцию Rust и что затронет её правка: `rtk context-init graph <имя>` (`--mode impact`), а не `rg`.\n\n\
 ### 📦 Подсистемы\n\n\
 Перечень подсистем здесь не дублируется: {}.\n",
         section_header, project_name, storage_note, map_pointer
