@@ -1,6 +1,6 @@
 # 🗺 Карта архитектуры: context-init (L0)
 
-> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-22
+> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-24
 > **Описание:** CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).
 
 ## 🚪 Точки входа (Root Entrypoints)
@@ -68,6 +68,7 @@ rtk cargo run
 | **References** | Модуль и компоненты директории `references` (1 файлов) | `-` | [subsystems/references.md](subsystems/references.md) |
 | **Reports** | Модуль и компоненты директории `reports` (15 файлов) | `-` | [subsystems/reports.md](subsystems/reports.md) |
 | **Scripts** | Модуль и компоненты директории `scripts` (9 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
+| **Исходный код** | Исходный код CLI-утилиты на Rust для автоматической инициализации и поддержания трехуровневой базы знаний OpenViking L0-L2 для автономных ИИ-ассистентов. | `src/main.rs` | [subsystems/src.md](subsystems/src.md) |
 | **Cli** | Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs | `src/cli/mod.rs` | [subsystems/src_cli.md](subsystems/src_cli.md) |
 | **Cli Hook** | Модуль-файл `src/cli/hook.rs` | `-` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
 | **Cli Pack** | Модуль-файл `src/cli/pack.rs` | `-` | [subsystems/src_cli_pack.md](subsystems/src_cli_pack.md) |
