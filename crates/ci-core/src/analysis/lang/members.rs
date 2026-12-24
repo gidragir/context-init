@@ -726,13 +726,11 @@ impl Scan {
                 return;
             };
             for (part, part_end) in pieces(code, open + 1, closing(code, open, end), LIST) {
-                if self.code[part] == '.' {
-                    continue;
-                }
                 let code = &self.code;
                 let colon = top(code, part, part_end, |k| matches!(code[k], ':' | '('));
                 let (at, after) = self.last_word(part, colon.unwrap_or(part_end));
-                if at == after {
+                // A spread `...x` names nothing.
+                if at == after || code[part] == '.' {
                     continue;
                 }
                 let name = string(&code[at..after]);
@@ -788,8 +786,7 @@ impl Scan {
     /// The members of every object type of the `type` statement at `from`.
     fn alias(&mut self, from: usize, span: &SymbolSpan) {
         let (end, _) = entry(&self.code, from, self.code.len(), ALIAS);
-        let code = &self.code;
-        if let Some(at) = assign(code, from, end) {
+        if let Some(at) = assign(&self.code, from, end) {
             self.objects(at + 1, end);
         }
         // The span of a union ends with its first variant: an entry as public as the alias
@@ -908,12 +905,11 @@ impl Scan {
         // `(indent, is a def, indent of the body)` of the enclosing classes and functions.
         let mut open: Vec<(usize, bool, Option<usize>)> = Vec::new();
         for (start, end) in pieces(&self.code, 0, self.code.len(), PYTHON) {
-            let line_start = self.offset(self.line(start) - 1);
             // The lines of a multi-line literal do not close a class or a function.
             if self.code[start] == '\0' {
                 continue;
             }
-            let indent = start - line_start;
+            let indent = start - self.offset(self.line(start) - 1);
             while open.last().is_some_and(|o| o.0 >= indent) {
                 open.pop();
             }

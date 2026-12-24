@@ -259,8 +259,7 @@ fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
     // The names are the identifiers of the signatures of the local export statements.
     let locals: HashSet<String> = members
         .iter()
-        .map(|m| m.span.signature.as_str())
-        .filter_map(local_name)
+        .filter_map(|m| local_name(&m.span.signature))
         .map(str::to_string)
         .collect();
     if locals.is_empty() {
