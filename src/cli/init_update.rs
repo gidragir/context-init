@@ -226,6 +226,9 @@ pub fn run_update(global: &GlobalArgs, args: &UpdateArgs) -> Result<ExitCode> {
         output::notice(&hint);
     }
     let out = pipeline::run_update(&project, &router, &opts)?;
+    for line in &out.recovery {
+        output::notice(line);
+    }
     if let Some(msg) = cli_outcome_message(&out.enrich) {
         output::notice(&msg);
     }
