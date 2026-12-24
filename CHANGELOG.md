@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.9.0](https://github.com/gidragir/context-init/compare/v0.8.0...v0.9.0) - 2026-12-24
+
+### Added
+
+- *(enrich)* list subsystems left without description ([#75](https://github.com/gidragir/context-init/pull/75))
+
+### Fixed
+
+- *(pack)* take paths with glob characters literally ([#100](https://github.com/gidragir/context-init/pull/100))
+- *(lang)* read names of restricted-visibility items and wrapped type headers ([#99](https://github.com/gidragir/context-init/pull/99))
+- *(detector)* cover subsystem files beyond the 15 most representative ([#98](https://github.com/gidragir/context-init/pull/98))
+- *(config)* remove integrations mise option without effect ([#92](https://github.com/gidragir/context-init/pull/92))
+- *(detector)* cover files placed directly in root src ([#91](https://github.com/gidragir/context-init/pull/91))
+- *(pack)* write to stdout for output dash ([#89](https://github.com/gidragir/context-init/pull/89))
+- *(update)* recover knowledge base from merge conflicts ([#77](https://github.com/gidragir/context-init/pull/77))
+
+### Other
+
+- *(agents)* add lessons on knowledge base merges and drift checks ([#96](https://github.com/gidragir/context-init/pull/96))
+- *(release)* run required checks on release-plz pull requests ([#87](https://github.com/gidragir/context-init/pull/87))
+- *(workflows)* block external and fork pull requests
+
 ## [0.8.0](https://github.com/gidragir/context-init/compare/v0.7.0...v0.8.0) - 2026-12-22
 
 ### Added
