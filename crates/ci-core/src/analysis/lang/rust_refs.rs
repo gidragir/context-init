@@ -2,7 +2,7 @@
 //! scan over the tokens of each function and constant, with an explicit stack of brackets.
 //! A wrong receiver type would make a false edge, so what is uncertain stays unknown.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::text::{blank_comments, mask_code, symbol_name, Flavor};
 use super::SymbolSpan;
@@ -154,11 +154,9 @@ enum Kind {
     Group,
     /// Its value is known before the contents.
     Value(Option<Receiver>),
-    /// Arguments of a method call: the receiver and the result.
-    Method(Option<Receiver>, Option<Receiver>),
     Block,
-    /// The body of a `match` over the value.
-    Match(Option<Receiver>),
+    /// The body of a `match`.
+    Match,
     /// `v[..]`: an element of `v`, or unknown when the index is a range.
     Index(Option<Receiver>),
     /// `matches!(value, pattern)`.
@@ -178,8 +176,6 @@ struct Frame<'a> {
     pending: Option<Let<'a>>,
     /// Of `if let`, `while let`, `for` and nested functions: bound when a block opens.
     waiting: Vec<Let<'a>>,
-    /// Bound by an earlier link of a `let` chain, for the rest of it and its block.
-    chain: Vec<&'a str>,
     /// After `if`, `while`, `match`, `for`: the next `{` opens a block, not a struct literal.
     cond: bool,
     matching: bool,
@@ -188,6 +184,7 @@ struct Frame<'a> {
     arm_body: bool,
 }
 
+#[derive(Default)]
 struct Scanner<'a> {
     tokens: Vec<Token<'a>>,
     pos: usize,
@@ -195,9 +192,9 @@ struct Scanner<'a> {
     from: usize,
     /// The type of the enclosing `impl` / `trait`.
     owner: Option<String>,
-    /// Generic parameters and their bounds, of the container and of the function.
-    outer: HashMap<&'a str, Option<String>>,
-    own: HashMap<&'a str, Option<String>>,
+    /// Names of the generic parameters of the container and of the function.
+    outer: HashSet<&'a str>,
+    own: HashSet<&'a str>,
     /// The expression that has just ended.
     cur: Option<Receiver>,
     /// An expression has just ended, so `(` is a call, `[` an index, `|` an operator.
@@ -382,58 +379,45 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The pattern of a match arm, up to its guard or `=>`.
+    /// The pattern of a match arm, up to its guard or `=>`; its names are unknown.
     fn arm(&mut self) {
         let top = self.top();
         top.waiting.clear();
-        let mut old = std::mem::take(&mut top.temp);
-        old.append(&mut top.chain);
+        let old = std::mem::take(&mut top.temp);
         self.unbind(old);
         self.reset();
-        let scrutinee = match &self.top().kind {
-            Kind::Match(value) => value.clone(),
-            _ => None,
-        };
-        let mut pattern = self.pattern(&["=>", "if"]);
-        // Only `Some(x)` / `Ok(x)` take their type from the matched value.
-        if pattern.step != Some(Some(Step::Unwrap)) {
-            pattern.step = None;
+        for name in self.pattern(&["=>", "if"]).names {
+            self.bind(name, None, true);
         }
-        self.bind_pattern(pattern, scrutinee, true);
     }
 
-    /// The first part of `a + b` that names a type, without `&`, `mut`, `dyn` or `impl`.
-    fn bound(&self, (start, end): Span) -> Option<Span> {
+    /// The first bound of `dyn A + Send`, without `&`, `mut`, `dyn` or `impl`.
+    fn bound(&self, (mut start, end): Span) -> Option<Span> {
         let prefix = ["&", "mut", "*", "const", "dyn", "impl"];
-        let marker = ["?", "Send", "Sync", "Clone", "Copy"];
+        while start < end && prefix.contains(&self.tokens[start].text) {
+            start += 1;
+        }
         let mut depth = 0i32;
-        let mut part = start;
-        for k in start..=end {
-            match if k < end { self.tokens[k].text } else { "+" } {
+        let plus = (start..end).find(|&k| {
+            match self.tokens[k].text {
                 "(" | "[" | "<" => depth += 1,
                 ")" | "]" | ">" => depth -= 1,
-                "+" if depth == 0 => {
-                    while part < k && prefix.contains(&self.tokens[part].text) {
-                        part += 1;
-                    }
-                    if part < k && !marker.contains(&self.tokens[part].text) {
-                        return Some((part, k));
-                    }
-                    part = k + 1;
-                }
                 _ => {}
             }
-        }
-        None
+            depth == 0 && self.tokens[k].text == "+"
+        });
+        Some((start, plus.unwrap_or(end))).filter(|s| s.0 < s.1)
     }
 
-    /// A type as written, from the tokens of `span`; a generic parameter gives its bound.
+    fn is_generic(&self, name: &str) -> bool {
+        self.own.contains(name) || self.outer.contains(name)
+    }
+
+    /// A type as written, from the tokens of `span`; a generic parameter is unknown.
     fn type_of(&self, span: Span) -> Option<String> {
         let (start, end) = self.bound(span)?;
-        let first = self.tokens[start].text;
-        let generic = self.own.get(first).or_else(|| self.outer.get(first));
-        if let Some(bound) = generic {
-            return bound.clone().filter(|_| end - start == 1);
+        if self.is_generic(self.tokens[start].text) {
+            return None;
         }
         self.written((start, end))
     }
@@ -459,7 +443,7 @@ impl<'a> Scanner<'a> {
                     if t.starts_with(is_word) && out.ends_with(is_word) {
                         out.push(' ');
                     }
-                    out += t;
+                    out += if self.is_generic(t) { "_" } else { t };
                 }
             }
             if out.len() > MAX_TYPE {
@@ -470,31 +454,21 @@ impl<'a> Scanner<'a> {
         (!out.is_empty()).then(|| plain(out))
     }
 
-    /// Generic parameters `<..>` (`end` = `>`) or a `where` clause, into `own`.
-    fn bounds(&mut self, end: &[&str]) {
-        while self.pos < self.end && !end.contains(&self.peek()) {
-            self.eat("const");
-            let start = self.pos;
-            let name = self.peek();
-            self.pos += 1;
-            let single = self.peek() == ":" || self.peek() == "," || self.peek() == ">";
-            if !single {
-                self.pos = start;
-                self.until(&[",", "{"]);
-            } else {
-                let bound = self.eat(":").then(|| self.until(&[",", "=", "{"]));
-                if is_ident(name) && (bound.is_some() || !self.outer.contains_key(name)) {
-                    // The text is made here, once, however often the name is used.
-                    let text = bound.and_then(|b| self.written(self.bound(b)?));
-                    let known = self.own.entry(name).or_default();
-                    *known = text.or(known.take());
+    /// The names declared by `<..>` at the cursor; their bounds are not read.
+    fn generics(&mut self) -> HashSet<&'a str> {
+        let mut names = HashSet::new();
+        if self.eat("<") {
+            loop {
+                self.eat("const");
+                names.insert(self.peek());
+                self.until(&[","]);
+                if !self.eat(",") {
+                    break;
                 }
-                self.until(&[",", "{"]);
             }
-            if !self.eat(",") {
-                return;
-            }
+            self.eat(">");
         }
+        names
     }
 
     /// Parameters up to `close`, each with the tokens of its type.
@@ -517,11 +491,7 @@ impl<'a> Scanner<'a> {
 
     /// The signature after `fn name`: parameters with their types, and the result type.
     fn signature(&mut self) -> (Vec<Let<'a>>, Option<String>) {
-        self.own = HashMap::new();
-        if self.eat("<") {
-            self.bounds(&[">"]);
-            self.eat(">");
-        }
+        self.own = self.generics();
         let params = if self.eat("(") {
             self.params(")")
         } else {
@@ -529,7 +499,7 @@ impl<'a> Scanner<'a> {
         };
         let ret = self.eat("->").then(|| self.until(&["{", "where"]));
         if self.eat("where") {
-            self.bounds(&["{", ";"]);
+            self.until(&["{"]);
         }
         let bindings = params.into_iter().map(|(pattern, ty)| Let {
             pattern,
@@ -538,11 +508,9 @@ impl<'a> Scanner<'a> {
         (bindings.collect(), ret.and_then(|r| self.type_of(r)))
     }
 
-    /// `impl<..> .. where ..` of a container, into `outer`. Only `<` right after `impl` or the
-    /// trait name declares parameters.
+    /// The generic parameters of an `impl` or `trait`, into `outer`.
     fn container(&mut self) {
-        self.own = HashMap::new();
-        self.outer = HashMap::new();
+        self.own = HashSet::new();
         self.skip_attributes();
         while self.pos < self.end && !matches!(self.peek(), "impl" | "trait") {
             self.pos += 1;
@@ -550,36 +518,28 @@ impl<'a> Scanner<'a> {
         if !self.eat("impl") {
             self.pos += 2;
         }
-        if self.eat("<") {
-            self.bounds(&[">"]);
-            self.eat(">");
-        }
-        self.until(&["where", "{"]);
-        if self.eat("where") {
-            self.bounds(&["{", ";"]);
-        }
-        self.outer = std::mem::take(&mut self.own);
-        // `impl<T: Go> Ext for T`: `Self` is what the bound says.
-        if let Some(bound) = self.owner.as_deref().and_then(|o| self.outer.get(o)) {
-            self.owner = bound.clone();
+        self.outer = self.generics();
+        // `impl<T> Ext for T`: `Self` is no type.
+        if self
+            .owner
+            .as_deref()
+            .is_some_and(|o| self.outer.contains(o))
+        {
+            self.owner = None;
         }
     }
 
     fn fields(&mut self) {
-        self.own = HashMap::new();
-        self.outer = HashMap::new();
+        self.outer = HashSet::new();
         self.skip_attributes();
         if !self.eat("struct") {
             return;
         }
         let owner = plain(self.peek());
         self.pos += 1;
-        if self.eat("<") {
-            self.bounds(&[">"]);
-            self.eat(">");
-        }
+        self.own = self.generics();
         if self.eat("where") {
-            self.bounds(&["{", ";"]);
+            self.until(&["{", "("]);
         }
         let tuple = self.peek() == "(";
         if !tuple && self.peek() != "{" {
@@ -619,7 +579,7 @@ impl<'a> Scanner<'a> {
         self.ended = false;
         self.frames.clear();
         self.locals = HashMap::new();
-        self.own = HashMap::new();
+        self.own = HashSet::new();
         self.skip_attributes();
         while self.pos < self.end && self.peek() != kind {
             self.pos += 1;
@@ -693,7 +653,7 @@ impl<'a> Scanner<'a> {
             "?" => self.cur = step(self.cur.take(), Step::Unwrap),
             ";" => self.statement(),
             "," => {
-                if matches!(self.top().kind, Kind::Match(_) | Kind::Matches) {
+                if matches!(self.top().kind, Kind::Match | Kind::Matches) {
                     self.arm();
                 } else {
                     // Closure parameters end here. A tuple or an argument list has no type.
@@ -723,10 +683,10 @@ impl<'a> Scanner<'a> {
                 self.eat("=");
                 self.taint();
             }
-            // `&&` in a `let` chain: the link before it gets its value.
+            // `&&` in a `let` chain: the names before it are bound, as unknown.
             "&" if self.peek() == "&" && !self.top().waiting.is_empty() => {
                 self.pos += 1;
-                self.link();
+                self.forget_waiting();
             }
             // Unary `&` and `*` keep the start of the expression.
             "&" | "*" if !self.ended => {}
@@ -769,19 +729,13 @@ impl<'a> Scanner<'a> {
         let parent = self.top();
         let matching = parent.matching;
         let waiting = std::mem::take(&mut parent.waiting);
-        let chain = std::mem::take(&mut parent.chain);
         parent.cond = false;
         parent.matching = false;
         let value = self.result();
-        let kind = if matching {
-            Kind::Match(value.clone())
-        } else {
-            Kind::Block
-        };
+        let kind = if matching { Kind::Match } else { Kind::Block };
         self.open(kind);
         let block = self.top();
         block.arm_body = previous == "=>";
-        block.bound = chain;
         for binding in waiting {
             self.bind_let(binding, value.clone());
         }
@@ -795,15 +749,11 @@ impl<'a> Scanner<'a> {
         self.bind_pattern(binding.pattern, value, false);
     }
 
-    fn link(&mut self) {
-        let value = self.result();
-        let mark = self.top().bound.len();
+    /// Binds the names that wait for a block, as unknown.
+    fn forget_waiting(&mut self) {
         for binding in std::mem::take(&mut self.top().waiting) {
-            self.bind_let(binding, value.clone());
+            self.bind_pattern(binding.pattern, None, true);
         }
-        let top = self.top();
-        let names = top.bound.split_off(mark);
-        top.chain.extend(names);
         self.reset();
     }
 
@@ -817,23 +767,20 @@ impl<'a> Scanner<'a> {
         };
         self.unbind(frame.temp);
         self.unbind(frame.bound);
-        self.unbind(frame.chain);
         match frame.kind {
             Kind::Group => self.value(value),
-            Kind::Value(result) | Kind::Method(_, result) | Kind::Index(result) => {
-                self.value(result)
-            }
+            Kind::Value(result) | Kind::Index(result) => self.value(result),
             Kind::Matches => self.value(None),
             Kind::Impl(owner) => {
                 self.owner = owner;
                 self.cur = None;
                 self.ended = false;
             }
-            Kind::Block | Kind::Match(_) => {
+            Kind::Block | Kind::Match => {
                 self.cur = None;
                 self.ended = false;
                 let next_arm = frame.arm_body && !matches!(self.peek(), "." | "?" | "}");
-                if next_arm && matches!(self.top().kind, Kind::Match(_)) {
+                if next_arm && matches!(self.top().kind, Kind::Match) {
                     self.eat(",");
                     self.arm();
                 }
@@ -852,8 +799,6 @@ impl<'a> Scanner<'a> {
         let top = self.top();
         top.waiting.clear();
         top.cond = false;
-        let chain = std::mem::take(&mut top.chain);
-        self.unbind(chain);
         self.reset();
     }
 
@@ -875,8 +820,7 @@ impl<'a> Scanner<'a> {
         if self.peek() == "(" {
             self.emit(name, RefTarget::Method(recv.clone()), EdgeKind::Calls);
             self.pos += 1;
-            let result = step(recv.clone(), Step::Method(plain(name)));
-            self.open(Kind::Method(recv, result));
+            self.open(Kind::Value(step(recv, Step::Method(plain(name)))));
         } else {
             self.value(step(recv, Step::Field(plain(name))));
         }
@@ -914,18 +858,8 @@ impl<'a> Scanner<'a> {
         if self.eat("|") {
             return;
         }
-        let element = match &self.top().kind {
-            Kind::Method(recv, _) => step(recv.clone(), Step::Elem),
-            _ => None,
-        };
-        let params = self.params("|");
-        let alone = params.len() == 1;
-        for (pattern, ty) in params {
-            let value = match ty {
-                Some(ty) => typed(self.type_of(ty)),
-                None if alone => element.clone(),
-                None => None,
-            };
+        for (pattern, ty) in self.params("|") {
+            let value = ty.and_then(|t| typed(self.type_of(t)));
             self.bind_pattern(pattern, value, true);
         }
         if self.eat("->") {
@@ -952,10 +886,7 @@ impl<'a> Scanner<'a> {
             }
             "if" | "while" | "match" => {
                 // Nested in a condition, it has blocks of its own: waiting names are unknown.
-                for binding in std::mem::take(&mut self.top().waiting) {
-                    self.bind_pattern(binding.pattern, None, true);
-                }
-                self.reset();
+                self.forget_waiting();
                 let top = self.top();
                 top.cond = true;
                 top.matching = t == "match";
@@ -984,20 +915,8 @@ impl<'a> Scanner<'a> {
             }
             "return" | "break" | "in" => self.reset(),
             "true" | "false" => self.value(None),
-            "as" => {
-                while matches!(self.peek(), "&" | "*" | "const" | "mut" | "dyn") {
-                    self.pos += 1;
-                }
-                let start = self.pos;
-                while is_ident(self.peek()) || self.peek() == "::" {
-                    self.pos += 1;
-                }
-                if self.peek() == "<" && self.at(self.pos + 1) != "=" {
-                    self.skip_angles();
-                }
-                let ty = self.type_of((start, self.pos));
-                self.value(typed(ty));
-            }
+            // The type of a cast is not read.
+            "as" => self.taint(),
             // Local items that declare no values.
             "use" | "struct" | "enum" | "type" if t == "use" || is_ident(self.peek()) => {
                 if self.peek() != "<" {
@@ -1023,10 +942,7 @@ impl<'a> Scanner<'a> {
                 self.top().waiting.extend(params);
                 self.reset();
             }
-            "const" | "static" if is_ident(self.peek()) && self.at(self.pos + 1) == ":" => {
-                self.pos += 2;
-                self.until(&["="]);
-            }
+            "const" | "static" if self.at(self.pos + 1) == ":" => drop(self.until(&["="])),
             "macro_rules" if self.eat("!") => {
                 self.pos += 1;
                 self.skip_group();
@@ -1177,17 +1093,8 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
     let end = tokens.len();
     let mut scanner = Scanner {
         tokens,
-        pos: 0,
         end,
-        from: 0,
-        owner: None,
-        outer: HashMap::new(),
-        own: HashMap::new(),
-        cur: None,
-        ended: false,
-        frames: Vec::new(),
-        locals: HashMap::new(),
-        out: ExtractedReferences::default(),
+        ..Scanner::default()
     };
     scanner.imports();
     // The last line of the enclosing `impl` / `trait`.
@@ -1195,7 +1102,7 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
     for (from, span) in spans.iter().enumerate() {
         if span.line_start > container_end {
             scanner.owner = None;
-            scanner.outer = HashMap::new();
+            scanner.outer = HashSet::new();
         }
         scanner.pos = scanner.tokens.partition_point(|t| t.line < span.line_start);
         scanner.end = scanner.tokens.partition_point(|t| t.line <= span.line_end);
@@ -1211,11 +1118,7 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
                 scanner.owner = Some(name).filter(|n| !n.is_empty());
                 scanner.container();
             }
-            "struct" => {
-                let outer = std::mem::take(&mut scanner.outer);
-                scanner.fields();
-                scanner.outer = outer;
-            }
+            "struct" => scanner.fields(),
             "fn" | "const" | "static" => scanner.declaration(span.kind),
             _ => {}
         }
@@ -1365,7 +1268,7 @@ mod tests {
                 &["A.x.0|run", "A|get", "A.get()|run", "A|load", "A.load()?|run", "A|get", "A.get()|run"],
             ),
             ("fn f(a: A, v: Vec<B>) { (&mut *a).run(); v[0].run(); v[1..].run() }", &["A|run", "Vec<B>[]|run", "_|run"]),
-            ("fn f(a: A) { (a as B).run(); (a + 1).run(); (!a).run(); (a, 1).run() }", &["B|run", "_|run", "_|run", "_|run"]),
+            ("fn f(a: A) { (a as B).run(); (a + 1).run(); (!a).run(); (a, 1).run() }", &["_|run", "_|run", "_|run", "_|run"]),
             ("fn f(a: A, b: B) { let c = a == b; c.run(); let d = a < b; d.run() }", &["_|run", "_|run"]),
             ("fn f() { \"x\".len(); 1.max(2) }", &["_|len", "_|max"]),
         ]);
@@ -1392,7 +1295,7 @@ mod tests {
             ),
             (
                 "fn f(r: R) { match r.get() { Ok(x) if x.ok() => x.run(), Err(E { code, .. }) => { code.run() } x => x.run(), } }",
-                &["R|get", "R.get()?|ok", "R.get()?|run", "_|run", "_|run"],
+                &["R|get", "_|ok", "_|run", "_|run", "_|run"],
             ),
             ("fn f(a: A) { let x = if c { a } else { b }; x.run() }", &["_|run"]),
             // A `let` waits for its `;`, past the blocks of its value.
@@ -1417,7 +1320,7 @@ mod tests {
         check(&[
             (
                 "fn f(v: V) { v.iter().for_each(|x| x.run()); v.map(|x: &X| x.run()); v.fold(|&a, b| b.run()) }",
-                &["V|iter", "V.iter()|for_each", "V.iter()[]|run", "V|map", "X|run", "V|fold", "_|run"],
+                &["V|iter", "V.iter()|for_each", "_|run", "V|map", "X|run", "V|fold", "_|run"],
             ),
             ("fn f(x: A) { let g = |x: B| x.run(); x.run(); g() }", &["B|run", "A|run"]),
             ("fn f(x: A) { let y = || x.run(); y.run() }", &["A|run", "_|run"]),
@@ -1445,12 +1348,12 @@ mod tests {
         check(&[
             (
                 "fn f<T: Run + Send>(a: T, b: &'a mut dyn Go, c: impl Send + Fly) { a.x(); b.y(); c.z() }",
-                &["Run|x", "Go|y", "Fly|z"],
+                &["_|x", "Go|y", "Send|z"],
             ),
-            ("fn f<T, U>(a: T, b: U) where U: ?Sized + Go<u8> { a.x(); b.y() }", &["_|x", "Go<u8>|y"]),
+            ("fn f<T, U>(a: T, b: U) where U: ?Sized + Go<u8> { a.x(); b.y() }", &["_|x", "_|y"]),
             (
                 "struct S<T>(T);\nimpl<T: Run> S<T> {\n fn f(&self, t: T, o: &Self) { t.a(); o.b() }\n}",
-                &["Run|a", "S|b"],
+                &["_|a", "S|b"],
             ),
             ("fn f((a, b): (A, B), x: Cow<'_, str>) { a.run(); x.run() }", &["_|run", "Cow<str>|run"]),
         ]);
@@ -1461,7 +1364,7 @@ mod tests {
         check(&[
             (
                 "fn f(a: A, b: B) { if let Some(x) = a.get() && let Some(y) = b.other() { x.run() } x.run() }",
-                &["A|get", "B|other", "A.get()?|run", "_|run"],
+                &["A|get", "B|other", "_|run", "_|run"],
             ),
             (
                 "fn f(x: X) { g(|x: Y| x.go(), x.run()) }",
@@ -1559,7 +1462,7 @@ mod tests {
             ),
             (
                 "impl<T: Go> Ext for T {\n fn f(&self) { self.run() }\n}",
-                &["Go|run"],
+                &["_|run"],
             ),
             (
                 "fn f(a: Box<Fn(u8) -> Bar + 'static>) { a.run() }",

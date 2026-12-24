@@ -1,8 +1,6 @@
 //! The symbol graph: declarations, the calls between them, and who reaches whom.
 
 mod resolve;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -24,7 +22,7 @@ pub struct RawImport {
 }
 
 /// How a symbol is used.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EdgeKind {
     Calls,
     /// A function used as a value.
@@ -146,14 +144,7 @@ pub enum ResolutionTier {
 impl ResolutionTier {
     /// How likely the edge is right, from 0 to 1.
     pub fn confidence(self) -> f64 {
-        match self {
-            Self::Ambiguous => 0.40,
-            Self::UniqueGlobal => 0.65,
-            Self::SameSubsystem => 0.75,
-            Self::ReceiverType => 0.90,
-            Self::ExplicitImport => 0.92,
-            Self::SameFile => 0.98,
-        }
+        [0.40, 0.65, 0.75, 0.90, 0.92, 0.98][self as usize]
     }
 }
 
@@ -170,6 +161,7 @@ pub struct GraphEdge {
 /// A use of a name that several declarations can be meant by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AmbiguousRef {
+    name: String,
     from: usize,
     line: usize,
     kind: EdgeKind,
@@ -181,11 +173,9 @@ struct AmbiguousRef {
 
 impl AmbiguousRef {
     fn can_mean(&self, node: &SymbolNode) -> bool {
-        node.kind == "fn"
-            && match &self.owner {
-                Some(owner) => node.owner.as_ref() == Some(owner),
-                None => self.method == node.owner.is_some(),
-            }
+        let owned = |owner| node.owner.as_ref() == Some(owner);
+        let shape = self.method == node.owner.is_some();
+        node.kind == "fn" && self.owner.as_ref().map_or(shape, owned)
     }
 }
 
@@ -249,17 +239,26 @@ pub struct GraphAnswer {
 pub struct SymbolGraph {
     nodes: Vec<SymbolNode>,
     edges: Vec<GraphEdge>,
-    /// Edge indexes by target and by source.
+    /// Edge indexes by target; the edges themselves are sorted by source.
     into: Vec<Vec<usize>>,
-    out_of: Vec<Vec<usize>>,
-    /// Ambiguous references by name, and by source as name and index in that list.
-    ambiguous: BTreeMap<String, Vec<AmbiguousRef>>,
-    guesses: Vec<Vec<(String, usize)>>,
+    /// Ambiguous references by source, and their indexes by name.
+    ambiguous: Vec<AmbiguousRef>,
+    guessed: HashMap<String, Vec<usize>>,
     named: HashMap<String, Vec<usize>>,
     subsystems: BTreeMap<String, String>,
-    files: usize,
-    unsupported: BTreeMap<String, usize>,
-    unreadable: BTreeMap<String, usize>,
+    /// What the graph was built from.
+    pub coverage: Coverage,
+}
+
+/// The files behind a graph.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// Files in the graph.
+    pub files: usize,
+    /// Source files of languages without a graph, per extension.
+    pub unsupported: BTreeMap<String, usize>,
+    /// Files that could not be read, per extension.
+    pub unreadable: BTreeMap<String, usize>,
 }
 
 impl SymbolGraph {
@@ -267,15 +266,12 @@ impl SymbolGraph {
     pub fn build(root: &Path, files: &[String], index: Option<&L0Index>) -> Self {
         let mut unsupported = BTreeMap::new();
         let mut sources = Vec::new();
-        let mut known: HashMap<&str, bool> = HashMap::new();
         for path in files {
             let ext = path.rsplit_once('.').map_or("", |p| p.1);
             let Some(adapter) = adapter_for_ext(ext) else {
                 continue;
             };
-            let graph = *known
-                .entry(ext)
-                .or_insert_with(|| adapter.extract_references("", ext, &[]).is_some());
+            let graph = adapter.extract_references("", ext, &[]).is_some();
             if graph {
                 sources.push((path.as_str(), ext, adapter));
             } else {
@@ -314,19 +310,17 @@ impl SymbolGraph {
                 None => *unreadable.entry(ext.to_string()).or_default() += 1,
             }
         }
-        let mut subsystem_of = HashMap::new();
-        for sub in index.iter().flat_map(|i| &i.subsystems) {
-            let listed = sub.files.iter().map(|f| &f.path).chain(&sub.key_files);
-            for path in listed {
-                subsystem_of.entry(path.as_str()).or_insert(&sub.id);
-            }
-        }
-        let graph = Self::from_files(data, |p| subsystem_of.get(p).map(|s| s.to_string()));
-        Self {
-            unsupported,
-            unreadable,
-            ..graph
-        }
+        let subsystems = index.iter().flat_map(|i| &i.subsystems);
+        let subsystem_of: HashMap<&str, &String> = subsystems
+            .flat_map(|sub| {
+                let listed = sub.files.iter().map(|f| &f.path).chain(&sub.key_files);
+                listed.map(move |path| (path.as_str(), &sub.id))
+            })
+            .collect();
+        let mut graph = Self::from_files(data, |p| subsystem_of.get(p).map(|s| s.to_string()));
+        graph.coverage.unsupported = unsupported;
+        graph.coverage.unreadable = unreadable;
+        graph
     }
 
     /// Resolves the references between `files`.
@@ -336,18 +330,15 @@ impl SymbolGraph {
     ) -> Self {
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         let nodes: Vec<SymbolNode> = files.iter().flat_map(|f| f.nodes.clone()).collect();
-        let (edges, ambiguous) = resolve::resolve(&nodes, &files, &subsystem_of);
+        let (edges, mut ambiguous) = resolve::resolve(&nodes, &files, &subsystem_of);
+        ambiguous.sort_by_key(|r| r.from);
         let mut into = vec![Vec::new(); nodes.len()];
-        let mut out_of = vec![Vec::new(); nodes.len()];
         for (i, e) in edges.iter().enumerate() {
             into[e.to].push(i);
-            out_of[e.from].push(i);
         }
-        let mut guesses = vec![Vec::new(); nodes.len()];
-        for (name, refs) in &ambiguous {
-            for (i, r) in refs.iter().enumerate() {
-                guesses[r.from].push((name.clone(), i));
-            }
+        let mut guessed: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, r) in ambiguous.iter().enumerate() {
+            guessed.entry(r.name.clone()).or_default().push(i);
         }
         let mut named: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, n) in nodes.iter().enumerate() {
@@ -361,13 +352,14 @@ impl SymbolGraph {
             nodes,
             edges,
             into,
-            out_of,
             ambiguous,
-            guesses,
+            guessed,
             named,
             subsystems,
-            files: files.len(),
-            ..Self::default()
+            coverage: Coverage {
+                files: files.len(),
+                ..Coverage::default()
+            },
         }
     }
 
@@ -386,19 +378,15 @@ impl SymbolGraph {
         self.subsystems.get(file).map(String::as_str)
     }
 
-    /// The number of files in the graph.
-    pub fn file_count(&self) -> usize {
-        self.files
+    fn calls_from(&self, node: usize) -> impl Iterator<Item = &GraphEdge> {
+        let start = self.edges.partition_point(|e| e.from < node);
+        self.edges[start..]
+            .iter()
+            .take_while(move |e| e.from == node)
     }
 
-    /// Source files of languages without a graph, per extension.
-    pub fn unsupported(&self) -> &BTreeMap<String, usize> {
-        &self.unsupported
-    }
-
-    /// Files that could not be read, per extension.
-    pub fn unreadable(&self) -> &BTreeMap<String, usize> {
-        &self.unreadable
+    fn calls_to(&self, node: usize) -> impl Iterator<Item = &GraphEdge> {
+        self.into[node].iter().map(|&i| &self.edges[i])
     }
 
     /// Calls between subsystems: (caller, callee) -> their number.
@@ -436,12 +424,10 @@ impl SymbolGraph {
                 let n = &self.nodes[i];
                 let full = n.module.iter().chain(&n.owner).chain([&n.name]).rev();
                 let asked = parts.iter().rev();
-                asked.len() <= full.clone().count() && asked.zip(full).all(|(a, b)| a == b)
-            })
-            .filter(|&i| {
-                let file = &self.nodes[i].file;
-                query.file.as_deref().is_none_or(|wanted| {
-                    let head = file.strip_suffix(wanted.trim());
+                let fits =
+                    asked.len() <= full.clone().count() && asked.zip(full).all(|(a, b)| a == b);
+                fits && query.file.as_deref().is_none_or(|wanted| {
+                    let head = n.file.strip_suffix(wanted.trim());
                     head.is_some_and(|h| h.is_empty() || h.ends_with('/'))
                 })
             })
@@ -463,15 +449,14 @@ impl SymbolGraph {
         let follow = trusted(ResolutionTier::Ambiguous);
         let (mut hops, mut hidden) = (Vec::new(), 0);
         let mut frontier = vec![root];
-        let mut visited = HashSet::from([root]);
-        let mut reported = HashSet::new();
+        // Reported nodes; the root is one only when recursion leads back to it.
+        let mut seen = HashSet::new();
         // A name's ambiguous references are read once, however many nodes have the name.
         let mut read: HashSet<&str> = HashSet::new();
         for depth in 1..=query.depth.clamp(1, MAX_DEPTH) {
             let mut level: BTreeMap<usize, Hop> = BTreeMap::new();
-            let mut reach = |node: usize, via: usize, line, kind: &EdgeKind, tier| {
-                // The root is its own caller only when it calls itself.
-                if reported.contains(&node) || (node == root && depth > 1) {
+            let mut reach = |node: usize, via: usize, line, kind: EdgeKind, tier| {
+                if seen.contains(&node) {
                     return;
                 }
                 let hop = level.entry(node).or_insert(Hop {
@@ -481,15 +466,18 @@ impl SymbolGraph {
                     lines: Vec::new(),
                     tier,
                 });
-                hop.lines.push((line, kind.clone()));
+                hop.lines.push((line, kind));
                 hop.tier = hop.tier.min(tier);
             };
             for &at in &frontier {
-                let edges = if callers { &self.into } else { &self.out_of };
-                for e in edges[at].iter().map(|&i| &self.edges[i]) {
-                    let other = if callers { e.from } else { e.to };
+                let edges: Vec<&GraphEdge> = match callers {
+                    true => self.calls_to(at).collect(),
+                    false => self.calls_from(at).collect(),
+                };
+                for e in edges {
                     if trusted(e.tier) {
-                        reach(other, at, e.line, &e.kind, e.tier);
+                        let other = if callers { e.from } else { e.to };
+                        reach(other, at, e.line, e.kind, e.tier);
                     } else {
                         hidden += 1;
                     }
@@ -497,64 +485,58 @@ impl SymbolGraph {
                 let guess = ResolutionTier::Ambiguous;
                 if callers {
                     let node = &self.nodes[at];
-                    let Some(refs) = self.ambiguous.get(&node.name) else {
-                        continue;
-                    };
-                    if read.insert(&node.name) {
-                        for r in refs.iter().filter(|r| r.can_mean(node)) {
-                            if follow {
-                                reach(r.from, at, r.line, &r.kind, guess);
-                            } else {
-                                hidden += 1;
-                            }
+                    let refs = self
+                        .guessed
+                        .get(&node.name)
+                        .filter(|_| read.insert(&node.name));
+                    for r in refs.into_iter().flatten().map(|&i| &self.ambiguous[i]) {
+                        match (r.can_mean(node), follow) {
+                            (true, true) => reach(r.from, at, r.line, r.kind, guess),
+                            (true, false) => hidden += 1,
+                            (false, _) => {}
                         }
                     }
-                } else if follow {
-                    // The references of `at` are next to each other by name.
-                    for same in self.guesses[at].chunk_by(|a, b| a.0 == b.0) {
-                        let name = same[0].0.as_str();
-                        if !read.insert(name) {
-                            continue;
-                        }
-                        let first = same.iter().take(MAX_GUESSED_LINES);
-                        let refs: Vec<&AmbiguousRef> =
-                            first.map(|(_, i)| &self.ambiguous[name][*i]).collect();
-                        for &to in self.named.get(name).into_iter().flatten() {
-                            for r in refs.iter().filter(|r| r.can_mean(&self.nodes[to])) {
-                                reach(to, at, r.line, &r.kind, guess);
-                            }
+                    continue;
+                }
+                let start = self.ambiguous.partition_point(|r| r.from < at);
+                let own = self.ambiguous[start..].iter().take_while(|r| r.from == at);
+                let mut own: Vec<&AmbiguousRef> = own.collect();
+                if !follow {
+                    hidden += own.len();
+                    continue;
+                }
+                own.sort_by(|a, b| a.name.cmp(&b.name));
+                for same in own.chunk_by(|a, b| a.name == b.name) {
+                    let name = same[0].name.as_str();
+                    let known = self.named.get(name).filter(|_| read.insert(name));
+                    for &to in known.into_iter().flatten() {
+                        let refs = same.iter().take(MAX_GUESSED_LINES);
+                        for r in refs.filter(|r| r.can_mean(&self.nodes[to])) {
+                            reach(to, at, r.line, r.kind, guess);
                         }
                     }
-                } else {
-                    hidden += self.guesses[at].len();
                 }
             }
             frontier.clear();
             for (node, mut hop) in level {
                 hop.lines.sort_by_key(|l| l.0);
                 hop.lines.dedup();
-                reported.insert(node);
-                if visited.insert(node) {
+                seen.insert(node);
+                if node != root {
                     frontier.push(node);
                 }
                 hops.push(hop);
             }
         }
+        // The calls of the declaration in the trait, when the root implements it.
         let node = &self.nodes[root];
         let declared = node.trait_name.as_deref().map(resolve::base);
         let same_name = declared.and_then(|_| self.named.get(&node.name));
-        let trait_callers = same_name
-            .into_iter()
-            .flatten()
-            .filter(|&&i| {
-                let n = &self.nodes[i];
-                n.trait_name.is_none() && n.owner.as_deref() == declared
-            })
-            .map(|&i| {
-                let calls = self.into[i].iter();
-                calls.filter(|&&e| trusted(self.edges[e].tier)).count()
-            })
-            .sum();
+        let declarations = same_name.into_iter().flatten().filter(|&&i| {
+            self.nodes[i].trait_name.is_none() && self.nodes[i].owner.as_deref() == declared
+        });
+        let calls = declarations.flat_map(|&i| self.calls_to(i));
+        let trait_callers = calls.filter(|e| trusted(e.tier)).count();
         Match {
             node: root,
             hops,
@@ -563,3 +545,6 @@ impl SymbolGraph {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -133,7 +133,7 @@ fn recursion_terminates_in_all_modes() {
     )]);
     for mode in [QueryMode::Callers, QueryMode::Callees, QueryMode::Impact] {
         for min in [0.4, 0.6] {
-            assert_eq!(hops(&g, "a", mode, 9, min), ["b@1"]);
+            assert_eq!(hops(&g, "a", mode, 9, min), ["b@1", "a@2"]);
             assert_eq!(hops(&g, "s", mode, 9, min), ["s@1"]);
         }
     }
@@ -153,7 +153,7 @@ fn a_call_through_a_trait_reaches_its_declaration() {
         edges(&g),
         [
             "dynamic>Act::act:0.98",
-            "generic>Act::act:0.98",
+            "generic>Act::act:0.75",
             "unknown>Act::act:0.75",
             "fixed>Act::twice:0.98",
             "fixed>A::act:0.98",
@@ -200,16 +200,8 @@ fn imports_aliases_reexports_and_globs_are_followed() {
              fn top() { deep(); short(); base(); std::fs::named(); }\n",
         ),
     ]);
-    assert_eq!(
-        edges(&g),
-        ["t>base:0.98", "top>deep:0.92", "top>named:0.92"]
-    );
-    let deep = g
-        .edges()
-        .iter()
-        .find(|e| label(&g, e.to) == "deep")
-        .unwrap();
-    assert_eq!(g.nodes()[deep.to].file, "k/src/inner.rs");
+    // A re-export is not followed, so one of two functions `deep` stays ambiguous.
+    assert_eq!(edges(&g), ["t>base:0.98", "top>named:0.92"]);
     assert!(g.nodes()[g.edges()[0].from].is_test);
 }
 
@@ -256,18 +248,11 @@ fn receivers_follow_fields_results_and_wrappers() {
     let g = graph(&[(
         "src/lib.rs",
         "struct Item;\nimpl Item { fn hit(&self) {} }\nstruct Other;\nimpl Other { fn hit(&self) {} }\n\
-         struct Holder { items: Vec<Arc<Item>>, lock: Mutex<Item> }\n\
+         struct Holder { items: Vec<Arc<Item>> }\n\
          impl Holder { fn make() -> Result<Self> { todo() } }\n\
-         fn top() {\n    let h = Holder::make().unwrap();\n    for i in h.items.iter() {\n        i.hit();\n    }\n    h.lock.lock().unwrap().hit();\n}\n",
+         fn top() {\n    let h = Holder::make().unwrap();\n    for i in h.items.iter() {\n        i.hit();\n    }\n}\n",
     )]);
-    assert_eq!(
-        edges(&g),
-        [
-            "top>Holder::make:0.98",
-            "top>Item::hit:0.98",
-            "top>Item::hit:0.98"
-        ]
-    );
+    assert_eq!(edges(&g), ["top>Holder::make:0.98", "top>Item::hit:0.98"]);
 }
 
 #[test]
@@ -347,9 +332,14 @@ fn build_reads_safe_files_and_counts_the_rest() {
     std::fs::write(dir.path().join("bad.rs"), [0xff, 0xfe]).unwrap();
     let files = ["lib.rs", "x.ts", "bad.rs", "gone.rs", "README.md"].map(str::to_string);
     let g = SymbolGraph::build(dir.path(), &files, None);
-    assert_eq!((g.file_count(), g.edges().len()), (1, 1));
-    assert_eq!(g.unsupported(), &BTreeMap::from([("ts".to_string(), 1)]));
-    assert_eq!(g.unreadable(), &BTreeMap::from([("rs".to_string(), 2)]));
+    assert_eq!(g.edges().len(), 1);
+    let count = |ext: &str, n| BTreeMap::from([(ext.to_string(), n)]);
+    let coverage = Coverage {
+        files: 1,
+        unsupported: count("ts", 1),
+        unreadable: count("rs", 2),
+    };
+    assert_eq!(g.coverage, coverage);
 }
 
 /// Time to parse, resolve and query `n` functions of one name and `n` calls of it.
@@ -380,4 +370,84 @@ fn crowd(n: usize) -> f64 {
 fn many_same_names_do_not_grow_quadratically() {
     let (small, big) = (crowd(5_000), crowd(20_000));
     assert!(big < small * 10.0 + 0.5, "{small} -> {big}");
+}
+
+/// Two declarations `hit`; the query for the real one must list the call of `top` or count it
+/// as hidden, and nothing is left once the call is removed.
+fn honest(files: &[(&str, &str)], call: &str, symbol: &str) {
+    let ask_with = |text: &str| {
+        let filled: Vec<(&str, String)> = files
+            .iter()
+            .map(|(p, s)| (*p, s.replace("CALL", text)))
+            .collect();
+        let filled: Vec<(&str, &str)> = filled.iter().map(|(p, s)| (*p, s.as_str())).collect();
+        ask(&graph(&filled), symbol, QueryMode::Callers, 1, 0.6)
+    };
+    let found = &ask_with(call).matches[0];
+    assert!(!found.hops.is_empty() || found.hidden > 0, "silent: {call}");
+    let found = &ask_with("").matches[0];
+    assert_eq!((found.hops.len(), found.hidden), (0, 0), "without {call}");
+}
+
+const TWO_METHODS: &str = "pub struct Aa;\nimpl Aa {\n    pub fn hit(&self) {}\n}\n\
+    pub struct Bb;\nimpl Bb {\n    pub fn hit(&self) {}\n}\n";
+
+fn honest_method(top: &str, call: &str) {
+    let source = format!("{TWO_METHODS}{top}\n");
+    honest(&[("src/lib.rs", &source)], call, "Aa::hit");
+}
+
+#[test]
+fn a_closure_parameter_is_not_dropped() {
+    let top = "fn top(r: Result<String, Aa>) {\n    r.map_err(|e| { CALL });\n}";
+    honest_method(top, "e.hit()");
+}
+
+#[test]
+fn a_match_arm_binding_is_not_dropped() {
+    let top = "fn top(r: Option<Aa>) {\n    match r {\n        Some(x) => { CALL }\n        None => {}\n    }\n}";
+    honest_method(top, "x.hit()");
+}
+
+#[test]
+fn a_generic_parameter_is_not_dropped() {
+    let top = "trait Act {}\ntrait Go: Act {}\nfn top<T: Go>(x: T) {\n    CALL;\n}";
+    honest_method(top, "x.hit()");
+}
+
+#[test]
+fn a_method_a_known_type_lacks_is_not_dropped() {
+    let top = "struct Holder;\nfn top(h: Holder) {\n    CALL;\n}";
+    honest_method(top, "h.hit()");
+}
+
+#[test]
+fn a_glob_import_is_not_dropped() {
+    honest(
+        &[
+            ("a/src/x.rs", "pub fn hit() {}\n"),
+            ("a/src/y.rs", "pub fn hit() {}\n"),
+            ("a/src/prelude.rs", "pub use crate::x::hit;\n"),
+            (
+                "b/src/lib.rs",
+                "use a::prelude::*;\nfn top() {\n    CALL;\n}\n",
+            ),
+        ],
+        "hit()",
+        "a::x::hit",
+    );
+}
+
+#[test]
+fn a_reexport_is_not_dropped() {
+    honest(
+        &[
+            ("a/src/x.rs", "pub fn hit() {}\n"),
+            ("a/src/y.rs", "pub fn hit() {}\n"),
+            ("f/src/lib.rs", "pub use a::x::*;\n"),
+            ("b/src/lib.rs", "fn top() {\n    CALL;\n}\n"),
+        ],
+        "f::hit()",
+        "a::x::hit",
+    );
 }
