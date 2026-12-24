@@ -404,7 +404,7 @@ pub(super) fn resolve<'a>(
     for data in files {
         for reference in &data.refs.refs {
             let from = offset + reference.from;
-            let (line, kind) = (reference.line, reference.kind);
+            let line = reference.line;
             let (targets, tier) = match r.reference(reference, from) {
                 // A constant gives a type to a receiver but is not called.
                 Found::Targets(mut c, tier) => {
@@ -422,7 +422,6 @@ pub(super) fn resolve<'a>(
             edges.extend(targets.into_iter().map(|to| GraphEdge {
                 from,
                 to,
-                kind,
                 line,
                 tier,
             }));

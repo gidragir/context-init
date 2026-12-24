@@ -26,14 +26,6 @@ pub struct RawImport {
     pub lines: (usize, usize),
 }
 
-/// How a symbol is used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EdgeKind {
-    Calls,
-    /// A function used as a value.
-    References,
-}
-
 /// One step from an expression to the next.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
@@ -77,7 +69,6 @@ pub struct UnresolvedRef {
     pub from: usize,
     pub name: String,
     pub target: RefTarget,
-    pub kind: EdgeKind,
     pub line: usize,
 }
 
@@ -159,7 +150,6 @@ pub struct GraphEdge {
     pub from: usize,
     /// A node; from the number of nodes on, the number of what an ambiguous name can mean.
     pub to: usize,
-    pub kind: EdgeKind,
     pub line: usize,
     pub tier: ResolutionTier,
 }
@@ -220,7 +210,7 @@ pub struct Hop {
     pub via: usize,
     pub depth: usize,
     /// Call sites, in the file of the caller.
-    pub lines: Vec<(usize, EdgeKind)>,
+    pub lines: Vec<usize>,
     /// The weakest of the call sites.
     pub tier: ResolutionTier,
 }
@@ -469,7 +459,7 @@ impl SymbolGraph {
         let mut done = HashSet::new();
         for depth in 1..=query.depth.clamp(1, MAX_DEPTH) {
             let mut level: BTreeMap<(usize, usize), Hop> = BTreeMap::new();
-            let mut reach = |node: usize, via: usize, line, kind: EdgeKind, tier| {
+            let mut reach = |node: usize, via: usize, line, tier| {
                 if seen.contains(&node) {
                     return;
                 }
@@ -480,7 +470,7 @@ impl SymbolGraph {
                     lines: Vec::new(),
                     tier,
                 });
-                hop.lines.push((line, kind));
+                hop.lines.push(line);
                 hop.tier = hop.tier.min(tier);
             };
             for &at in &frontier {
@@ -489,10 +479,10 @@ impl SymbolGraph {
                         if !trusted(e.tier) {
                             hidden += 1;
                         } else if e.to < self.nodes.len() {
-                            reach(e.to, at, e.line, e.kind, e.tier);
+                            reach(e.to, at, e.line, e.tier);
                         } else if done.insert(e.to) {
                             for &to in self.meant.get(&e.to).into_iter().flatten() {
-                                reach(to, at, e.line, e.kind, e.tier);
+                                reach(to, at, e.line, e.tier);
                             }
                         }
                     }
@@ -508,7 +498,7 @@ impl SymbolGraph {
                         }
                         for e in self.calls_to(to) {
                             match trusted(e.tier) {
-                                true => reach(e.from, at, e.line, e.kind, e.tier),
+                                true => reach(e.from, at, e.line, e.tier),
                                 false => hidden += 1,
                             }
                         }
@@ -517,7 +507,7 @@ impl SymbolGraph {
             }
             frontier.clear();
             for ((node, _), mut hop) in level {
-                hop.lines.sort_by_key(|l| l.0);
+                hop.lines.sort_unstable();
                 hop.lines.dedup();
                 if seen.insert(node) && node != root {
                     frontier.push(node);

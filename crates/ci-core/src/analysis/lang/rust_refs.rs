@@ -7,8 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::text::{blank_comments, mask_code, symbol_name, Flavor};
 use super::SymbolSpan;
 use crate::analysis::graph::{
-    EdgeKind, ExtractedReferences, RawImport, Receiver, RefTarget, Root, Step, TypeFact,
-    UnresolvedRef,
+    ExtractedReferences, RawImport, Receiver, RefTarget, Root, Step, TypeFact, UnresolvedRef,
 };
 
 /// Longer chains, paths and types count as unknown; this keeps long inputs linear.
@@ -702,9 +701,7 @@ impl<'a> Scanner<'a> {
                 let name = self.peek();
                 self.pos += 1;
                 if is_lower(name) {
-                    let call = self.peek() == "(";
-                    let kind = [EdgeKind::References, EdgeKind::Calls][usize::from(call)];
-                    self.emit(name, RefTarget::Method(None), kind);
+                    self.emit(name, RefTarget::Method(None));
                 }
                 self.value(None);
             }
@@ -819,7 +816,7 @@ impl<'a> Scanner<'a> {
         }
         let recv = self.cur.take();
         if self.peek() == "(" {
-            self.emit(name, RefTarget::Method(recv.clone()), EdgeKind::Calls);
+            self.emit(name, RefTarget::Method(recv.clone()));
             self.pos += 1;
             self.open(Kind::Value(step(recv, Step::Method(plain(name)))));
         } else {
@@ -827,13 +824,12 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn emit(&mut self, name: &str, target: RefTarget, kind: EdgeKind) {
+    fn emit(&mut self, name: &str, target: RefTarget) {
         let line = self.tokens[self.pos - 1].line;
         self.out.refs.push(UnresolvedRef {
             from: self.from,
             name: plain(name),
             target,
-            kind,
             line,
         });
     }
@@ -843,13 +839,13 @@ impl<'a> Scanner<'a> {
         path.len() > 1 && (path[0] == "Self" || self.is_generic(path[0]))
     }
 
-    fn emit_path(&mut self, path: &[&str], kind: EdgeKind) {
+    fn emit_path(&mut self, path: &[&str]) {
         if let Some((name, qualifier)) = path.split_last() {
             let target = match self.is_open(path) {
                 true => RefTarget::Method(None),
                 false => RefTarget::Path(qualifier.iter().map(|s| plain(s)).collect()),
             };
-            self.emit(name, target, kind);
+            self.emit(name, target);
         }
     }
 
@@ -1000,7 +996,7 @@ impl<'a> Scanner<'a> {
                     Kind::Value(None)
                 } else {
                     let open = self.is_open(&path);
-                    self.emit_path(&path, EdgeKind::Calls);
+                    self.emit_path(&path);
                     Kind::Value(item(path).filter(|_| !open))
                 };
                 self.pos += 1;
@@ -1034,7 +1030,7 @@ impl<'a> Scanner<'a> {
                     let stands = matches!(previous, "(" | "," | "&" | "=" | ":" | "=>" | "return")
                         && matches!(next, ")" | "," | ";" | "}" | "]");
                     if is_lower(name) && (!single || stands) {
-                        self.emit_path(&path, EdgeKind::References);
+                        self.emit_path(&path);
                     }
                     self.value(None);
                 }
@@ -1183,18 +1179,13 @@ mod tests {
         out
     }
 
-    /// `a::f` is a call, `&a::f` a value use, `Type|m` a method call, `_` an unknown receiver.
+    /// `a::f` is a call or a value use, `Type|m` a method call, `_` an unknown receiver.
     fn show(r: &UnresolvedRef) -> String {
         match &r.target {
             RefTarget::Path(path) => {
-                let amp = if r.kind == EdgeKind::References {
-                    "&"
-                } else {
-                    ""
-                };
                 let mut segments = path.clone();
                 segments.push(r.name.clone());
-                format!("{amp}{}", segments.join("::"))
+                segments.join("::")
             }
             RefTarget::Method(recv) => {
                 let recv = recv.as_ref().map_or("_".to_string(), show_receiver);
@@ -1278,17 +1269,17 @@ mod tests {
                 "fn f() { v.map(Foo::new); v.map(parse); let h = util::hash; run(&handler, x) }",
                 &[
                     "_|map",
-                    "&Foo::new",
+                    "Foo::new",
                     "_|map",
-                    "&parse",
-                    "&util::hash",
+                    "parse",
+                    "util::hash",
                     "run",
-                    "&handler",
-                    "&x",
+                    "handler",
+                    "x",
                 ],
             ),
             ("fn f(x: u8) -> u8 { let y = x; g(x, y); y }", &["g"]),
-            ("fn f() -> S { S { run: go } }", &["&go"]),
+            ("fn f() -> S { S { run: go } }", &["go"]),
             ("fn f() { a.b = c + d; if e { } }", &[]),
         ]);
     }
@@ -1469,7 +1460,7 @@ mod tests {
             ("fn f(r#type: T) { r#type.run() }", &["T|run"]),
             (
                 "fn f(a: A) { Some(a).take(); Ok(a).map(g) }",
-                &["_|take", "_|map", "&g"],
+                &["_|take", "_|map", "g"],
             ),
             (
                 "fn f() { RustAdapter.extract(); let s = Unit; s.go(); None.is_some() }",
@@ -1525,7 +1516,7 @@ mod tests {
             ),
             (
                 "fn f(t: r#dyn::T) { t.r#type(); t.r#in.r#as(); r#match::r#fn(); g(r#mod::r#as) }",
-                &["dyn::T|type", "dyn::T.in|as", "match::fn", "g", "&mod::as"],
+                &["dyn::T|type", "dyn::T.in|as", "match::fn", "g", "mod::as"],
             ),
         ]);
         let got = run("use r#a::r#type as r#fn;\nstruct r#struct { r#in: r#mod::X }\nfn r#move() -> r#mod::Y {}\n");

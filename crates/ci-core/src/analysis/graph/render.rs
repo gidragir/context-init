@@ -78,8 +78,12 @@ fn mark(tier: ResolutionTier, weak: &mut bool) -> String {
     format!(" ~{:.2}", tier.confidence())
 }
 
-fn joined(lines: impl Iterator<Item = usize>) -> String {
-    lines.map(|l| l.to_string()).collect::<Vec<_>>().join(",")
+fn joined<'a>(lines: impl IntoIterator<Item = &'a usize>) -> String {
+    lines
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String) {
@@ -109,11 +113,11 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
     for hop in &tests {
         let file = &graph.nodes[hop.node].file;
         if counted(hop) {
-            tested.extend(hop.lines.iter().map(|l| (file, l.0)));
+            tested.extend(hop.lines.iter().map(|&l| (file, l)));
         }
         let place = places.entry(file);
         let place = place.or_insert((BTreeSet::new(), hop.tier));
-        place.0.extend(hop.lines.iter().map(|l| l.0));
+        place.0.extend(&hop.lines);
         place.1 = place.1.min(hop.tier);
     }
     let direct = shown.iter().filter(|h| counted(h));
@@ -164,7 +168,7 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
             at_file = &n.file;
             *out += &format!("{at_file}\n");
         }
-        let lines = joined(hop.lines.iter().map(|l| l.0));
+        let lines = joined(&hop.lines);
         *out += &match callees {
             true => format!("  {} {} ({lines})", label(n), n.line),
             false => format!("  {} {lines}", label(n)),
@@ -180,7 +184,7 @@ fn section(graph: &SymbolGraph, query: &GraphQuery, m: &Match, out: &mut String)
     if !places.is_empty() {
         *out += ["tests\n", "tests, all depths\n"][usize::from(!tests.iter().all(|h| counted(h)))];
         for (file, (lines, tier)) in places {
-            let lines = joined(lines.into_iter());
+            let lines = joined(&lines);
             *out += &format!("  {file} {lines}{}\n", mark(tier, &mut weak));
         }
     }
