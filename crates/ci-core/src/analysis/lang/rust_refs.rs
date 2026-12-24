@@ -540,33 +540,19 @@ impl<'a> Scanner<'a> {
         self.pos += 1;
         self.own = self.generics();
         if self.eat("where") {
-            self.until(&["{", "("]);
+            self.until(&["{"]);
         }
-        let tuple = self.eat("(");
-        if !tuple && !self.eat("{") {
+        if !self.eat("{") {
             return;
         }
-        let mut fields = Vec::new();
-        if tuple {
-            while self.pos < self.end && self.peek() != ")" {
-                self.skip_attributes();
-                let ty = self.until(&[",", ")"]);
-                fields.push((fields.len().to_string(), ty));
-                if !self.eat(",") {
-                    break;
-                }
-            }
-        } else {
-            // Named fields have the shape of parameters.
-            let named = self.params("}").into_iter();
-            fields.extend(named.filter_map(|(p, ty)| Some((plain(p.names.first()?), ty?))));
-        }
-        for (name, ty) in fields {
-            if let Some(ty) = self.type_of(ty) {
+        // Named fields have the shape of parameters.
+        for (pattern, ty) in self.params("}") {
+            let ty = ty.and_then(|t| self.type_of(t));
+            if let Some((name, ty)) = pattern.names.first().zip(ty) {
                 self.out.types.push(TypeFact {
                     owner: Some(owner.clone()),
                     span: None,
-                    name,
+                    name: plain(name),
                     ty,
                     line,
                 });
@@ -1548,8 +1534,6 @@ mod tests {
         let want = [
             "S None a [Foo]",
             "S None b HashMap<String, Vec<u8>>",
-            "P None 0 A",
-            "P None 1 B",
             "- Some(3) make Result<S, E>",
             "- Some(5) N usize",
             "- Some(6) M str",
