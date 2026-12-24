@@ -1959,3 +1959,36 @@ fn test_split_root_src_yields_ids_to_existing_subsystems() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_split_root_src_packs_nested_src_once() {
+    let big = rust_source("big", 1500);
+    let dir = project_with(
+        "nested",
+        &[
+            ("src/main.rs", "mod api;\nfn main() {}\n"),
+            ("src/engine.rs", &big),
+            ("src/api/mod.rs", "pub fn api() {}\n"),
+            ("src/src/inner.rs", "pub fn inner() {}\n"),
+        ],
+    );
+    let analysis = analyze_with_threshold(&dir, 1200);
+    let mut files: Vec<&str> = analysis
+        .detected_modules
+        .iter()
+        .flat_map(|m| m.files.iter().map(|f| f.path.as_str()))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        vec![
+            "src/api/mod.rs",
+            "src/engine.rs",
+            "src/main.rs",
+            "src/src/inner.rs"
+        ],
+        "{:?}",
+        layout(&analysis)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

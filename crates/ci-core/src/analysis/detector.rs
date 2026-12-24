@@ -1112,15 +1112,9 @@ fn discover_subsystems(
     let add_root_src = has_src_subdirs
         && !dirs_to_inspect.contains(&src_dir)
         && ctx.scope.read_dir(&src_dir).into_iter().any(|path| {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
             ctx.scope.is_file(&path)
-                && SOURCE_CODE_EXTENSIONS.contains(&ext.as_str())
-                && ctx.scope.allows_file(&path)
-                && !is_ignored_filename(&file_name_of(&path))
+                && subsystem_extension(ctx, &path, &file_name_of(&path))
+                    .is_some_and(|ext| SOURCE_CODE_EXTENSIONS.contains(&ext.as_str()))
         });
     if add_root_src {
         dirs_to_inspect.push(src_dir.clone());
@@ -1295,20 +1289,21 @@ fn yield_taken_ids(added: &mut [DiscoveredModule], taken: &HashMap<String, usize
     for m in added.iter() {
         *own.entry(m.id.clone()).or_default() += 1;
     }
-    let mut renamed: HashMap<String, String> = HashMap::new();
+    let mut renamed_src = None;
     for m in added.iter_mut() {
         if taken.contains_key(&m.id) || own[&m.id] > 1 {
-            let id = crate::analysis::generator::disambiguate_id(&m.id, &m.dir_path);
-            // A repeated id has no single successor for its children to follow.
-            if own[&m.id] == 1 {
-                renamed.insert(m.id.clone(), id.clone());
+            m.id = crate::analysis::generator::disambiguate_id(&m.id, &m.dir_path);
+            if m.dir_path == "src" {
+                renamed_src = Some(m.id.clone());
             }
-            m.id = id;
         }
     }
-    for m in added.iter_mut() {
-        if let Some(id) = m.parent.as_ref().and_then(|p| renamed.get(p)) {
-            m.parent = Some(id.clone());
+    // The split-off modules follow a renamed `src`.
+    if let Some(id) = renamed_src {
+        for m in added.iter_mut() {
+            if m.parent.as_deref() == Some("src") {
+                m.parent = Some(id.clone());
+            }
         }
     }
 }
@@ -1570,7 +1565,7 @@ fn module_entries(
 ) -> Vec<ModuleEntry> {
     let src = dir.join("src");
     let mut sources: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), depth + 1)];
-    if top && ctx.scope.is_dir(&src) {
+    if top && ctx.scope.is_dir(&src) && !excluded.contains(&src) {
         sources.push((src.clone(), depth + 2));
     }
 
@@ -1965,20 +1960,21 @@ fn collect_files_recursive(
     collect_files_recursive_excluding(ctx, current, acc, depth, max_depth, &[]);
 }
 
+/// Lowercased extension of a file that may enter a subsystem: in scope and not an ignored
+/// name. `None` otherwise.
+fn subsystem_extension(ctx: &Ctx, path: &Path, name: &str) -> Option<String> {
+    if is_ignored_filename(name) || !ctx.scope.allows_file(path) {
+        return None;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    Some(ext.to_lowercase())
+}
+
 /// A code or markdown file in scope (project-relative `rel`, named `name`) as a subsystem
 /// file; `None` for other files.
 fn subsystem_file(ctx: &Ctx, rel: &str, name: &str) -> Option<SubsystemFile> {
-    if is_ignored_filename(name) {
-        return None;
-    }
-    let ext = Path::new(rel)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-    if !(CODE_EXTENSIONS.contains(&ext.as_str()) || ext == "md")
-        || !ctx.scope.allows_file(Path::new(rel))
-    {
+    let ext = subsystem_extension(ctx, Path::new(rel), name)?;
+    if !(CODE_EXTENSIONS.contains(&ext.as_str()) || ext == "md") {
         return None;
     }
     Some(SubsystemFile {
