@@ -103,6 +103,11 @@ fn tokenize(lines: &[String]) -> Vec<Token<'_>> {
     out
 }
 
+/// `text` without the `r#` of raw identifiers.
+fn plain(text: &str) -> String {
+    text.replace("r#", "")
+}
+
 fn step(recv: Option<Receiver>, next: Step) -> Option<Receiver> {
     let mut recv = recv.filter(|r| r.steps.len() < MAX_STEPS)?;
     recv.steps.push(next);
@@ -118,7 +123,7 @@ fn typed(ty: Option<String>) -> Option<Receiver> {
 
 fn item(path: Vec<&str>) -> Option<Receiver> {
     Some(Receiver {
-        root: Root::Item(path.iter().map(|s| s.to_string()).collect()),
+        root: Root::Item(path.iter().map(|s| plain(s)).collect()),
         steps: Vec::new(),
     })
 }
@@ -322,16 +327,24 @@ impl<'a> Scanner<'a> {
     /// Consumes tokens up to one of `stops`, `;` or a closing bracket outside all brackets.
     fn until(&mut self, stops: &[&str]) -> Span {
         let start = self.pos;
-        let mut depth = 0usize;
+        // Which open brackets are `<`; only those does `>` close.
+        let mut open = Vec::new();
         while self.pos < self.end {
             let t = self.peek();
-            if depth == 0 && (t == ";" || stops.contains(&t)) {
+            if open.is_empty() && (t == ";" || stops.contains(&t)) {
                 break;
             }
             match t {
-                "(" | "[" | "<" | "{" => depth += 1,
-                ")" | "]" | ">" | "}" if depth == 0 => break,
-                ")" | "]" | ">" | "}" => depth -= 1,
+                "(" | "[" | "<" | "{" => open.push(t == "<"),
+                ">" if open.last() == Some(&false) => {}
+                ")" | "]" | ">" | "}" => {
+                    while t != ">" && open.last() == Some(&true) {
+                        open.pop();
+                    }
+                    if open.pop().is_none() {
+                        break;
+                    }
+                }
                 _ => {}
             }
             self.pos += 1;
@@ -371,7 +384,10 @@ impl<'a> Scanner<'a> {
 
     /// The pattern of a match arm, up to its guard or `=>`.
     fn arm(&mut self) {
-        let old = std::mem::take(&mut self.top().temp);
+        let top = self.top();
+        top.waiting.clear();
+        let mut old = std::mem::take(&mut top.temp);
+        old.append(&mut top.chain);
         self.unbind(old);
         self.reset();
         let scrutinee = match &self.top().kind {
@@ -451,7 +467,7 @@ impl<'a> Scanner<'a> {
             }
         }
         let out = out.trim().trim_end_matches("<>");
-        (!out.is_empty()).then(|| out.to_string())
+        (!out.is_empty()).then(|| plain(out))
     }
 
     /// Generic parameters `<..>` (`end` = `>`) or a `where` clause, into `own`.
@@ -549,13 +565,14 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn fields(&mut self, owner: &str) {
+    fn fields(&mut self) {
         self.own = HashMap::new();
         self.outer = HashMap::new();
         self.skip_attributes();
         if !self.eat("struct") {
             return;
         }
+        let owner = plain(self.peek());
         self.pos += 1;
         if self.eat("<") {
             self.bounds(&[">"]);
@@ -575,14 +592,14 @@ impl<'a> Scanner<'a> {
             self.skip_attributes();
             let mut name = index.to_string();
             if !tuple {
-                name = self.peek().to_string();
+                name = plain(self.peek());
                 self.pos += 1;
                 self.eat(":");
             }
             let ty = self.until(&[",", ")", "}"]);
             if let Some(ty) = self.type_of(ty) {
                 self.out.types.push(TypeFact {
-                    owner: Some(owner.to_string()),
+                    owner: Some(owner.clone()),
                     span: None,
                     name,
                     ty,
@@ -609,7 +626,7 @@ impl<'a> Scanner<'a> {
         }
         self.pos += 1;
         self.eat("mut");
-        let name = self.peek().to_string();
+        let name = plain(self.peek());
         self.pos += 1;
         let ty = if kind == "fn" {
             // Names of nested functions hide outer ones in the whole body.
@@ -800,6 +817,7 @@ impl<'a> Scanner<'a> {
         };
         self.unbind(frame.temp);
         self.unbind(frame.bound);
+        self.unbind(frame.chain);
         match frame.kind {
             Kind::Group => self.value(value),
             Kind::Value(result) | Kind::Method(_, result) | Kind::Index(result) => {
@@ -857,10 +875,10 @@ impl<'a> Scanner<'a> {
         if self.peek() == "(" {
             self.emit(name, RefTarget::Method(recv.clone()), EdgeKind::Calls);
             self.pos += 1;
-            let result = step(recv.clone(), Step::Method(name.to_string()));
+            let result = step(recv.clone(), Step::Method(plain(name)));
             self.open(Kind::Method(recv, result));
         } else {
-            self.value(step(recv, Step::Field(name.to_string())));
+            self.value(step(recv, Step::Field(plain(name))));
         }
     }
 
@@ -868,7 +886,7 @@ impl<'a> Scanner<'a> {
         let line = self.tokens[self.pos - 1].line;
         self.out.refs.push(UnresolvedRef {
             from: self.from,
-            name: name.to_string(),
+            name: plain(name),
             target,
             kind,
             line,
@@ -877,7 +895,7 @@ impl<'a> Scanner<'a> {
 
     fn emit_path(&mut self, path: &[&str], kind: EdgeKind) {
         if let Some((name, qualifier)) = path.split_last() {
-            let qualifier = qualifier.iter().map(|s| s.to_string()).collect();
+            let qualifier = qualifier.iter().map(|s| plain(s)).collect();
             self.emit(name, RefTarget::Path(qualifier), kind);
         }
     }
@@ -932,15 +950,15 @@ impl<'a> Scanner<'a> {
                     top.pending = Some(binding);
                 }
             }
-            "if" | "while" => {
-                self.reset();
-                self.top().cond = true;
-            }
-            "match" => {
+            "if" | "while" | "match" => {
+                // Nested in a condition, it has blocks of its own: waiting names are unknown.
+                for binding in std::mem::take(&mut self.top().waiting) {
+                    self.bind_pattern(binding.pattern, None, true);
+                }
                 self.reset();
                 let top = self.top();
                 top.cond = true;
-                top.matching = true;
+                top.matching = t == "match";
             }
             "for" if self.peek() != "<" => {
                 let mut pattern = self.pattern(&["in"]);
@@ -974,7 +992,7 @@ impl<'a> Scanner<'a> {
                 while is_ident(self.peek()) || self.peek() == "::" {
                     self.pos += 1;
                 }
-                if self.peek() == "<" {
+                if self.peek() == "<" && self.at(self.pos + 1) != "=" {
                     self.skip_angles();
                 }
                 let ty = self.type_of((start, self.pos));
@@ -1048,7 +1066,7 @@ impl<'a> Scanner<'a> {
         let local = self.locals.get(name).and_then(|s| s.last()).cloned();
         let local = local.filter(|_| single);
         let upper = name.starts_with(char::is_uppercase);
-        let type_path = || typed(Some(path.join("::")).filter(|p| p.len() <= MAX_TYPE));
+        let type_path = || typed(Some(plain(&path.join("::"))).filter(|p| p.len() <= MAX_TYPE));
         match self.peek() {
             "(" => {
                 let kind = if matches!(name, "Some" | "Ok" | "Err") {
@@ -1130,7 +1148,7 @@ impl<'a> Scanner<'a> {
                             }
                             continue;
                         }
-                        let alias = self.eat("as").then(|| self.peek().to_string());
+                        let alias = self.eat("as").then(|| plain(self.peek()));
                         self.pos += usize::from(alias.is_some());
                         match prefix.split_last() {
                             Some((last, path)) if t == "self" => self.import(path, last, alias),
@@ -1145,8 +1163,8 @@ impl<'a> Scanner<'a> {
 
     fn import(&mut self, path: &[&str], name: &str, alias: Option<String>) {
         self.out.imports.push(RawImport {
-            path: path.iter().map(|s| s.to_string()).collect(),
-            name: name.to_string(),
+            path: path.iter().map(|s| plain(s)).collect(),
+            name: plain(name),
             alias,
         });
     }
@@ -1185,12 +1203,17 @@ pub(super) fn extract(source: &str, spans: &[SymbolSpan]) -> ExtractedReferences
         match span.kind {
             "impl" | "trait" => {
                 container_end = span.line_end;
-                scanner.owner = Some(symbol_name(span)).filter(|n| !n.is_empty());
+                let signature = plain(&span.signature);
+                let name = symbol_name(&SymbolSpan {
+                    signature,
+                    ..span.clone()
+                });
+                scanner.owner = Some(name).filter(|n| !n.is_empty());
                 scanner.container();
             }
             "struct" => {
                 let outer = std::mem::take(&mut scanner.outer);
-                scanner.fields(&symbol_name(span));
+                scanner.fields();
                 scanner.outer = outer;
             }
             "fn" | "const" | "static" => scanner.declaration(span.kind),
@@ -1543,6 +1566,45 @@ mod tests {
                 &["Box<Fn(u8) -> Bar>|run"],
             ),
         ]);
+    }
+
+    #[test]
+    fn second_review() {
+        check(&[
+            (
+                "fn f(x: X, a: A) { match a { P if let Some(x) = a.b() && a.ok() => 1, _ => 2 }; x.end() }",
+                &["A|b", "A|ok", "X|end"],
+            ),
+            (
+                "fn f(a: A, n: u8) { while n as usize <= a.len() { a.step(); g(n) } a.end() }",
+                &["A|len", "A|step", "g", "A|end"],
+            ),
+            (
+                "fn f(i: I, a: A) { if i.c() { i.parse::<Token![>]>()?; a.b() } else { a.d() } g() }",
+                &["I|c", "I|parse", "A|b", "A|d", "g"],
+            ),
+            (
+                "fn f(a: A, b: B) { if let Some(x) = if a.c() { a.k() } else { b.k() } { x.run() } }",
+                &["A|c", "A|k", "B|k", "_|run"],
+            ),
+            (
+                "fn f(t: r#dyn::T) { t.r#type(); t.r#in.r#as(); r#match::r#fn(); g(r#mod::r#as) }",
+                &["dyn::T|type", "dyn::T.in|as", "match::fn", "g", "&mod::as"],
+            ),
+        ]);
+        let got = run("use r#a::r#type as r#fn;\nstruct r#struct { r#in: r#mod::X }\nfn r#move() -> r#mod::Y {}\n");
+        let import = &got.imports[0];
+        assert_eq!(
+            (import.path.join("::"), &*import.name),
+            ("a".into(), "type")
+        );
+        assert_eq!(import.alias.as_deref(), Some("fn"));
+        let facts: Vec<String> = got
+            .types
+            .iter()
+            .map(|t| format!("{:?} {} {}", t.owner, t.name, t.ty))
+            .collect();
+        assert_eq!(facts, ["Some(\"struct\") in mod::X", "None move mod::Y"]);
     }
 
     #[test]
