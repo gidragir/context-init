@@ -1,9 +1,11 @@
+use syn::spanned::Spanned;
+
 use super::brace::cut_value;
 use super::text::{
     apply_options, blank_comments, brace_spans, mask_code, Flavor, LineRules, SpanRules,
 };
 use super::{members, merged, public_chains, LanguageAdapter, SymbolSpan};
-use crate::analysis::detector::extract_rust_symbols;
+use crate::analysis::detector::{extract_rust_symbols, has_cfg_test, item_attrs};
 use crate::analysis::pack::{
     compress_code, compress_rust_ast, compress_rust_ast_with, CompressOptions,
 };
@@ -34,12 +36,10 @@ impl LanguageAdapter for RustAdapter {
             }
         }
         let mut declarations = merged(spans, found);
-        let lines = mask_code(source, Flavor::rust());
-        let tests: Vec<(usize, usize)> = declarations
-            .iter()
-            .filter(|d| under_cfg_test(&lines, d.line_start - 1))
-            .map(|d| (d.line_start, d.line_end))
-            .collect();
+        let mut tests = Vec::new();
+        if let Ok(file) = syn::parse_file(source) {
+            test_lines(&file.items, &mut tests);
+        }
         declarations.retain(|d| {
             !tests
                 .iter()
@@ -98,19 +98,59 @@ impl LanguageAdapter for RustAdapter {
     }
 }
 
-/// Whether the attributes of the declaration on the 0-based line `at` of masked `lines` compile
-/// it for tests only: `cfg(test)`, or `test` as a direct operand of `cfg(all(..))`.
-fn under_cfg_test(lines: &[String], mut at: usize) -> bool {
-    let attribute = |line: &String| line.trim_start().starts_with("#[");
-    while at > 0 && attribute(&lines[at - 1]) {
-        at -= 1;
+/// Records the lines of `node` when its attributes compile it for tests only.
+fn test_node(out: &mut Vec<(usize, usize)>, attrs: &[syn::Attribute], node: &impl Spanned) -> bool {
+    let test = has_cfg_test(attrs);
+    if test {
+        let span = node.span();
+        out.push((span.start().line, span.end().line));
     }
-    lines[at..].iter().take_while(|l| attribute(l)).any(|line| {
-        let line: String = line.split_whitespace().collect();
-        let all = line.contains("#[cfg(all(");
-        let operand = ["(test,", ",test,", ",test)"];
-        line.contains("#[cfg(test)]") || (all && operand.iter().any(|o| line.contains(o)))
-    })
+    test
+}
+
+/// Line ranges of the test-only items, fields and variants, at any module depth.
+fn test_lines(items: &[syn::Item], out: &mut Vec<(usize, usize)>) {
+    for item in items {
+        if item_attrs(item).is_some_and(|attrs| test_node(out, attrs, item)) {
+            continue;
+        }
+        match item {
+            syn::Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    test_lines(inner, out);
+                }
+            }
+            syn::Item::Impl(i) => {
+                for it in &i.items {
+                    match it {
+                        syn::ImplItem::Fn(x) => test_node(out, &x.attrs, x),
+                        syn::ImplItem::Const(x) => test_node(out, &x.attrs, x),
+                        _ => false,
+                    };
+                }
+            }
+            syn::Item::Trait(t) => {
+                for it in &t.items {
+                    match it {
+                        syn::TraitItem::Fn(x) => test_node(out, &x.attrs, x),
+                        syn::TraitItem::Const(x) => test_node(out, &x.attrs, x),
+                        _ => false,
+                    };
+                }
+            }
+            syn::Item::Struct(s) => {
+                for field in &s.fields {
+                    test_node(out, &field.attrs, field);
+                }
+            }
+            syn::Item::Enum(e) => {
+                for variant in &e.variants {
+                    test_node(out, &variant.attrs, variant);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Skips a balanced `open ... close` group at the start of `s` (which must start with `open`).

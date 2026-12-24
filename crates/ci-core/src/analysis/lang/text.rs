@@ -964,8 +964,8 @@ pub(super) fn strip_annotations(mut s: &str) -> &str {
             } else {
                 tail
             }
-        } else if s.starts_with('[') || s.starts_with("#[") {
-            after_group(s.trim_start_matches('#'))
+        } else if ["[", "#[", "#!["].iter().any(|p| s.starts_with(p)) {
+            after_group(s.trim_start_matches(['#', '!']))
         } else {
             return s;
         };

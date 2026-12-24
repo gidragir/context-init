@@ -2268,7 +2268,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
     symbols
 }
 
-fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
+pub(crate) fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
     Some(match item {
         syn::Item::Fn(i) => &i.attrs,
         syn::Item::Struct(i) => &i.attrs,
@@ -2278,6 +2278,10 @@ fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
         syn::Item::Const(i) => &i.attrs,
         syn::Item::Impl(i) => &i.attrs,
         syn::Item::Mod(i) => &i.attrs,
+        syn::Item::Static(i) => &i.attrs,
+        syn::Item::Union(i) => &i.attrs,
+        syn::Item::Use(i) => &i.attrs,
+        syn::Item::Macro(i) => &i.attrs,
         _ => return None,
     })
 }

@@ -87,7 +87,8 @@ pub trait LanguageAdapter: Send + Sync {
 /// `spans` and `members` in line order, a container before what it holds.
 fn merged(mut spans: Vec<SymbolSpan>, members: Vec<Member>) -> Vec<SymbolSpan> {
     spans.extend(members.into_iter().map(|m| m.span));
-    spans.sort_by_key(|s| s.line_start);
+    // A namespace covers what is declared on its first line.
+    spans.sort_by_key(|s| (s.line_start, s.kind != members::NAMESPACE));
     spans
 }
 

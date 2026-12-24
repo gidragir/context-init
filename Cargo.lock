@@ -244,6 +244,7 @@ dependencies = [
  "dirs-next",
  "globset",
  "ignore",
+ "proc-macro2",
  "quick-xml",
  "quote",
  "rust-stemmers",

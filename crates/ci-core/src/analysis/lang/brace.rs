@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::members::Nesting;
+use super::members::{Nesting, SCRIPT_EXTENSIONS};
 use super::text::{
     apply_options, blank_comments, brace_spans, go_private, is_assign, is_ident_char, mask_code,
     span_bodies, DetectFn, Flavor, LineRules, SpanRules,
@@ -230,6 +230,22 @@ impl LanguageAdapter for BraceLangAdapter {
     }
 }
 
+/// The local declaration that the header of a local export statement names.
+fn local_name(header: &str) -> Option<&str> {
+    let name = |c: char| !is_ident_char(c);
+    if let Some((_, list)) = header
+        .split_once('{')
+        .filter(|_| header.starts_with("export"))
+    {
+        return list.trim_start().split(name).next();
+    }
+    let value = header
+        .strip_prefix("export default ")
+        .or_else(|| header.split_once(" = ").map(|(_, value)| value))?;
+    let value = value.trim_matches(['{', '}', ' ']).rsplit(": ").next()?;
+    (!value.contains(name)).then_some(value)
+}
+
 /// Makes public the file-level declarations that a local export list, `export default name` or
 /// a CommonJS export names.
 fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
@@ -246,7 +262,7 @@ fn export_locals(spans: &mut [SymbolSpan], members: &mut [Member]) {
         .iter()
         .map(|m| m.span.signature.as_str())
         .filter(|s| !s.contains(" from ") && EXPORTS.iter().any(|p| s.starts_with(p)))
-        .flat_map(|s| s.split(|c: char| !is_ident_char(c)))
+        .filter_map(local_name)
         .map(str::to_string)
         .collect();
     if locals.is_empty() {
@@ -276,7 +292,7 @@ pub(crate) fn cut_value(signature: &mut String, ext: &str) {
         return;
     }
     // In TS / JS a top-level `=>` outside a variable is a function type.
-    let script = matches!(ext, "ts" | "tsx" | "js" | "jsx");
+    let script = SCRIPT_EXTENSIONS.split(' ').any(|e| e == ext);
     let arrow = top_level(&code, true).filter(|_| !script);
     if let Some(at) = assign.into_iter().chain(arrow).min() {
         cut_at(signature, at);

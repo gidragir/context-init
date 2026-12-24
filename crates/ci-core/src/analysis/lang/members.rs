@@ -16,6 +16,7 @@ pub(crate) struct Member {
 }
 
 pub(crate) const MEMBER: &str = "member";
+pub(super) const NAMESPACE: &str = "namespace";
 
 const FUNCTION_KINDS: &[&str] = &["fun", "func", "method", "function"];
 const CONTAINER_KINDS: &[&str] = &[
@@ -28,7 +29,7 @@ const CONTAINER_KINDS: &[&str] = &[
     "union",
     "type",
 ];
-const SCRIPT_EXTENSIONS: &str = "ts tsx js jsx mjs cjs mts cts astro vue svelte";
+pub(super) const SCRIPT_EXTENSIONS: &str = "ts tsx js jsx mjs cjs mts cts astro vue svelte";
 /// Words of a Java / C# / Kotlin declaration before its type or keyword.
 const MODIFIERS: &str = "public protected private internal static final abstract sealed \
     override virtual open readonly const volatile transient new unsafe extern partial required \
@@ -113,6 +114,8 @@ fn next_code(code: &[char], from: usize, to: usize) -> Option<usize> {
 fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) {
     let mut open: Vec<char> = Vec::new();
     let (mut before, mut last) = (None, None);
+    // Whether a blank is in front of the last operator: `60 *`, not `a.*` or `String?`.
+    let mut spaced = false;
     let angles_only = |open: &[char]| open.iter().all(|&o| o == '<');
     for i in from..to {
         let c = code[i];
@@ -164,9 +167,12 @@ fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) 
                 let continues = if split.python {
                     last == Some('\\')
                 } else {
-                    last.is_none_or(|l| "=,.+|&:(".contains(l))
-                        || (last == Some('>') && before == Some('='))
-                        || next_code(code, i, to).is_some_and(|k| ".?:=|&+,)".contains(code[k]))
+                    last.is_none_or(|l| match l {
+                        '?' | '*' | '/' | '!' => spaced,
+                        '+' | '-' => before != last,
+                        _ => "=,.|&:(<%^".contains(l),
+                    }) || (last == Some('>') && before == Some('='))
+                        || next_code(code, i, to).is_some_and(|k| ".?:=|&+,)>".contains(code[k]))
                 };
                 if !continues {
                     return (i, i + 1);
@@ -175,6 +181,7 @@ fn entry(code: &[char], from: usize, to: usize, split: Split) -> (usize, usize) 
             _ => {}
         }
         if !c.is_whitespace() {
+            spaced = prev.is_whitespace() || (spaced && last == Some(c));
             before = last;
             last = Some(c);
         }
@@ -622,6 +629,17 @@ impl Scan {
                     self.push((start, end), at, last, true);
                 }
                 if let Some((from, to)) = block(&self.code, at.min(end), end) {
+                    // Without `export`, everything in the block is private.
+                    if !public && word != "global" && !name.is_empty() {
+                        let span = SymbolSpan {
+                            kind: NAMESPACE,
+                            signature: format!("{word} {name}"),
+                            is_public: false,
+                            line_start: self.line(start),
+                            line_end: self.line(to),
+                        };
+                        self.found.push((start, Member { name, span }));
+                    }
                     self.script(from, to);
                 }
             }
@@ -735,17 +753,34 @@ impl Scan {
                 let code = &self.code;
                 let colon = top(code, part, part_end, |k| matches!(code[k], ':' | '('));
                 let (at, after) = self.last_word(part, colon.unwrap_or(part_end));
-                if at < after {
-                    self.push((start, end), at, after, true);
+                if at == after {
+                    continue;
                 }
+                let name = string(&code[at..after]);
+                // A lone name is in the header: it is the local declaration that is exported.
+                let lone = match colon {
+                    None => Some(name.clone()),
+                    Some(k) if code[k] == ':' => self
+                        .lone_name(k + 1, part_end)
+                        .map(|value| format!("{name}: {value}")),
+                    Some(_) => None,
+                };
+                let signature = match lone {
+                    Some(value) => format!("module.exports = {{ {value} }}"),
+                    None => format!("module.exports, {name}"),
+                };
+                self.add(at, name, signature, true);
             }
             return;
         }
         let name = path.strip_prefix("module.").unwrap_or(path);
         if let Some(name) = name.strip_prefix("exports.") {
             if name.chars().all(is_ident_char) {
-                let to = start + path.chars().count();
-                self.push((start, end), to - name.chars().count(), to, true);
+                let at = start + path.chars().count() - name.chars().count();
+                let value = self.lone_name(assign + 1, end);
+                let value = value.map_or_else(String::new, |value| format!(" = {value}"));
+                let signature = self.collapse(start, assign) + &value;
+                self.add(at, name.to_string(), signature, true);
             }
         }
     }
@@ -1338,10 +1373,10 @@ mod tests {
                 "js",
                 "exports.run = run;\nmodule.exports.Limit = 5;\nmodule.exports = { a, b: x, go() {}, ...rest };\n",
                 &[
-                    ("run", 1, "exports.run", true),
+                    ("run", 1, "exports.run = run", true),
                     ("Limit", 2, "module.exports.Limit", true),
-                    ("a", 3, "module.exports, a", true),
-                    ("b", 3, "module.exports, b", true),
+                    ("a", 3, "module.exports = { a }", true),
+                    ("b", 3, "module.exports = { b: x }", true),
                     ("go", 3, "module.exports, go", true),
                 ],
             ),
@@ -1504,6 +1539,41 @@ mod tests {
             let total: usize = found.iter().map(String::len).sum();
             assert!(found.len() >= names.len(), "{ext}: {}", found.len());
             assert!(total < 100 * names.len(), "{ext}: {total}");
+        }
+    }
+
+    #[test]
+    fn public_signatures_count_what_is_public() {
+        let table: &[(&str, &str, &[&str])] = &[
+            // A trailing operator or a `>` on the next line continues the entry.
+            ("ts", "export class A {\n  private size = 60 *\n    MINUTE\n}\n", &["export class A"]),
+            ("ts", "export class A {\n  private items: Map<\n    Key\n  > = new Map()\n}\n", &["export class A"]),
+            ("ts", "export class A {\n  private x = this.a ??\n    fallback\n}\n", &["export class A"]),
+            ("go", "package m\nconst (\n\tlimit = 60 *\n\t\tMinute\n)\n", &[]),
+            ("kt", "val a: String?\nval b = 1\n", &["val a: String?", "val b"]),
+            ("kt", "import a.*\nval b = 1\n", &["val b"]),
+            // Namespaces without `export`.
+            ("ts", "namespace N {\n  export const a = 1\n  export class B {}\n  export namespace M { export const c = 1 }\n}\n", &[]),
+            ("ts", "namespace N { export class A {} }\n", &[]),
+            ("ts", "export namespace N {\n  module M {\n    export const a = 1\n  }\n  export const b = 1\n}\n", &["export namespace N", "export const b"]),
+            ("ts", "namespace N {\n  export const a = 1\n}\nexport { N }\n", &["namespace N", "namespace N > export const a", "export { N }"]),
+            ("ts", "declare module 'x' {\n  export const a: number\n}\n", &["export const a: number"]),
+            // Test-only Rust items.
+            ("rs", "#[cfg(test)]\n/// Doc\npub struct A;\n#[cfg(test)]\n// note\npub use a::B;\n#[cfg(test)]\n#[allow(\n    dead_code\n)]\npub fn c() {}\n#[cfg(test)] pub struct D;\n#[cfg(all(unix, test))]\npub static E: u8 = 1;\npub struct F {\n    #[cfg(test)]\n    pub g: u8,\n}\npub fn h() {}\n", &["pub struct F", "pub fn h()"]),
+            // Inner attributes.
+            ("rs", "#![allow(x)]\npub use a::Run;\npub mod m {\n    #![allow(x)]\n    pub use a::Go;\n}\n", &["pub use a::Run", "pub mod m", "pub mod m > pub use a::Go"]),
+            // Only the local name of an export is made public.
+            ("ts", "const a = 1\nconst b = 2\nexport { a as b }\n", &["const a", "export { a as b }"]),
+            ("ts", "const d = 1\nconst a = 2\nexport default a\n", &["const a", "export default a"]),
+            ("js", "const walk = 1\nconst run = 2\nexports.run = walk\n", &["const walk", "exports.run = walk"]),
+            ("js", "const walk = 1\nconst run = 2\nmodule.exports = { run: walk }\n", &["const walk", "module.exports = { run: walk }"]),
+            // Function types keep their arrow.
+            ("mts", "export function f(): () => void {}\n", &["export function f(): () => void"]),
+        ];
+        for (ext, source, expected) in table {
+            let adapter = adapter_for_ext(ext).unwrap();
+            let found = adapter.public_signatures(source, ext);
+            assert_eq!(found, *expected, "{ext}: {source:?}");
         }
     }
 }
