@@ -726,9 +726,25 @@ pub(crate) fn is_assign(chars: &[char], k: usize) -> bool {
     next != Some('=') && next != Some('>') && !prev.is_some_and(|p| "=!<>+-*/%&|^:".contains(p))
 }
 
+/// Lines a declaration header may take outside `(` / `[`.
+const HEADER_LINES: usize = 40;
+/// Lines a declaration header may take in total, bracketed parameter lists included.
+const BRACKETED_HEADER_LINES: usize = 400;
+
+/// Whether `line` opens a clause that continues the type or method header above it.
+fn starts_header_clause(line: &str) -> bool {
+    ["extends", "implements", "permits", "throws"]
+        .iter()
+        .any(|k| {
+            line.strip_prefix(k)
+                .is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+        })
+}
+
 fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan> {
     let mut parens = 0i64;
-    let limit = (i + 40).min(masked.len());
+    let mut unbracketed = 0;
+    let limit = (i + BRACKETED_HEADER_LINES).min(masked.len());
     for j in i..limit {
         let chars: Vec<char> = masked[j].chars().collect();
         for (k, &c) in chars.iter().enumerate() {
@@ -771,6 +787,7 @@ fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan>
                         || n.starts_with(')')
                         || n.starts_with('=')
                         || n.starts_with(',')
+                        || starts_header_clause(n)
                 });
             if !continues {
                 return Some(Scan {
@@ -778,6 +795,12 @@ fn scan_decl(masked: &[String], i: usize, rules: &SpanRules<'_>) -> Option<Scan>
                     sig_col: chars.len(),
                     end: j,
                 });
+            }
+        }
+        if parens == 0 {
+            unbracketed += 1;
+            if unbracketed == HEADER_LINES {
+                break;
             }
         }
     }
@@ -966,8 +989,18 @@ fn after_group(s: &str) -> &str {
     ""
 }
 
+/// `s` without a leading `pub(crate)`, `pub(super)` or `pub(in path)`.
+fn strip_restricted_visibility(s: &str) -> &str {
+    match s.strip_prefix("pub") {
+        Some(group) if group.starts_with('(') => after_group(group).trim_start(),
+        _ => s,
+    }
+}
+
 pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
-    let sig = strip_generics(strip_annotations(&span.signature));
+    let sig = strip_generics(strip_restricted_visibility(strip_annotations(
+        &span.signature,
+    )));
     let ident = |w: &str| -> String { w.chars().take_while(|c| is_ident_char(*c)).collect() };
     if span.kind == "impl" {
         let tail = sig
@@ -1067,5 +1100,102 @@ mod tests {
             blank_comments(src, Flavor::brace("ts")),
             "const a = \"// x\";     \nconst b = `/* ${a        } */`;\n       \n"
         );
+    }
+
+    fn outline(ext: &str, src: &str) -> Vec<(String, usize, usize)> {
+        crate::analysis::lang::adapter_for_ext(ext)
+            .expect("adapter")
+            .extract_symbol_spans(src, ext)
+            .iter()
+            .map(|s| (symbol_name(s), s.line_start, s.line_end))
+            .collect()
+    }
+
+    fn names(ext: &str, src: &str) -> Vec<String> {
+        outline(ext, src).into_iter().map(|(n, ..)| n).collect()
+    }
+
+    #[test]
+    fn symbol_names_skip_restricted_visibility() {
+        let src = "pub(crate) fn is_safe_source(a: u8) {}\n\
+                   pub(super) fn upper(a: u8) {}\n\
+                   pub(in crate::analysis) fn scoped(a: u8) {}\n\
+                   pub(crate) async fn later(a: u8) {}\n\
+                   pub(crate) unsafe fn raw(a: u8) {}\n\
+                   pub(crate) const fn fixed(a: u8) {}\n\
+                   pub(crate) struct Plain {}\n\
+                   pub(crate) enum Choice {}\n\
+                   pub(crate) trait Act {}\n\
+                   pub(crate) struct Tuple(u8);\n\
+                   pub(super) fn generic<F: Fn(u8)>(f: F) {}\n";
+        assert_eq!(
+            names("rs", src),
+            [
+                "is_safe_source",
+                "upper",
+                "scoped",
+                "later",
+                "raw",
+                "fixed",
+                "Plain",
+                "Choice",
+                "Act",
+                "Tuple",
+                "generic",
+            ]
+        );
+    }
+
+    #[test]
+    fn wrapped_type_headers_keep_their_members() {
+        for keyword in ["extends", "implements", "permits"] {
+            let src = format!(
+                "public class A1 extends B\n    {keyword} C {{\n    public void runIt(int a) {{\n        int x = 1;\n    }}\n}}\n"
+            );
+            assert_eq!(
+                outline("java", &src),
+                [("A1".to_string(), 1, 6), ("runIt".to_string(), 3, 5)],
+                "{keyword}"
+            );
+        }
+        let throws = "class A {\n    void load()\n        throws IOException {\n        int x = 1;\n    }\n}\n";
+        assert_eq!(
+            outline("java", throws),
+            [("A".to_string(), 1, 6), ("load".to_string(), 2, 5)]
+        );
+        let ts = "export class Store\n  extends Base\n  implements Closable\n{\n  close(): void {\n    this.done = true;\n  }\n}\n";
+        assert_eq!(
+            outline("ts", ts),
+            [("Store".to_string(), 1, 8), ("close".to_string(), 5, 7)]
+        );
+    }
+
+    #[test]
+    fn a_word_starting_with_a_header_keyword_does_not_continue_a_declaration() {
+        let ts = "export type Id = string\nextendsFoo()\nexport type Key = string\nthrows()\n";
+        assert_eq!(
+            outline("ts", ts),
+            [("Id".to_string(), 1, 1), ("Key".to_string(), 3, 3)]
+        );
+    }
+
+    #[test]
+    fn long_bracketed_headers_keep_the_declaration() {
+        let params: String = (0..60).map(|n| format!("    val p{n}: Int,\n")).collect();
+        let src = format!("class Wide(\n{params})\n    : Base()\n{{\n    fun total() = 1\n}}\n");
+        assert_eq!(
+            outline("kt", &src),
+            [("Wide".to_string(), 1, 66), ("total".to_string(), 65, 65)]
+        );
+    }
+
+    #[test]
+    fn unfinished_headers_are_not_scanned_far() {
+        let filler = "    a,\n".repeat(60);
+        let outside = format!("class Open :\n{filler}{{\n}}\n");
+        assert!(outline("kt", &outside).is_empty());
+        let filler = "    a,\n".repeat(400);
+        let unbalanced = format!("class Endless(\n{filler}) {{\n}}\n");
+        assert!(outline("kt", &unbalanced).is_empty());
     }
 }
