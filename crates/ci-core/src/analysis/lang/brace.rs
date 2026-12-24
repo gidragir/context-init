@@ -471,7 +471,9 @@ fn ts_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool)
                     break;
                 }
             }
-            let kind = if s.starts_with("function") {
+            let kind = if s.starts_with("const enum ") {
+                "enum"
+            } else if s.starts_with("function") {
                 "function"
             } else if s.starts_with("class ") {
                 "class"
@@ -573,7 +575,7 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
     let mut i = 0;
     let mut public = false;
     while i < words.len() && MODS.contains(&words[i]) {
-        public |= words[i] == "public";
+        public |= matches!(words[i], "public" | "protected");
         i += 1;
     }
     let first = *words.get(i)?;
@@ -588,7 +590,8 @@ fn jvm_decl(t: &str, parent: Option<&'static str>) -> Option<(&'static str, bool
                 && s.contains('(')
                 && !CONTROL_WORDS.contains(&first)
                 && !head.contains('=')
-                && !head.contains('.')
+                // A dotted result type is fine, a dotted name is a call.
+                && !words.last().is_some_and(|w| w.contains('.'))
                 && words.len() > i;
             if !is_method {
                 return None;
@@ -607,6 +610,35 @@ mod tests {
     const GO: &str = "package main\n\nimport (\n\t\"fmt\"\n\t\"net/http\"\n)\n\n// Serve starts the server.\nfunc Serve(addr string, h http.Handler) error {\n\tfmt.Println(\"serving {\")\n\treturn http.ListenAndServe(addr, h)\n}\n\nfunc helper() {}\n";
 
     const TS: &str = "import { x } from './x';\nexport interface User {\n  id: string;\n}\n\nexport function load(u: User): string {\n  return `${u.id}}`;\n}\n";
+
+    /// `(name, public)` of every span.
+    fn visibility(ext: &str, source: &str) -> Vec<(String, bool)> {
+        BraceLangAdapter
+            .extract_symbol_spans(source, ext)
+            .iter()
+            .map(|s| (crate::analysis::lang::symbol_name(s), s.is_public))
+            .collect()
+    }
+
+    #[test]
+    fn protected_and_dotted_result_types_are_public_methods() {
+        let source = "public class A {\n    protected void stop() {}\n    public B.C Run(int a) {\n        a.b();\n    }\n}\n";
+        for ext in ["java", "cs"] {
+            assert_eq!(
+                visibility(ext, source),
+                [("A", true), ("stop", true), ("Run", true)].map(|(n, p)| (n.to_string(), p)),
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_const_enum_is_a_span() {
+        assert_eq!(
+            visibility("ts", "export const enum Color {\n    Red,\n}\n"),
+            [("Color".to_string(), true)]
+        );
+    }
 
     #[test]
     fn brace_compact_collapses_multiline_ts_imports_without_dangling_lines() {
