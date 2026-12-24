@@ -2357,6 +2357,17 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{path}: {e:?}"));
             assert!(out.contains(name), "{path}: {out}");
         }
+        let err = server
+            .pack(Parameters(McpPackParams {
+                subsystem_id: "all".to_string(),
+                path: Some(tmp.path().to_string_lossy().to_string()),
+                files: Some(vec!["web/[nope/p.ts".to_string()]),
+                ..Default::default()
+            }))
+            .await
+            .expect_err("invalid glob naming no file");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
+        assert!(err.message.contains("Invalid file pattern"), "{err:?}");
     }
 
     #[tokio::test]

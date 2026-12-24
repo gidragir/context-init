@@ -461,6 +461,8 @@ fn cli_pack_takes_existing_paths_with_glob_characters_literally() {
         ("web/[id/p.ts", "by_unclosed"),
         ("web/p1x.ts", "plain_one"),
         ("web/p2x.ts", "plain_two"),
+        // What `web/[id]/p1.ts` would also match if read as a glob.
+        ("web/i/p1.ts", "glob_neighbour"),
     ];
     for (path, name) in files {
         let full = sb.project().join(path);

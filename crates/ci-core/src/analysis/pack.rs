@@ -183,14 +183,22 @@ pub fn pack_subsystem(
     pack_subsystem_with(root, knowledge_dir, index, &req)
 }
 
-/// Compiled `files` filters. A filter selects a file it names literally as well as the files
-/// it matches as a glob, so paths such as `app/[id]/page.tsx` work as typed.
+/// A `files` filter that is not a valid glob and names no indexed file: a caller error.
 #[derive(Debug)]
-pub struct FileMatcher {
+pub struct InvalidFilePattern(String);
+
+impl std::fmt::Display for InvalidFilePattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidFilePattern {}
+
+/// Compiled `files` filters: paths naming indexed files, and globs for everything else.
+struct FileMatcher {
     globs: GlobSet,
     literals: Vec<String>,
-    /// Filters that are not valid globs, with the compile error: usable only literally.
-    invalid: Vec<(String, String)>,
 }
 
 /// True when `literal` is `path` itself or a whole-component suffix of it.
@@ -199,13 +207,8 @@ fn names_path(literal: &str, path: &str) -> bool {
         .is_some_and(|head| head.is_empty() || head.ends_with('/'))
 }
 
-/// Validates `files` filters and compiles them into a matcher. Each filter matches the
-/// full relative path, any path suffix (`**/{pat}`) and the path relative to the subsystem dir.
-/// A filter that is not a valid glob is rejected later, unless it names an indexed file.
-pub fn validate_file_patterns(patterns: &[String]) -> Result<FileMatcher> {
-    let mut builder = GlobSetBuilder::new();
-    let mut literals = Vec::new();
-    let mut invalid = Vec::new();
+/// Rejects `files` filters that are empty or could point outside the project.
+pub fn validate_file_patterns(patterns: &[String]) -> Result<()> {
     for pat in patterns {
         let p = pat.trim();
         if p.is_empty() {
@@ -227,27 +230,42 @@ pub fn validate_file_patterns(patterns: &[String]) -> Result<FileMatcher> {
         if p.split('/').any(|c| c == "..") {
             bail!("File pattern '{p}' must not contain '..'");
         }
-        literals.push(p.to_string());
+    }
+    Ok(())
+}
+
+/// A filter that names an indexed file selects exactly such files, so paths like
+/// `app/[id]/page.tsx` work as typed. Any other filter is a glob matching the full relative
+/// path, any path suffix (`**/{pat}`) and the path relative to the subsystem dir.
+fn compile_file_matcher(patterns: &[String], index: &L0Index) -> Result<FileMatcher> {
+    validate_file_patterns(patterns)?;
+    let mut builder = GlobSetBuilder::new();
+    let mut literals = Vec::new();
+    for pat in patterns {
+        let p = pat.trim();
+        let named = index.subsystems.iter().any(|s| {
+            s.files
+                .iter()
+                .map(|f| &f.path)
+                .chain(&s.key_files)
+                .any(|path| names_path(p, path))
+        });
+        if named {
+            literals.push(p.to_string());
+            continue;
+        }
         for variant in [p.to_string(), format!("**/{p}")] {
-            match GlobBuilder::new(&variant).literal_separator(true).build() {
-                Ok(glob) => {
-                    builder.add(glob);
-                }
-                Err(e) => {
-                    invalid.push((p.to_string(), e.to_string()));
-                    break;
-                }
-            }
+            let glob = GlobBuilder::new(&variant)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| InvalidFilePattern(format!("Invalid file pattern '{p}': {e}")))?;
+            builder.add(glob);
         }
     }
     let globs = builder
         .build()
-        .map_err(|e| anyhow::anyhow!("Invalid file patterns: {e}"))?;
-    Ok(FileMatcher {
-        globs,
-        literals,
-        invalid,
-    })
+        .map_err(|e| InvalidFilePattern(format!("Invalid file patterns: {e}")))?;
+    Ok(FileMatcher { globs, literals })
 }
 
 /// Longest common directory prefix of a subsystem's files (`""` when none).
@@ -330,7 +348,7 @@ pub fn pack_subsystem_with(
     let matcher = if req.files.is_empty() {
         None
     } else {
-        Some(validate_file_patterns(req.files)?)
+        Some(compile_file_matcher(req.files, index)?)
     };
     let wanted = subsystem_id.trim();
     let clean = wanted
@@ -356,21 +374,6 @@ pub fn pack_subsystem_with(
             subsystem_id,
             available.join(", ")
         );
-    }
-
-    if let Some(m) = &matcher {
-        for (pattern, error) in &m.invalid {
-            let named = index.subsystems.iter().any(|s| {
-                s.files
-                    .iter()
-                    .map(|f| &f.path)
-                    .chain(&s.key_files)
-                    .any(|p| names_path(pattern, p))
-            });
-            if !named {
-                bail!("Invalid file pattern '{pattern}': {error}");
-            }
-        }
     }
 
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
