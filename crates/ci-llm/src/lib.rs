@@ -956,6 +956,7 @@ mod tests {
                     schema_error: true,
                     timed_out: false,
                     budget_exceeded: false,
+                    empty_reply: false,
                     tokens_in: estimate_request_tokens(req),
                 }))
             }

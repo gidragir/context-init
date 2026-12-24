@@ -14,7 +14,7 @@ use ci_core::config::{Config, RtkMode, StorageMode, ROLE_NONE};
 use ci_core::openviking::OkfCard;
 use ci_core::storage::{L0Index, SubsystemInfo};
 use ci_core::SummarySource;
-use ci_llm::enrich::{enrich_subsystems, EnrichOutcome};
+use ci_llm::enrich::{enrich_subsystems, EnrichOutcome, FailureReason};
 use ci_llm::{PromptTemplateRegistry, RoleName, RoleRouter};
 
 use crate::handlers::ResolvedProject;
@@ -589,11 +589,23 @@ fn apply_enrichment(
     enrich: EnrichOutcome,
     agents_md: Option<StorageMode>,
 ) -> EnrichOutcome {
-    let EnrichOutcome::Enriched { updates, model } = enrich else {
+    let EnrichOutcome::Enriched {
+        updates,
+        model,
+        missing,
+    } = enrich
+    else {
         return enrich;
     };
+    let asked: Vec<String> = updates
+        .iter()
+        .map(|u| u.id.clone())
+        .chain(missing.iter().cloned())
+        .collect();
     let failed = |e: anyhow::Error| EnrichOutcome::Failed {
         warning: format!("{e:#}"),
+        missing: asked.clone(),
+        reason: FailureReason::Error,
     };
     let index = match L0Index::load_from_file(&knowledge_dir.join("L0_index.json")) {
         Ok(index) => index,
@@ -619,7 +631,11 @@ fn apply_enrichment(
             return failed(e);
         }
     }
-    EnrichOutcome::Enriched { updates, model }
+    EnrichOutcome::Enriched {
+        updates,
+        model,
+        missing,
+    }
 }
 
 #[cfg(test)]

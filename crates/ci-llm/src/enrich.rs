@@ -5,6 +5,7 @@ use ci_core::analysis::generator::SummaryUpdate;
 use ci_core::analysis::ProjectAnalysis;
 use ci_core::storage::SubsystemInfo;
 
+use crate::provider::inspect_execution_error;
 use crate::providers::parse_subsystem_summaries;
 use crate::{
     AgentWorkPackage, PromptTemplateRegistry, PromptVars, RoleExecutionOutcome, RoleName,
@@ -21,12 +22,39 @@ pub enum EnrichOutcome {
     Enriched {
         updates: Vec<SummaryUpdate>,
         model: String,
+        /// Subsystems the model was asked about and left without a summary.
+        missing: Vec<String>,
     },
     /// The role resolved to an `agent` model: the harness must answer this package via
     /// `context_submit`.
     PendingAgent(Box<AgentWorkPackage>),
-    /// The provider chain failed; nothing is to be applied.
-    Failed { warning: String },
+    /// The provider chain failed; nothing is to be applied. `missing` are the subsystems the
+    /// model was asked about.
+    Failed {
+        warning: String,
+        missing: Vec<String>,
+        reason: FailureReason,
+    },
+}
+
+/// Why subsystems were left without a new description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureReason {
+    /// The model answered, but with nothing for them.
+    Empty,
+    /// The provider ran out of its time budget.
+    Timeout,
+    Error,
+}
+
+impl std::fmt::Display for FailureReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "empty",
+            Self::Timeout => "timeout",
+            Self::Error => "error",
+        })
+    }
 }
 
 /// Asks the model chain for `role` to improve subsystem summaries and tags. Returns the
@@ -47,13 +75,21 @@ pub fn enrich_subsystems(
         .json_schema(schema.to_string());
     let req = prompts.to_llm_request(role, &vars);
 
+    let failed = |e: anyhow::Error, reason| EnrichOutcome::Failed {
+        warning: format!("{e:#}"),
+        missing: subsystems.iter().map(|s| s.id.clone()).collect(),
+        reason,
+    };
     let resp = match router.execute(&req, model_override) {
         Ok(RoleExecutionOutcome::Deterministic { .. }) => return EnrichOutcome::Skipped,
         Ok(RoleExecutionOutcome::Completed(resp)) => resp,
         Err(e) => {
-            return EnrichOutcome::Failed {
-                warning: format!("{e:#}"),
-            }
+            let reason = match inspect_execution_error(&e) {
+                Some(m) if m.timed_out => FailureReason::Timeout,
+                Some(m) if m.empty_reply => FailureReason::Empty,
+                _ => FailureReason::Error,
+            };
+            return failed(e, reason);
         }
     };
     if let Some(pkg) = resp.work_package {
@@ -76,15 +112,37 @@ pub fn enrich_subsystems(
                     tags: (!item.tags.is_empty()).then_some(item.tags),
                 });
             }
+            let missing = subsystems
+                .iter()
+                .filter(|s| !updates.iter().any(|u| u.id == s.id))
+                .map(|s| s.id.clone())
+                .collect();
             EnrichOutcome::Enriched {
                 updates,
                 model: resp.alias,
+                missing,
             }
         }
-        Err(e) => EnrichOutcome::Failed {
-            warning: format!("{e:#}"),
-        },
+        Err(e) if resp.content.trim().is_empty() => failed(e, FailureReason::Empty),
+        Err(e) => failed(e, FailureReason::Error),
     }
+}
+
+/// Ids named in a notice; the rest are only counted so the line stays readable.
+const MAX_LISTED_IDS: usize = 20;
+
+/// The "Left without a new description" sentence, `None` when nothing was left out.
+fn left_without(reason: FailureReason, ids: &[String]) -> Option<String> {
+    if ids.is_empty() {
+        return None;
+    }
+    let mut list = ids[..ids.len().min(MAX_LISTED_IDS)].join(", ");
+    if ids.len() > MAX_LISTED_IDS {
+        list.push_str(&format!(" and {} more", ids.len() - MAX_LISTED_IDS));
+    }
+    Some(format!(
+        "Left without a new description ({reason}): {list}."
+    ))
 }
 
 /// One-line CLI notice for an enrichment outcome (`None` when there is nothing to say).
@@ -92,18 +150,40 @@ pub fn enrich_subsystems(
 pub fn cli_outcome_message(outcome: &EnrichOutcome) -> Option<String> {
     match outcome {
         EnrichOutcome::Skipped => None,
-        EnrichOutcome::Enriched { updates, model } => Some(format!(
-            "LLM enrichment ({model}) updated {} subsystem(s).",
-            updates.len()
-        )),
+        EnrichOutcome::Enriched {
+            updates,
+            model,
+            missing,
+        } => {
+            let mut msg = format!(
+                "LLM enrichment ({model}) updated {} subsystem(s).",
+                updates.len()
+            );
+            if let Some(left) = left_without(FailureReason::Empty, missing) {
+                msg.push_str(&format!(" {left}"));
+            }
+            Some(msg)
+        }
         EnrichOutcome::PendingAgent(_) => Some(
             "Model kind \"agent\" is answered by an AI harness over MCP (context_init); \
              the CLI keeps deterministic summaries."
                 .to_string(),
         ),
-        EnrichOutcome::Failed { warning } => Some(format!(
-            "LLM enrichment failed, keeping deterministic summaries: {warning}"
-        )),
+        // The list goes before the cause: a cause can carry a whole raw reply, and a long MCP
+        // reply is cut at its end.
+        EnrichOutcome::Failed {
+            warning,
+            missing,
+            reason,
+        } => {
+            let mut msg = "LLM enrichment failed, keeping deterministic summaries.".to_string();
+            if let Some(left) = left_without(*reason, missing) {
+                msg.push_str(&format!(" {left}"));
+            }
+            let cause = warning.lines().collect::<Vec<_>>().join(" ");
+            msg.push_str(&format!(" Cause: {cause}"));
+            Some(msg)
+        }
     }
 }
 
@@ -262,8 +342,11 @@ mod tests {
                     tags: Some(vec!["rust".to_string()]),
                 }],
                 model: "scripted".to_string(),
+                missing: vec!["api".to_string()],
             }
         );
+        let msg = cli_outcome_message(&out).unwrap();
+        assert!(msg.contains("(empty): api."), "{msg}");
         // The subsystems themselves are never mutated.
         assert_eq!(s, subs());
     }
@@ -274,10 +357,100 @@ mod tests {
         let s = subs();
         let out = enrich_subsystems(&router, &prompts(), RoleName::Init, &analysis(), &s, None);
         assert!(
-            matches!(out, EnrichOutcome::Failed { ref warning } if warning.contains("connection refused")),
+            matches!(out, EnrichOutcome::Failed { ref warning, .. } if warning.contains("connection refused")),
             "{out:?}"
         );
+        let msg = cli_outcome_message(&out).unwrap();
+        assert!(msg.contains("(error): core, api."), "{msg}");
         assert_eq!(s, subs());
+    }
+
+    fn message_for(router: &RoleRouter, subsystems: &[SubsystemInfo]) -> String {
+        let out = enrich_subsystems(
+            router,
+            &prompts(),
+            RoleName::Init,
+            &analysis(),
+            subsystems,
+            None,
+        );
+        cli_outcome_message(&out).unwrap()
+    }
+
+    /// Fails the way a provider over its time budget does, without saying so in the text.
+    struct OverBudget;
+
+    impl LlmProvider for OverBudget {
+        fn complete(&self, _req: &LlmRequest) -> anyhow::Result<LlmResponse> {
+            Err(anyhow::Error::new(crate::LlmExecutionError {
+                message: "deadline exceeded".to_string(),
+                retries: 0,
+                schema_error: false,
+                timed_out: true,
+                budget_exceeded: false,
+                empty_reply: false,
+                tokens_in: 1,
+            })
+            .context("provider call"))
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+        fn kind(&self) -> ModelKind {
+            ModelKind::Command
+        }
+        fn alias(&self) -> &str {
+            "scripted"
+        }
+    }
+
+    #[test]
+    fn enrich_reason_timeout_comes_from_error_metadata() {
+        let mut router = router_with(Ok(""));
+        router.register_provider("scripted", OverBudget);
+        let msg = message_for(&router, &subs());
+        assert!(msg.contains("(timeout): core, api."), "{msg}");
+    }
+
+    #[test]
+    fn enrich_reason_ignores_the_word_timeout_in_an_error() {
+        let router = router_with(Err("unknown field `timeout_ms`"));
+        let msg = message_for(&router, &subs());
+        assert!(msg.contains("(error): core, api."), "{msg}");
+    }
+
+    #[test]
+    fn enrich_reason_blank_reply_is_empty() {
+        let msg = message_for(&router_with(Ok(" \n ")), &subs());
+        assert!(msg.contains("(empty): core, api."), "{msg}");
+        let msg = message_for(&router_with(Ok("not json")), &subs());
+        assert!(msg.contains("(error): core, api."), "{msg}");
+    }
+
+    #[test]
+    fn enrich_message_lists_at_most_twenty_ids_before_the_cause() {
+        let many: Vec<SubsystemInfo> = (0..23)
+            .map(|i| SubsystemInfo {
+                id: format!("s{i:02}"),
+                ..subs().remove(0)
+            })
+            .collect();
+        let ids: Vec<&str> = many.iter().take(20).map(|s| s.id.as_str()).collect();
+        let listed = format!(
+            "Left without a new description (error): {} and 3 more.",
+            ids.join(", ")
+        );
+        let msg = message_for(&router_with(Err("boom\nraw reply")), &many);
+        assert!(
+            msg.starts_with(&format!(
+                "LLM enrichment failed, keeping deterministic summaries. {listed} Cause: "
+            )),
+            "{msg}"
+        );
+        assert!(
+            !msg.contains('\n') && msg.ends_with("boom raw reply"),
+            "{msg}"
+        );
     }
 
     #[test]

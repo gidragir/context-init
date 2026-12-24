@@ -919,6 +919,7 @@
       ],
       "key_symbols": [
         "pub enum EnrichOutcome",
+        "pub enum FailureReason",
         "pub fn enrich_subsystems(router: &RoleRouter, prompts: &PromptTemplateRegistry, role: RoleName, analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], model_override: Option<&str>, ) -> EnrichOutcome",
         "pub fn cli_outcome_message(outcome: &EnrichOutcome) -> Option<String>"
       ],
@@ -1778,6 +1779,6 @@
   ],
   "generator": {
     "version": "0.7.0",
-    "build": "44884c3-dirty"
+    "build": "f65771d-dirty"
   }
 }

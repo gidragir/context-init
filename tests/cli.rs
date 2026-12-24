@@ -2685,3 +2685,35 @@ fn cli_update_updates_agents_md_when_touch_agents_md_is_true_unless_no_agents_md
     assert!(after.contains("context_get_subsystems"), "{after}");
     assert!(after.contains("# Project Rules"), "{after}");
 }
+
+/// Both init and update must say which subsystems a failing model left undescribed.
+#[test]
+fn cli_failing_model_names_subsystems_left_without_description() {
+    let sb = Sandbox::new("left_without");
+    sb.write_fixture();
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "[models.bad]\nkind = \"command\"\ncommand = [\"false\"]\n\n[roles]\ninit = [\"bad\"]\nupdate = [\"bad\"]\n",
+    )
+    .unwrap();
+    let git = |args: &[&str]| sb.git_in(&sb.project(), args);
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "source"]);
+
+    let init = sb.run(&["init", "."]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let err = stderr(&init);
+    assert!(err.contains("(error): "), "{err}");
+    for id in ["api", "engine", "store"] {
+        assert!(err.contains(id), "{id} not in {err}");
+    }
+
+    fs::create_dir_all(sb.project().join("src/extra")).unwrap();
+    fs::write(sb.project().join("src/extra/mod.rs"), "pub fn extra() {}\n").unwrap();
+    git(&["add", "."]);
+    let update = sb.run(&["update", "."]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    let err = stderr(&update);
+    assert!(err.contains("(error): ") && err.contains("extra"), "{err}");
+}

@@ -1,8 +1,8 @@
 //! Provider decorators: `RetryDecorator`, `TimeoutDecorator`, `TokenBudgetDecorator`, and `TelemetryDecorator` (D13, D29).
 
 use crate::provider::{
-    estimate_request_tokens, estimate_tokens, inspect_execution_error, LlmExecutionError,
-    LlmProvider, LlmRequest, LlmResponse, ProviderCapabilities, RoleName,
+    estimate_request_tokens, estimate_tokens, execution_error_of, inspect_execution_error,
+    LlmExecutionError, LlmProvider, LlmRequest, LlmResponse, ProviderCapabilities, RoleName,
 };
 use anyhow::Result;
 use ci_core::config::ModelKind;
@@ -64,23 +64,8 @@ impl LlmProvider for RetryDecorator {
                     }
 
                     if attempt >= self.max_retries {
-                        let (prev_retries, schema_error, timed_out, budget_exceeded, tokens_in) =
-                            if let Some(meta) = inspect_execution_error(&err) {
-                                (
-                                    meta.retries,
-                                    meta.schema_error,
-                                    meta.timed_out,
-                                    meta.budget_exceeded,
-                                    meta.tokens_in,
-                                )
-                            } else {
-                                let msg_lower = err.to_string().to_ascii_lowercase();
-                                let is_schema = msg_lower.contains("schema")
-                                    || msg_lower.contains("invalid json");
-                                (0, is_schema, false, false, estimate_request_tokens(req))
-                            };
-
-                        let total_retries = prev_retries.saturating_add(attempt);
+                        let meta = execution_error_of(&err, req);
+                        let total_retries = meta.retries.saturating_add(attempt);
                         return Err(anyhow::Error::new(LlmExecutionError {
                             message: format!(
                                 "Provider '{}' failed after {} retries: {}",
@@ -89,10 +74,7 @@ impl LlmProvider for RetryDecorator {
                                 err
                             ),
                             retries: total_retries,
-                            schema_error,
-                            timed_out,
-                            budget_exceeded,
-                            tokens_in,
+                            ..meta
                         }));
                     }
 
@@ -168,6 +150,7 @@ impl LlmProvider for TimeoutDecorator {
                 schema_error: false,
                 timed_out: true,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in: estimate_request_tokens(req),
             }));
         }
@@ -198,6 +181,7 @@ impl LlmProvider for TimeoutDecorator {
                         schema_error: false,
                         timed_out: true,
                         budget_exceeded: false,
+                        empty_reply: false,
                         tokens_in: if resp.tokens_in > 0 {
                             resp.tokens_in
                         } else {
@@ -225,6 +209,7 @@ impl LlmProvider for TimeoutDecorator {
                         schema_error: false,
                         timed_out: true,
                         budget_exceeded: false,
+                        empty_reply: false,
                         tokens_in: estimate_request_tokens(req),
                     }));
                 }
@@ -240,6 +225,7 @@ impl LlmProvider for TimeoutDecorator {
                 schema_error: false,
                 timed_out: true,
                 budget_exceeded: false,
+                empty_reply: false,
                 tokens_in: estimate_request_tokens(req),
             })),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -255,6 +241,7 @@ impl LlmProvider for TimeoutDecorator {
                     schema_error: false,
                     timed_out,
                     budget_exceeded: false,
+                    empty_reply: false,
                     tokens_in: estimate_request_tokens(req),
                 }))
             }
@@ -323,6 +310,7 @@ impl LlmProvider for TokenBudgetDecorator {
                     schema_error: false,
                     timed_out: false,
                     budget_exceeded: true,
+                    empty_reply: false,
                     tokens_in,
                 }));
             }
@@ -484,25 +472,18 @@ impl LlmProvider for TelemetryDecorator {
             }
             Err(err) => {
                 let elapsed_ms = start.elapsed().as_millis() as u64;
-                let (retries, schema_error, tokens_in) =
-                    if let Some(meta) = inspect_execution_error(&err) {
-                        (meta.retries, meta.schema_error, meta.tokens_in)
-                    } else {
-                        let msg = err.to_string().to_ascii_lowercase();
-                        let is_schema = msg.contains("schema") || msg.contains("invalid json");
-                        (0, is_schema, estimate_request_tokens(req))
-                    };
+                let meta = execution_error_of(&err, req);
 
                 let record = LlmTelemetryRecord {
                     model_alias: self.inner.alias().to_string(),
                     provider_kind: self.inner.kind(),
                     role: req.role,
-                    tokens_in,
+                    tokens_in: meta.tokens_in,
                     tokens_out: 0,
                     latency_ms: elapsed_ms,
                     fallback_used: self.fallback_used,
-                    schema_error,
-                    retries,
+                    schema_error: meta.schema_error,
+                    retries: meta.retries,
                     success: false,
                 };
                 self.emit_telemetry(record);
