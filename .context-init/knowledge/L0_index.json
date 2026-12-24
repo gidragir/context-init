@@ -67,12 +67,12 @@
         }
       ],
       "key_symbols": [
-        "pub const VERSION: &str = env !(\"CARGO_PKG_VERSION\")",
-        "pub const BUILD: &str = env !(\"CONTEXT_INIT_BUILD\")",
+        "pub const VERSION: &str",
+        "pub const BUILD: &str",
         "pub fn crate_info() -> &'static str",
         "pub fn count_tokens(text: &str) -> usize"
       ],
-      "symbols_digest": "46170460af938661",
+      "symbols_digest": "b0775ab985db4382",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -122,18 +122,18 @@
         }
       ],
       "key_symbols": [
-        "pub const REPO_KNOWLEDGE_DIR: &str = \".context-init/knowledge\"",
+        "pub const REPO_KNOWLEDGE_DIR: &str",
         "pub fn repo_knowledge_subpath(norm: &str) -> Option<&str>",
         "pub fn resolve_knowledge_dir(root: &Path, mode: StorageMode, central_kb: &Path) -> PathBuf",
         "pub fn canonical_file_ext(rel_path: &str) -> Option<String>",
         "pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo>",
         "pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str])",
         "pub fn subsystem_tokens_cached(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> usize",
-        "pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6] = [\"Основная логика и компоненты проекта\", \"Тесты для `\", \"Тесты проекта\", \"Подсистема `\", \"Модуль и компоненты директории `\", \"Модуль-файл `\", ]",
+        "pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6]",
         "pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize",
         "pub struct DiscoveredModule"
       ],
-      "symbols_digest": "0cc1c48c422a65c7",
+      "symbols_digest": "475fcfc991f8f883",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "llm",
@@ -158,8 +158,8 @@
         }
       ],
       "key_symbols": [
-        "pub const METRICS_CACHE_FILE: &str = \"metrics_v1.json\"",
-        "pub const RACY_WINDOW_NANOS: u64 = 2_000_000_000",
+        "pub const METRICS_CACHE_FILE: &str",
+        "pub const RACY_WINDOW_NANOS: u64",
         "pub struct FileMetrics",
         "pub struct CachedFileEntry",
         "pub fn sha256_hex(bytes: &[u8]) -> String",
@@ -167,7 +167,7 @@
         "pub struct DiskMetricsCache",
         "pub struct AnalyzedFileCache"
       ],
-      "symbols_digest": "f42423e5484aeb21",
+      "symbols_digest": "e67c3340be72f371",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -196,18 +196,18 @@
         }
       ],
       "key_symbols": [
-        "pub(crate) const IGNORED_DIRS: &[&str] = &[\".git\", \".agents\", \".context-init\", \".gemini\", \"node_modules\", \"target\", \"dist\", \"build\", \"gradle\", \".gradle\", \".idea\", \".vscode\", \".cargo\", \"vendor\", \"__pycache__\", \".venv\", \"venv\", \".next\", \".nuxt\", \".turbo\", \".cache\", \"coverage\", \".mypy_cache\", \".pytest_cache\", \".ruff_cache\", \".vault\", \"out\", \".svelte-kit\", \".astro\", \".parcel-cache\", \".agent\", \".claude\", \".cursor\", \".windsurf\", \".github\", \".changeset\", \".deploy\", \".impeccable\", \".ipynb_checkpoints\", \".Trash-1000\", \".cargo-cache\", \".pnpm-store\", \".sccache\", \".uv-cache\", ]",
-        "pub const SOURCE_CODE_EXTENSIONS: &[&str] = &[\"rs\", \"py\", \"ts\", \"tsx\", \"js\", \"jsx\", \"mjs\", \"cjs\", \"mts\", \"cts\", \"astro\", \"vue\", \"svelte\", \"go\", \"bsl\", \"os\", \"mdo\", \"java\", \"kt\", \"kts\", \"cs\", \"c\", \"cpp\", \"h\", \"hpp\", \"sh\", \"bash\", \"zsh\", \"fish\", \"ps1\", \"psm1\", \"lua\", \"nu\", \"sql\", \"prisma\", \"graphql\", \"proto\", \"css\", \"scss\", ]",
-        "pub const CONFIG_AND_DOC_EXTENSIONS: &[&str] = &[\"toml\", \"yaml\", \"yml\", \"json\", \"xml\", \"md\", \"mdc\", \"kdl\", \"just\", ]",
-        "pub const CODE_EXTENSIONS: &[&str] = &[\"rs\", \"py\", \"ts\", \"tsx\", \"js\", \"jsx\", \"mjs\", \"cjs\", \"mts\", \"cts\", \"astro\", \"vue\", \"svelte\", \"go\", \"bsl\", \"os\", \"mdo\", \"java\", \"kt\", \"kts\", \"cs\", \"c\", \"cpp\", \"h\", \"hpp\", \"sh\", \"bash\", \"zsh\", \"fish\", \"ps1\", \"psm1\", \"lua\", \"nu\", \"sql\", \"prisma\", \"graphql\", \"proto\", \"css\", \"scss\", \"toml\", \"yaml\", \"yml\", \"json\", \"xml\", \"md\", \"mdc\", \"kdl\", \"just\", ]",
-        "pub const MIN_SINGLE_FILE_SUBSYSTEM_TOKENS: usize = 1_000",
+        "pub(crate) const IGNORED_DIRS: &[&str]",
+        "pub const SOURCE_CODE_EXTENSIONS: &[&str]",
+        "pub const CONFIG_AND_DOC_EXTENSIONS: &[&str]",
+        "pub const CODE_EXTENSIONS: &[&str]",
+        "pub const MIN_SINGLE_FILE_SUBSYSTEM_TOKENS: usize",
         "pub fn estimate_tokens_fast(text: &str) -> usize",
         "pub struct AnalyzeOptions",
         "pub fn analyze_project(root: &Path, deep: bool, with_rtk: bool) -> Result<ProjectAnalysis>",
         "pub fn analyze_project_with(root: &Path, opts: &AnalyzeOptions) -> Result<ProjectAnalysis>",
         "pub fn analyze_project_with_cache(root: &Path, opts: &AnalyzeOptions, metrics_cache_dir: Option<&Path>, ) -> Result<ProjectAnalysis>"
       ],
-      "symbols_digest": "a2fcc84796d2e1d6",
+      "symbols_digest": "046ef56b39a19994",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -325,7 +325,7 @@
         "pub(crate) fn commit_files(files: &[(std :: path :: PathBuf, String)]) -> Result<()>",
         "pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>"
       ],
-      "symbols_digest": "9a351014dabf4738",
+      "symbols_digest": "7970e036be1cb84b",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -333,25 +333,30 @@
     {
       "id": "crates_ci-core_analysis_lang",
       "name": "Ci Core Analysis Lang",
-      "summary": "Модуль языковых адаптеров для анализа кода в ci-core, включая Rust, Python и другие.",
+      "summary": "Языковые адаптеры ci-core: символы, публичные сигнатуры и сжатие кода для Rust, Python, BSL и языков со скобками; разбор метаданных `.mdo`.",
       "l1_path": "subsystems/crates_ci-core_analysis_lang.md",
       "tags": [
-        "Rust (Cargo)",
-        "crates_ci-core_analysis_lang"
+        "analysis",
+        "language",
+        "rust"
       ],
       "entrypoints": [
         "crates/ci-core/src/analysis/lang/mod.rs"
       ],
       "key_files": [
         "crates/ci-core/src/analysis/lang/bsl.rs",
+        "crates/ci-core/src/analysis/lang/mdo.rs",
         "crates/ci-core/src/analysis/lang/mod.rs",
         "crates/ci-core/src/analysis/lang/python.rs",
-        "crates/ci-core/src/analysis/lang/rust.rs",
-        "crates/ci-core/src/analysis/lang/values.rs"
+        "crates/ci-core/src/analysis/lang/rust.rs"
       ],
       "files": [
         {
           "path": "crates/ci-core/src/analysis/lang/bsl.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/lang/mdo.rs",
           "is_entrypoint": false
         },
         {
@@ -365,15 +370,11 @@
         {
           "path": "crates/ci-core/src/analysis/lang/rust.rs",
           "is_entrypoint": false
-        },
-        {
-          "path": "crates/ci-core/src/analysis/lang/values.rs",
-          "is_entrypoint": false
         }
       ],
       "key_symbols": [
-        "pub const ELIDED_BODY: &str = \"⋮----\"",
-        "pub const INLINE_ELIDED: &str = \"⋮\"",
+        "pub const ELIDED_BODY: &str",
+        "pub const INLINE_ELIDED: &str",
         "pub struct SymbolSpan",
         "pub trait LanguageAdapter",
         "pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String>",
@@ -381,9 +382,9 @@
         "pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>",
         "pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>",
         "pub struct BslAdapter",
-        "pub struct PythonAdapter"
+        "pub struct MdoObject"
       ],
-      "symbols_digest": "7b26779048ba7cc1",
+      "symbols_digest": "bca0a3ddb2df43f9",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -408,9 +409,10 @@
         }
       ],
       "key_symbols": [
-        "pub struct BraceLangAdapter"
+        "pub struct BraceLangAdapter",
+        "pub(crate) fn cut_value(signature: &mut String, ext: &str)"
       ],
-      "symbols_digest": "5a327ad30f450cc8",
+      "symbols_digest": "ed2408a5322b89ec",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "llm",
@@ -437,41 +439,43 @@
       "key_symbols": [
         "pub struct KotlinAdapter"
       ],
-      "symbols_digest": "0f5868eea6ed318d",
+      "symbols_digest": "eba88e7681d81306",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "heuristic"
     },
     {
-      "id": "crates_ci-core_analysis_lang_mdo",
-      "name": "Ci Core Analysis Lang Mdo",
-      "summary": "Модуль-файл `crates/ci-core/src/analysis/lang/mdo.rs`",
-      "l1_path": "subsystems/crates_ci-core_analysis_lang_mdo.md",
+      "id": "crates_ci-core_analysis_lang_members",
+      "name": "Ci Core Analysis Lang Members",
+      "summary": "Сканер объявлений, которые адаптеры не отдают отдельными символами: полей, членов интерфейсов, вариантов перечислений, констант, переменных и реэкспортов. Его читают поиск и отпечаток для `check`; `pack --toc` не читает.",
+      "l1_path": "subsystems/crates_ci-core_analysis_lang_members.md",
       "tags": [
-        "Rust (Cargo)",
-        "crates_ci-core_analysis_lang_mdo"
+        "analysis",
+        "members",
+        "rust"
       ],
       "key_files": [
-        "crates/ci-core/src/analysis/lang/mdo.rs"
+        "crates/ci-core/src/analysis/lang/members.rs"
       ],
       "files": [
         {
-          "path": "crates/ci-core/src/analysis/lang/mdo.rs",
+          "path": "crates/ci-core/src/analysis/lang/members.rs",
           "is_entrypoint": false
         }
       ],
       "key_symbols": [
-        "pub struct MdoObject",
-        "pub fn parse_mdo_xml(xml: &str) -> Result<MdoObject>",
-        "pub fn semantic_diff(old: Option<&MdoObject>, new: &MdoObject) -> Vec<String>",
-        "pub fn render_mdo_l2_card(obj: &MdoObject) -> String",
-        "pub(crate) fn discover_mdo_subsystems(root: &Path, files: &[String]) -> Vec<DiscoveredModule>",
-        "pub fn find_object_card(root: &Path, scope: &ScopeConfig, id: &str) -> Result<Option<String>>"
+        "pub(crate) struct Member",
+        "pub(crate) const MEMBER: &str",
+        "pub(super) const NAMESPACE: &str",
+        "pub(super) const SCRIPT_EXTENSIONS: &str",
+        "pub(super) struct Nesting",
+        "pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Member>"
       ],
-      "symbols_digest": "6f4afe71c4ea0ddc",
+      "symbols_digest": "74c15cdff0806b85",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
-      "summary_source": "heuristic"
+      "summary_source": "llm",
+      "summary_model": "local"
     },
     {
       "id": "crates_ci-core_analysis_lang_text",
@@ -496,14 +500,14 @@
         "pub(crate) struct Flavor",
         "pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String>",
         "pub(crate) fn blank_comments(source: &str, f: Flavor) -> String",
+        "pub(super) fn blank(source: &str, f: Flavor, keep_literals: bool) -> String",
         "pub(crate) struct LineRules",
         "pub(crate) fn go_private(t: &str) -> bool",
         "pub(crate) fn apply_options(text: &str, opts: &CompressOptions, rules: &LineRules) -> String",
         "pub(crate) type DetectFn<'a> = &'a dyn Fn(&str, Option<&'static str>) -> Option<(&'static str, bool)>",
-        "pub(crate) struct SpanRules<'a>",
-        "pub(crate) fn is_assign(chars: &[char], k: usize) -> bool"
+        "pub(crate) struct SpanRules<'a>"
       ],
-      "symbols_digest": "e82ff0ae349a77ae",
+      "symbols_digest": "b15b5f1ab3cb33da",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "heuristic"
@@ -538,7 +542,7 @@
         "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>",
         "pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool"
       ],
-      "symbols_digest": "ea57e0541fc63182",
+      "symbols_digest": "62c02444b29dc68d",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -568,7 +572,7 @@
         "pub(crate) fn project_file_in_conflict(root: &Path, rel: &str) -> bool",
         "pub fn card_in_conflict(root: &Path, knowledge_dir: &Path, id: &str) -> bool"
       ],
-      "symbols_digest": "17f8265d252063c4",
+      "symbols_digest": "50e044d25071474d",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -593,8 +597,8 @@
         }
       ],
       "key_symbols": [
-        "pub const KNOWN_BINARY_EXTENSIONS: &[&str] = &[\"exe\", \"dll\", \"so\", \"dylib\", \"msi\", \"cab\", \"zip\", \"tar\", \"gz\", \"7z\", \"rar\", \"png\", \"jpg\", \"jpeg\", \"gif\", \"webp\", \"ico\", \"icns\", \"pdf\", \"woff\", \"woff2\", \"ttf\", \"otf\", \"eot\", \"mp3\", \"mp4\", \"wav\", \"ogg\", \"wasm\", \"pyc\", \"class\", \"jar\", \"db\", \"sqlite\", \"sqlite3\", \"cf\", \"epf\", \"erf\", \"bin\", \"pack\", \"idx\", ]",
-        "pub(crate) const BINARY_SNIFF_BYTES: usize = 8192",
+        "pub const KNOWN_BINARY_EXTENSIONS: &[&str]",
+        "pub(crate) const BINARY_SNIFF_BYTES: usize",
         "pub fn is_likely_binary(path: &Path) -> bool",
         "pub(crate) fn has_binary_extension(path: &Path) -> bool",
         "pub(crate) fn header_is_binary(header: &[u8]) -> bool",
@@ -604,7 +608,7 @@
         "pub struct ScanReport",
         "pub fn scan_project(root: &Path, scope: &ScopeConfig) -> Result<ScanReport>"
       ],
-      "symbols_digest": "2bdbc81bda45897b",
+      "symbols_digest": "ff2dbcf3869f13e5",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -628,16 +632,16 @@
         }
       ],
       "key_symbols": [
-        "pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str] = &[\".git\", \".context-init\", \"node_modules\", \"target\", \".venv\", \"venv\", \".cache\", \".worktrees\", \".claude/worktrees\", ]",
-        "pub const IGNORED_LOCK_AND_ARTIFACT_FILES: &[&str] = &[\"Cargo.lock\", \"pnpm-lock.yaml\", \"package-lock.json\", \"yarn.lock\", \"bun.lock\", \"bun.lockb\", \"uv.lock\", \"poetry.lock\", \"Pipfile.lock\", \"composer.lock\", \"Gemfile.lock\", \"flake.lock\", \"skills-lock.json\", \"lazy-lock.json\", ]",
-        "pub const IGNORED_FILE_SUFFIXES: &[&str] = &[\".tsbuildinfo\", \".min.js\", \".min.css\", \".bundle.js\", \".js.map\", \".css.map\", \".d.ts.map\", ]",
+        "pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str]",
+        "pub const IGNORED_LOCK_AND_ARTIFACT_FILES: &[&str]",
+        "pub const IGNORED_FILE_SUFFIXES: &[&str]",
         "pub fn is_ignored_filename(name: &str) -> bool",
         "pub(crate) fn include_allows_dir_traversal(rel_dir: &str, patterns: &[String]) -> bool",
         "pub fn validate_scope(scope: &ScopeConfig) -> Result<()>",
         "pub struct TrackedFiles",
         "pub struct ScopeFilter"
       ],
-      "symbols_digest": "576b797b278914bd",
+      "symbols_digest": "48262b074c06699b",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -666,7 +670,7 @@
         "pub struct TaskDigestRequest<'a>",
         "pub fn build_task_digest(root: &Path, git: &dyn GitBackend, index: Option<&L0Index>, req: &TaskDigestRequest, ) -> Result<String>"
       ],
-      "symbols_digest": "0f015d62d28a9d5e",
+      "symbols_digest": "c641de3bbe024afd",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -691,18 +695,18 @@
         }
       ],
       "key_symbols": [
-        "pub const DEFAULT_LANGUAGE: &str = \"ru\"",
-        "pub const DEFAULT_MAX_RESPONSE_TOKENS: usize = 4000",
-        "pub const DEFAULT_SPLIT_THRESHOLD_TOKENS: usize = 15_000",
-        "pub const MIN_RESPONSE_TOKENS: usize = 64",
-        "pub const ROLE_NONE: &str = \"none\"",
+        "pub const DEFAULT_LANGUAGE: &str",
+        "pub const DEFAULT_MAX_RESPONSE_TOKENS: usize",
+        "pub const DEFAULT_SPLIT_THRESHOLD_TOKENS: usize",
+        "pub const MIN_RESPONSE_TOKENS: usize",
+        "pub const ROLE_NONE: &str",
         "pub struct StoragePaths",
         "pub enum RtkMode",
         "pub enum StorageMode",
         "pub fn is_binary_available(bin_name: &str) -> bool",
         "pub fn is_binary_available_in_path(bin_name: &str, path_var: Option<&OsStr>) -> bool"
       ],
-      "symbols_digest": "ed0eab6d20dc1d18",
+      "symbols_digest": "6b9b3c622cb487e6",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -737,7 +741,7 @@
         "pub fn resolve_common_git_dir(git_dir: &Path) -> PathBuf",
         "pub fn main_checkout_dir_name(repo_root: &Path) -> Option<String>"
       ],
-      "symbols_digest": "ca68bcd53ef8d148",
+      "symbols_digest": "5192d75a6af8fd36",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -761,7 +765,7 @@
         }
       ],
       "key_symbols": [
-        "pub const L0_ABSTRACT_MAX_CHARS: usize = 256",
+        "pub const L0_ABSTRACT_MAX_CHARS: usize",
         "pub struct CardSource",
         "pub struct CardGeneratedBy",
         "pub struct CardFreshness",
@@ -771,7 +775,7 @@
         "pub fn extract_l0_abstract_with_limit(markdown: &str, max_chars: usize) -> String",
         "pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String"
       ],
-      "symbols_digest": "07844bad7f9f25f6",
+      "symbols_digest": "f8a32cdf8a6fca8a",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -799,7 +803,7 @@
         "pub trait Retriever",
         "pub struct Bm25Retriever"
       ],
-      "symbols_digest": "9638cc1b4357ecde",
+      "symbols_digest": "fa740650385c7f12",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -823,7 +827,7 @@
         }
       ],
       "key_symbols": [
-        "pub const CURRENT_L0_SCHEMA_VERSION: u32 = 4",
+        "pub const CURRENT_L0_SCHEMA_VERSION: u32",
         "pub fn normalize_path(path: impl AsRef<Path>) -> String",
         "pub fn normalize_path_str(raw: &str) -> String",
         "pub fn normalize_line_endings(text: &str) -> String",
@@ -834,7 +838,7 @@
         "pub struct SubsystemFile",
         "pub enum SummarySource"
       ],
-      "symbols_digest": "f8904911050c97db",
+      "symbols_digest": "ac8b48e36d10161e",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -863,7 +867,7 @@
         }
       ],
       "key_symbols": [
-        "pub const TELEMETRY_SCHEMA_VERSION: u32 = 2",
+        "pub const TELEMETRY_SCHEMA_VERSION: u32",
         "pub struct OperationalSignal",
         "pub enum Channel",
         "pub struct CallContext",
@@ -874,7 +878,7 @@
         "pub struct TelemetryScope",
         "pub struct EfficiencySignal"
       ],
-      "symbols_digest": "2b6937e7de8ddebf",
+      "symbols_digest": "cd04c9b017e441c5",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -912,7 +916,7 @@
         }
       ],
       "key_symbols": [
-        "pub const VERSION: &str = env !(\"CARGO_PKG_VERSION\")",
+        "pub const VERSION: &str",
         "pub fn crate_info() -> String",
         "pub type RoleName = RoleKind",
         "pub struct AgentWorkPackage",
@@ -923,7 +927,7 @@
         "pub trait LlmProvider",
         "pub struct LlmExecutionError"
       ],
-      "symbols_digest": "75b43468014b93e3",
+      "symbols_digest": "ee20d3d0a0cd4ddb",
       "test_command": "rtk cargo test -p ci-llm",
       "summary_source": "heuristic"
     },
@@ -952,7 +956,7 @@
         "pub struct LlmTelemetryRecord",
         "pub struct TelemetryDecorator"
       ],
-      "symbols_digest": "1cd2e30b6b73e8e1",
+      "symbols_digest": "a535f8e9c733372c",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -981,7 +985,7 @@
         "pub fn enrich_subsystems(router: &RoleRouter, prompts: &PromptTemplateRegistry, role: RoleName, analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], model_override: Option<&str>, ) -> EnrichOutcome",
         "pub fn cli_outcome_message(outcome: &EnrichOutcome) -> Option<String>"
       ],
-      "symbols_digest": "bbc24abdad3a10e7",
+      "symbols_digest": "ab5d9fbf90b7ecef",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1012,7 +1016,7 @@
         "pub struct PromptTemplateRegistry",
         "pub fn language_instruction(language: &str) -> String"
       ],
-      "symbols_digest": "6e207094faf9224e",
+      "symbols_digest": "ad8bcd44be5ef19c",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1036,8 +1040,8 @@
         }
       ],
       "key_symbols": [
-        "pub const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 60_000",
-        "pub const DEFAULT_HEALTHCHECK_TIMEOUT_MS: u64 = 1_500",
+        "pub const DEFAULT_PROVIDER_TIMEOUT_MS: u64",
+        "pub const DEFAULT_HEALTHCHECK_TIMEOUT_MS: u64",
         "pub struct SubsystemAiSummary",
         "pub fn parse_subsystem_summaries(raw: &str) -> Result<Vec<SubsystemAiSummary>>",
         "pub fn is_ollama_online(endpoint: &str, timeout_ms: Option<u64>) -> bool",
@@ -1047,7 +1051,7 @@
         "pub fn validate_agent_submission(package: &AgentWorkPackage, submission: &Value, ) -> Result<ValidatedAgentOutput>",
         "pub struct ExtensionPointError"
       ],
-      "symbols_digest": "80d3bf8ea7810abc",
+      "symbols_digest": "3b04765e5cc1fa8f",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1074,7 +1078,7 @@
         "pub enum RoleExecutionOutcome",
         "pub struct RoleRouter"
       ],
-      "symbols_digest": "29b3daf29e98ed2c",
+      "symbols_digest": "6b098460736ebee4",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1103,7 +1107,7 @@
         "pub fn validate_json_schema(schema: &Value, instance: &Value) -> Result<()>",
         "pub fn default_role_json_schema(role: RoleName) -> Value"
       ],
-      "symbols_digest": "67c5070ea3620c50",
+      "symbols_digest": "74db6d339b4662b1",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1136,10 +1140,10 @@
         }
       ],
       "key_symbols": [
-        "pub const VERSION: &str = env !(\"CARGO_PKG_VERSION\")",
+        "pub const VERSION: &str",
         "pub fn crate_info() -> String"
       ],
-      "symbols_digest": "853c875497decd55",
+      "symbols_digest": "972f9c86e2a71de1",
       "test_command": "rtk cargo test -p ci-mcp",
       "summary_source": "heuristic"
     },
@@ -1162,15 +1166,15 @@
         }
       ],
       "key_symbols": [
-        "pub const PACK_ALL_MAX_PAGES: usize = 5",
+        "pub const PACK_ALL_MAX_PAGES: usize",
         "pub struct ResolvedProject",
-        "pub const DEFAULT_SEARCH_TOP_K: usize = 10",
+        "pub const DEFAULT_SEARCH_TOP_K: usize",
         "pub struct HandlerReply",
         "pub struct SubmitReply",
         "pub struct ContextHandler",
         "pub struct PackHandlerParams<'a>"
       ],
-      "symbols_digest": "a9a373fd1925f70f",
+      "symbols_digest": "98450a5213123517",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1205,7 +1209,7 @@
         "pub fn format_footer(truncated: bool, next_cursor: Option<&str>, stale: bool, tokens: usize, ) -> String",
         "pub struct FooterExtras<'a>"
       ],
-      "symbols_digest": "1dff8e29f6988a17",
+      "symbols_digest": "dd8617c534d8e3bc",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1240,7 +1244,7 @@
         "pub fn stale_subsystem_ids(project: &ResolvedProject) -> Result<BTreeSet<String>>",
         "pub fn validate_model_override(config: &Config, model_override: Option<&str>) -> Result<()>"
       ],
-      "symbols_digest": "819e751c2314a5b7",
+      "symbols_digest": "5f5cf82dd40f1e87",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1269,7 +1273,7 @@
         "pub fn roots_to_paths(roots: &[Root]) -> Vec<PathBuf>",
         "pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()>"
       ],
-      "symbols_digest": "e7872687ae18a15e",
+      "symbols_digest": "fb25ea7b69855fe1",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1304,7 +1308,7 @@
         "pub struct McpFeedbackParams",
         "pub struct FeedbackResult"
       ],
-      "symbols_digest": "3edaa91a3dba9549",
+      "symbols_digest": "bd6f2be433a56f5d",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1652,7 +1656,7 @@
         "def audit_antigravity(dirs: Iterable[Path]) -> Tuple[int, Counter]",
         "def format_json_output( claude_results: Dict[str, Dict[str, Dict[str, int]]], ag_dbs: int, ag_tools: Counter, ) -> str"
       ],
-      "symbols_digest": "f0296e089279b792",
+      "symbols_digest": "9c8dc77c4db4f2b6",
       "summary_source": "heuristic"
     },
     {
@@ -1772,7 +1776,7 @@
         "pub fn run(global: &GlobalArgs, args: &ConfigArgs) -> Result<ExitCode>",
         "pub struct FeedbackArgs"
       ],
-      "symbols_digest": "17ced6c2d20b8e41",
+      "symbols_digest": "65a170cf9c83e7c2",
       "summary_source": "heuristic"
     },
     {
@@ -1800,7 +1804,7 @@
         "pub enum HookHarness",
         "pub fn run(args: &HookArgs) -> Result<ExitCode>"
       ],
-      "symbols_digest": "be51f6f6d9a9d3c9",
+      "symbols_digest": "1ab5ffb8bec8c5da",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -1829,7 +1833,7 @@
         "pub fn apply_cli_budget(levels: &[BudgetLevel], budget: &CliBudget<'_>, query: &[&str], render: &mut dyn FnMut(&BudgetLevel) -> Result<String>, ) -> Result<String>",
         "pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode>"
       ],
-      "symbols_digest": "1c1a58947ff25ef2",
+      "symbols_digest": "c7a3454c59681147",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -1886,7 +1890,7 @@
         "pub enum ConfigFormat",
         "pub enum RuleTarget"
       ],
-      "symbols_digest": "3fd295399077857d",
+      "symbols_digest": "12dcd62a90d0cb22",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -1930,7 +1934,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.8.0",
-    "build": "34aba7b"
+    "version": "0.9.0",
+    "build": "5ad4558"
   }
 }

@@ -2,11 +2,11 @@
 directory: crates/ci-llm/src/providers.rs
 source:
   kind: git
-  blob_sha: 30b43bb6b2a11e2d8883675d048666e87a570413
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: ad93d7112b411574fbfd3a95f8c6942a4f981ab6
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
@@ -30,8 +30,8 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 60_000
-pub const DEFAULT_HEALTHCHECK_TIMEOUT_MS: u64 = 1_500
+pub const DEFAULT_PROVIDER_TIMEOUT_MS: u64
+pub const DEFAULT_HEALTHCHECK_TIMEOUT_MS: u64
 pub struct SubsystemAiSummary
 pub fn parse_subsystem_summaries(raw: &str) -> Result<Vec<SubsystemAiSummary>>
 pub fn is_ollama_online(endpoint: &str, timeout_ms: Option<u64>) -> bool

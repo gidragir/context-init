@@ -2,8 +2,8 @@
 directory: crates/ci-core/src
 source:
   kind: git
-  blob_sha: e81a54b3e81c559ac9604478a968eaa012ca85079865ab98dde919e5059c27aa
-  commit_sha: 44cdac566c1715e71916a35eb896701651e08057
+  blob_sha: 2bd0ff983732c9259f86efab852735ab5aeb76ee750954c11d62aa46b2ee384c
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -31,7 +31,7 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const TELEMETRY_SCHEMA_VERSION: u32 = 2
+pub const TELEMETRY_SCHEMA_VERSION: u32
 pub struct OperationalSignal
 pub enum Channel
 pub struct CallContext

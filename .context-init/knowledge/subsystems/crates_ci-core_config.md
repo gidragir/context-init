@@ -2,11 +2,11 @@
 directory: crates/ci-core/src/config.rs
 source:
   kind: git
-  blob_sha: 5379ec78cfc2c63a2e9cecc5fee362fa173cd48c
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 5c010b8c90917880b37ad55df1bce67392319e7e
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
@@ -30,11 +30,11 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const DEFAULT_LANGUAGE: &str = "ru"
-pub const DEFAULT_MAX_RESPONSE_TOKENS: usize = 4000
-pub const DEFAULT_SPLIT_THRESHOLD_TOKENS: usize = 15_000
-pub const MIN_RESPONSE_TOKENS: usize = 64
-pub const ROLE_NONE: &str = "none"
+pub const DEFAULT_LANGUAGE: &str
+pub const DEFAULT_MAX_RESPONSE_TOKENS: usize
+pub const DEFAULT_SPLIT_THRESHOLD_TOKENS: usize
+pub const MIN_RESPONSE_TOKENS: usize
+pub const ROLE_NONE: &str
 pub struct StoragePaths
 pub enum RtkMode
 pub enum StorageMode

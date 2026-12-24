@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/openviking.rs
 source:
   kind: git
-  blob_sha: 7fae227e76af557621ba0272ba5cb6e5f03d1261
-  commit_sha: 44cdac566c1715e71916a35eb896701651e08057
+  blob_sha: 0cc4de7ba10b4779cc82728037a00fae9d7e1577
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -30,7 +30,7 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const L0_ABSTRACT_MAX_CHARS: usize = 256
+pub const L0_ABSTRACT_MAX_CHARS: usize
 pub struct CardSource
 pub struct CardGeneratedBy
 pub struct CardFreshness

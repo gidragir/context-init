@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis
 source:
   kind: git
-  blob_sha: 00b5f504f6ddfeb2344db5a5b9ebfabce9d11d6adbad70f4aa120667871f80e3
-  commit_sha: 44cdac566c1715e71916a35eb896701651e08057
+  blob_sha: adad3a05ad067186449a9aee6cc7a531710e5ee39642fc3f5da38b21cda0ffef
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -31,11 +31,11 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub(crate) const IGNORED_DIRS: &[&str] = &[".git", ".agents", ".context-init", ".gemini", "node_modules", "target", "dist", "build", "gradle", ".gradle", ".idea", ".vscode", ".cargo", "vendor", "__pycache__", ".venv", "venv", ".next", ".nuxt", ".turbo", ".cache", "coverage", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".vault", "out", ".svelte-kit", ".astro", ".parcel-cache", ".agent", ".claude", ".cursor", ".windsurf", ".github", ".changeset", ".deploy", ".impeccable", ".ipynb_checkpoints", ".Trash-1000", ".cargo-cache", ".pnpm-store", ".sccache", ".uv-cache", ]
-pub const SOURCE_CODE_EXTENSIONS: &[&str] = &["rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "astro", "vue", "svelte", "go", "bsl", "os", "mdo", "java", "kt", "kts", "cs", "c", "cpp", "h", "hpp", "sh", "bash", "zsh", "fish", "ps1", "psm1", "lua", "nu", "sql", "prisma", "graphql", "proto", "css", "scss", ]
-pub const CONFIG_AND_DOC_EXTENSIONS: &[&str] = &["toml", "yaml", "yml", "json", "xml", "md", "mdc", "kdl", "just", ]
-pub const CODE_EXTENSIONS: &[&str] = &["rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "astro", "vue", "svelte", "go", "bsl", "os", "mdo", "java", "kt", "kts", "cs", "c", "cpp", "h", "hpp", "sh", "bash", "zsh", "fish", "ps1", "psm1", "lua", "nu", "sql", "prisma", "graphql", "proto", "css", "scss", "toml", "yaml", "yml", "json", "xml", "md", "mdc", "kdl", "just", ]
-pub const MIN_SINGLE_FILE_SUBSYSTEM_TOKENS: usize = 1_000
+pub(crate) const IGNORED_DIRS: &[&str]
+pub const SOURCE_CODE_EXTENSIONS: &[&str]
+pub const CONFIG_AND_DOC_EXTENSIONS: &[&str]
+pub const CODE_EXTENSIONS: &[&str]
+pub const MIN_SINGLE_FILE_SUBSYSTEM_TOKENS: usize
 pub fn estimate_tokens_fast(text: &str) -> usize
 pub struct AnalyzeOptions
 pub fn analyze_project(root: &Path, deep: bool, with_rtk: bool) -> Result<ProjectAnalysis>

@@ -2,8 +2,8 @@
 directory: crates/ci-mcp/src/handlers.rs
 source:
   kind: git
-  blob_sha: 23a3a558ccde8d2db662509d6f628c201183c6fa
-  commit_sha: c59f59c51a03a299b6bd29be840c7a45bee08e9e
+  blob_sha: 6aa120478b4aa86da85fe53592d982a62cb30acd
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -30,9 +30,9 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const PACK_ALL_MAX_PAGES: usize = 5
+pub const PACK_ALL_MAX_PAGES: usize
 pub struct ResolvedProject
-pub const DEFAULT_SEARCH_TOP_K: usize = 10
+pub const DEFAULT_SEARCH_TOP_K: usize
 pub struct HandlerReply
 pub struct SubmitReply
 pub struct ContextHandler

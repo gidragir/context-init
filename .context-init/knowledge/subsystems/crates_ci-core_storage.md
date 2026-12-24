@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/storage.rs
 source:
   kind: git
-  blob_sha: 1dfbf0d0757a69be1aaaebe0b56298e98e522a9d
-  commit_sha: 86432c38d23ae0baf3dd8f6e1fdec48a18e86fee
+  blob_sha: 53350c4a06c3852cbad8913362e3d8025d33ac8e
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -30,7 +30,7 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const CURRENT_L0_SCHEMA_VERSION: u32 = 4
+pub const CURRENT_L0_SCHEMA_VERSION: u32
 pub fn normalize_path(path: impl AsRef<Path>) -> String
 pub fn normalize_path_str(raw: &str) -> String
 pub fn normalize_line_endings(text: &str) -> String

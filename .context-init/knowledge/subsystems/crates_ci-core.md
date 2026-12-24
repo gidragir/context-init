@@ -2,8 +2,8 @@
 directory: crates/ci-core
 source:
   kind: git
-  blob_sha: b60a205b5702e2d2d6338be0140319724ced55c1b40267afa65c346302788c10
-  commit_sha: 44cdac566c1715e71916a35eb896701651e08057
+  blob_sha: 8b6b54994f036ec43de45700a07505bd6f88f21439ac32b44ecc8d4d68ce126a
+  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
 generated_by:
   component: context-init
   role: update
@@ -33,8 +33,8 @@ freshness:
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
-pub const VERSION: &str = env !("CARGO_PKG_VERSION")
-pub const BUILD: &str = env !("CONTEXT_INIT_BUILD")
+pub const VERSION: &str
+pub const BUILD: &str
 pub fn crate_info() -> &'static str
 pub fn count_tokens(text: &str) -> usize
 ```
