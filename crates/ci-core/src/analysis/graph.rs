@@ -431,10 +431,8 @@ impl SymbolGraph {
     /// The declarations in the trait of the method that `node` implements.
     fn declarations(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         let n = &self.nodes[node];
-        let meaning = n
-            .trait_name
-            .as_deref()
-            .map(|t| (n.name.clone(), Some(t.to_string()), true));
+        let meaning = n.trait_name.clone();
+        let meaning = meaning.map(|t| (n.name.clone(), Some(t), true));
         let all = meaning.and_then(|m| self.meant.get(self.numbers.get(&m)?));
         let all = all.into_iter().flatten().copied();
         all.filter(|&i| self.nodes[i].trait_name.is_none())

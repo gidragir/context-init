@@ -47,7 +47,7 @@ pub(super) fn file_data(
 ) -> Option<FileGraphData> {
     let spans = adapter.extract_symbol_spans(source, ext);
     let mut refs = adapter.extract_references(source, ext, &spans)?;
-    let lines: Vec<&str> = source.lines().collect();
+    let lines: Vec<&str> = source.lines().map(str::trim_start).collect();
     let module = module_of(rel_path, package);
     let test_file = rel_path
         .split('/')
@@ -61,10 +61,7 @@ pub(super) fn file_data(
             open.pop();
         }
         let name = symbol_name(span);
-        let attributes = lines
-            .iter()
-            .skip(span.line_start - 1)
-            .map(|l| l.trim_start());
+        let attributes = lines.iter().skip(span.line_start - 1);
         let test = test_file
             || open.last().is_some_and(|o| o.3)
             || (span.kind == "mod" && matches!(name.as_str(), "tests" | "test"))
@@ -160,10 +157,8 @@ fn outside_brackets(s: &str, word: &str) -> Option<usize> {
 
 /// The trait, with its arguments and without its path, and the type of an `impl` header.
 fn impl_header(signature: &str) -> (Option<&str>, &str) {
-    let mut rest = signature
-        .split_once("impl")
-        .map_or("", |s| s.1)
-        .trim_start();
+    let rest = signature.split_once("impl").map_or("", |s| s.1);
+    let mut rest = rest.trim_start();
     if rest.starts_with('<') {
         // The parameters of the `impl` itself; the space follows their closing bracket.
         rest = outside_brackets(rest, " ").map_or("", |at| rest[at..].trim_start());
@@ -285,6 +280,8 @@ struct Resolver<'a> {
     trait_methods: HashMap<&'a str, bool>,
     /// Names of the declared types and traits, with how many structs, enums and unions.
     types: HashMap<&'a str, usize>,
+    /// The same names by file.
+    declared: HashSet<(usize, &'a str)>,
     /// Every module with its parents, and their names.
     modules: HashSet<&'a [String]>,
     module_names: HashSet<&'a str>,
@@ -316,6 +313,7 @@ pub(super) fn resolve<'a>(
             let data_type = matches!(n.kind.as_str(), "struct" | "enum" | "union");
             if data_type || matches!(n.kind.as_str(), "trait" | "type") {
                 *r.types.entry(&n.name).or_default() += usize::from(data_type);
+                r.declared.insert((f, &n.name));
             }
             if n.kind == "trait" {
                 traits.insert(n.name.as_str());
@@ -418,10 +416,9 @@ impl<'a> Resolver<'a> {
     /// Several candidates; their type is told only when they share it.
     fn unsure(&self, c: &[usize]) -> Found {
         let owner = |&i: &usize| self.nodes[i].owner.as_deref();
-        let shared = c.first().and_then(owner);
-        let shared = shared.filter(|s| c.iter().all(|i| owner(i) == Some(s)));
-        let method = c.first().and_then(owner).is_some();
-        Found::Ambiguous(shared.map(str::to_string), method)
+        let first = c.first().and_then(owner);
+        let shared = first.filter(|s| c.iter().all(|i| owner(i) == Some(s)));
+        Found::Ambiguous(shared.map(str::to_string), first.is_some())
     }
 
     fn found(&self, c: Vec<usize>, tier: ResolutionTier) -> Found {
@@ -520,11 +517,8 @@ impl<'a> Resolver<'a> {
         let Some(best) = visible.clone().min_by_key(|i| i.lines.1 - i.lines.0) else {
             return Some(None);
         };
-        let differs = |i: &&&RawImport| i.lines == best.lines && i.path != best.path;
-        match visible.clone().any(|i| differs(&i)) {
-            true => None,
-            false => Some(Some(*best)),
-        }
+        let agrees = |i: &&RawImport| i.lines != best.lines || i.path == best.path;
+        visible.clone().all(agrees).then_some(Some(*best))
     }
 
     /// The path with its first segment replaced by what it imports or stands for; `None`
@@ -567,6 +561,18 @@ impl<'a> Resolver<'a> {
         Some(path)
     }
 
+    /// Whether the file has glob imports, and none of a module of the project.
+    fn foreign_globs(&self, at: Site) -> bool {
+        let ours = |i: &&RawImport| {
+            let path = self.expand(at, &i.path).unwrap_or_default();
+            // The glob of an enum brings variants.
+            let upper = |l: &String| l.starts_with(char::is_uppercase);
+            !path.last().is_none_or(upper) && self.head(&path[0], at) != Head::External
+        };
+        let globs = self.files[at.file].get("*");
+        globs.is_some_and(|g| !g.iter().take(MAX_CANDIDATES).any(ours))
+    }
+
     fn head(&self, head: &str, at: Site) -> Head {
         let is = |parent: &[String]| {
             let child = [parent, &[head.to_string()]].concat();
@@ -600,11 +606,9 @@ impl<'a> Resolver<'a> {
         match import {
             // An import of an inner block wins over the module around it.
             Some(i) if local.is_none() || i.lines != (0, usize::MAX) => {
-                let path = self.expand(at, &[name.to_string()]);
-                match path.as_deref().and_then(<[String]>::split_last) {
-                    Some((name, q)) if !q.is_empty() => self.qualified(q, name, at),
-                    _ => Found::Nothing,
-                }
+                let path = self.expand(at, &[name.to_string()]).unwrap_or_default();
+                let path = path.split_last();
+                path.map_or(Found::Nothing, |(name, q)| self.qualified(q, name, at))
             }
             _ => match local {
                 Some(_) => self.found(capped(local).to_vec(), ResolutionTier::SameFile),
@@ -645,22 +649,23 @@ impl<'a> Resolver<'a> {
 
     /// What `ty::name` means; `ty` is written at `at`, maybe with its path.
     fn method(&self, ty: &str, name: &str, at: Site) -> Found {
-        let whole = ty;
         let written = ty.split('<').next().unwrap_or_default();
         let written: Vec<String> = written.split("::").map(str::to_string).collect();
         let Some(full) = self.expand(at, &written) else {
             return Found::Ambiguous(None, true);
         };
-        let Some((ty, prefix)) = full.split_last() else {
-            return Found::Nothing;
+        let holds = |a: &&str| self.types.contains_key(base(peel(a)));
+        let derefs = element(ty).is_none() && args(ty).iter().any(holds);
+        let (ty, prefix) = match &full[..] {
+            // The type of an imported variant is the enum.
+            [prefix @ .., ty, _] if ty.starts_with(char::is_uppercase) => (ty.as_str(), prefix),
+            [prefix @ .., ty] => (ty.as_str(), prefix),
+            [] => return Found::Nothing,
         };
-        let ty = ty.as_str();
         let head = prefix.first().map_or(Head::Ours, |h| self.head(h, at));
         let declared = self.types.contains_key(ty);
         // An external type has methods of the project only by a trait, or by `Deref` to an
         // argument.
-        let holds = |a: &&str| self.types.contains_key(base(peel(a)));
-        let derefs = element(whole).is_none() && args(whole).iter().any(holds);
         let elsewise = || match derefs || self.trait_methods.contains_key(name) {
             true => Found::Unmatched(true),
             false => Found::Nothing,
@@ -684,23 +689,23 @@ impl<'a> Resolver<'a> {
             return self.unsure(&c);
         }
         // Several types of the name: the written path, else this file, then this module.
-        if self.types.get(ty).is_some_and(|&n| n > 1) {
-            if !prefix.is_empty() {
-                let written = by_module(&c, self.nodes, prefix);
-                if written.is_empty() {
-                    return self.unsure(&c);
-                }
-                c = written;
-            } else {
-                let own = |&i: &usize| self.file_of[i] == at.file;
-                let near = |&i: &usize| self.nodes[i].module == at.module;
-                if c.iter().any(own) {
-                    c.retain(own);
-                } else if c.iter().any(near) {
-                    c.retain(near);
-                } else {
-                    return Found::Ambiguous(None, true);
-                }
+        let several = self.types.get(ty).is_some_and(|&n| n > 1);
+        if prefix.is_empty() {
+            let own = |&i: &usize| self.file_of[i] == at.file;
+            let near = |&i: &usize| own(&i) || self.nodes[i].module == at.module;
+            // A name that only a foreign glob can bring here is not that of the project.
+            let foreign = || self.foreign_globs(at) && !self.declared.contains(&(at.file, ty));
+            if !c.iter().any(near) && (several || foreign()) {
+                return Found::Ambiguous(None, true);
+            }
+            if several {
+                let in_file = c.iter().any(own);
+                c.retain(|i| if in_file { own(i) } else { near(i) });
+            }
+        } else if several {
+            c = by_module(&c, self.nodes, prefix);
+            if c.is_empty() {
+                return self.unsure(&of(ty));
             }
         }
         // An inherent method wins over one of a trait.
@@ -777,16 +782,13 @@ impl<'a> Resolver<'a> {
 /// The candidates in the module `q`, else ending with it, else below it (it may only
 /// re-export the name).
 fn by_module(c: &[usize], nodes: &[SymbolNode], q: &[String]) -> Vec<usize> {
-    for way in 0..3 {
-        let fits = |&&i: &&usize| match way {
+    let mut found = (0..3).map(|way| {
+        let fits = |&i: &usize| match way {
             0 => nodes[i].module == q,
             1 => nodes[i].module.ends_with(q),
             _ => nodes[i].module.starts_with(q),
         };
-        let found: Vec<usize> = c.iter().filter(fits).copied().collect();
-        if !found.is_empty() {
-            return found;
-        }
-    }
-    Vec::new()
+        c.iter().copied().filter(fits).collect::<Vec<_>>()
+    });
+    found.find(|c| !c.is_empty()).unwrap_or_default()
 }

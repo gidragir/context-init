@@ -56,7 +56,7 @@ fn lines(source: &str) -> Vec<String> {
 }
 
 /// Tokens of masked lines. A literal is one `"`, lifetimes are dropped and `r#x` is `x`,
-/// unless `x` is a keyword.
+/// unless `x` is a keyword. `unsafe` is dropped: its block is a block like any.
 fn tokenize(lines: &[String]) -> Vec<Token<'_>> {
     let mut out: Vec<Token> = Vec::new();
     for (n, line) in lines.iter().enumerate() {
@@ -90,7 +90,7 @@ fn tokenize(lines: &[String]) -> Vec<Token<'_>> {
             // A word right before a literal is its prefix: `b"x"`.
             let prefix = is_word(c) && rest[len..].starts_with('"');
             let again = c == '"' && out.last().is_some_and(|t| t.text == "\"");
-            if c != '\'' && !prefix && !again {
+            if c != '\'' && !prefix && !again && &rest[..len] != "unsafe" {
                 out.push(Token {
                     text: &rest[..len],
                     line: n + 1,
@@ -171,8 +171,9 @@ struct Frame<'a> {
     pending: Option<Let<'a>>,
     /// Of `if let`, `while let`, `for` and nested functions: bound when a block opens.
     waiting: Vec<Let<'a>>,
-    /// After `if`, `while`, `match`, `for`: the next `{` opens a block, not a struct literal.
-    cond: bool,
+    /// After `if`, `while`, `match`, `for`: the next `{` opens a block, not a struct literal,
+    /// where the names of `temp` from this number on end.
+    cond: Option<usize>,
     matching: bool,
     /// An operator made the type of the whole expression unknown.
     mixed: bool,
@@ -251,13 +252,10 @@ impl<'a> Scanner<'a> {
 
     fn bind(&mut self, name: &'a str, value: Option<Receiver>, temp: bool) {
         self.locals.entry(name).or_default().push(value);
-        let frame = self.top();
-        let names = if temp {
-            &mut frame.temp
-        } else {
-            &mut frame.bound
-        };
-        names.push(name);
+        match temp {
+            true => self.top().temp.push(name),
+            false => self.top().bound.push(name),
+        }
     }
 
     fn unbind(&mut self, names: Vec<&'a str>) {
@@ -636,7 +634,7 @@ impl<'a> Scanner<'a> {
             }
             "=>" => {
                 self.reset();
-                self.top().cond = false;
+                self.top().cond = None;
             }
             "=" if self.peek() != "=" => self.reset(),
             "#" => {
@@ -694,19 +692,20 @@ impl<'a> Scanner<'a> {
 
     fn open_block(&mut self, previous: &str) {
         // In a condition, a `{` with no expression before it is a block of the condition.
-        if self.top().cond && !self.ended && previous != ".." {
+        if self.top().cond.is_some() && !self.ended && previous != ".." {
             return self.open(Kind::Group);
         }
         let parent = self.top();
-        let matching = parent.matching;
+        let matching = std::mem::take(&mut parent.matching);
         let waiting = std::mem::take(&mut parent.waiting);
-        parent.cond = false;
-        parent.matching = false;
+        let from = parent.cond.take().unwrap_or(usize::MAX);
+        let bound = parent.temp.split_off(from.min(parent.temp.len()));
         let value = self.result();
         let kind = if matching { Kind::Match } else { Kind::Block };
         self.open(kind);
         let block = self.top();
         block.arm_body = previous == "=>";
+        block.bound = bound;
         for binding in waiting {
             self.bind_let(binding, value.clone());
         }
@@ -763,7 +762,7 @@ impl<'a> Scanner<'a> {
         }
         let top = self.top();
         top.waiting.clear();
-        top.cond = false;
+        top.cond = None;
         self.reset();
     }
 
@@ -850,7 +849,7 @@ impl<'a> Scanner<'a> {
                 self.reset();
                 let binding = Let { pattern, known };
                 let top = self.top();
-                if top.cond {
+                if top.cond.is_some() {
                     top.waiting.push(binding);
                 } else {
                     top.pending = Some(binding);
@@ -860,7 +859,7 @@ impl<'a> Scanner<'a> {
                 // Nested in a condition, it has blocks of its own: waiting names are unknown.
                 self.forget_waiting();
                 let top = self.top();
-                top.cond = true;
+                top.cond = Some(top.temp.len());
                 top.matching = t == "match";
             }
             "for" if self.peek() != "<" => {
@@ -869,7 +868,7 @@ impl<'a> Scanner<'a> {
                     pattern.step = pattern.step.map(|_| Some(Step::Elem));
                     self.reset();
                     let top = self.top();
-                    top.cond = true;
+                    top.cond = Some(top.temp.len());
                     let known = None;
                     top.waiting.push(Let { pattern, known });
                 }
@@ -980,7 +979,7 @@ impl<'a> Scanner<'a> {
                     });
                 }
             }
-            "{" if upper && !self.top().cond => {
+            "{" if upper && self.top().cond.is_none() => {
                 self.pos += 1;
                 self.open(Kind::Value(type_path()));
             }

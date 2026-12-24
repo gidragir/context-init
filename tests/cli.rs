@@ -3170,6 +3170,7 @@ fn cli_graph_pages_and_checks_arguments() {
     )
     .unwrap();
     let first = stdout(&sb.run(&["graph", "top"]));
+    assert!(first.contains("or --file to narrow"), "{first}");
     let cursor = first.split("next_cursor: \"").nth(1).expect(&first);
     let cursor = cursor.split('"').next().unwrap();
     let next = sb.run(&["graph", "top", "--cursor", cursor]);

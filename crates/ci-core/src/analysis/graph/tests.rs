@@ -1006,3 +1006,64 @@ fn an_implementation_that_calls_nothing_has_no_callees() {
         "hidden 0"
     );
 }
+
+#[test]
+fn names_of_patterns_globs_and_variants_keep_their_scope() {
+    const CMD: &str = "pub enum Cmd { Run(u8) }\nimpl Cmd { pub fn go(&self) {} }\n";
+    const RUN: &str = "pub struct Run;\nimpl Run { pub fn go(&self) {} }\n";
+    const VARIANT: &str =
+        "mod cmd;\nmod other;\nuse crate::cmd::Cmd::Run;\nfn top() {\n    Run(1).go();\n}\n";
+    let variant = [
+        ("src/lib.rs", VARIANT),
+        ("src/cmd.rs", CMD),
+        ("src/other.rs", RUN),
+    ];
+    check_callers(&[
+        // The name of a condition ends with its block.
+        (
+            &[(
+                "src/lib.rs",
+                "fn leaf() {}\nfn top(a: Option<u8>) {\n    if let Some(leaf) = a && c() {}\n    leaf();\n}\n",
+            )],
+            "leaf",
+            0.6,
+            "top<leaf hidden 0",
+        ),
+        // A pattern after an arm that ends without a comma.
+        (
+            &[(
+                "src/lib.rs",
+                "fn path() {}\nfn top(e: E) {\n    match e {\n        E::A => unsafe { f() }\n        E::B(path) => drop(path),\n    }\n}\n",
+            )],
+            "path",
+            0.6,
+            "hidden 0",
+        ),
+        // The type may come from the glob of another crate.
+        (
+            &[
+                ("src/lib.rs", "mod cli;\nuse ext::*;\nfn top() {\n    Command::new();\n}\n"),
+                ("src/cli.rs", "pub struct Command;\nimpl Command { pub fn new() {} }\n"),
+            ],
+            "Command::new",
+            0.6,
+            "hidden 1",
+        ),
+        // But not when this file declares it.
+        (
+            &[
+                (
+                    "src/lib.rs",
+                    "mod cli;\nuse ext::*;\npub struct Command;\nfn top() {\n    Command::new();\n}\n",
+                ),
+                ("src/cli.rs", "impl crate::Command { pub fn new() {} }\n"),
+            ],
+            "Command::new",
+            0.9,
+            "top<Command::new hidden 0",
+        ),
+        // An imported variant has the type of its enum.
+        (&variant, "Cmd::go", 0.9, "top<Cmd::go hidden 0"),
+        (&variant, "Run::go", 0.9, "hidden 0"),
+    ]);
+}

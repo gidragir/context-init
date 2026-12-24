@@ -78,6 +78,7 @@ pub fn run(global: &GlobalArgs, args: &GraphArgs) -> Result<ExitCode> {
     };
     let budget = project.config.max_response_tokens;
     let page = pagination::paginate_content_with(&text, cursor, budget, false, &meta);
-    println!("{}", page.map_err(anyhow::Error::msg)?.rendered.trim_end());
+    let page = page.map_err(anyhow::Error::msg)?.rendered;
+    println!("{}", page.trim_end().replace("files=[...]", "--file"));
     Ok(ExitCode::SUCCESS)
 }
