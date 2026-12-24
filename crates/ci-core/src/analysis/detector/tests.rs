@@ -2010,3 +2010,30 @@ fn metadata_project_loses_no_file_beyond_the_key_files() {
         assert!(modules.iter().any(|m| m.id == id), "{id} is missing");
     }
 }
+
+#[test]
+fn loose_module_next_to_metadata_objects_stays_in_a_subsystem() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalogs = dir.path().join("src/Catalogs");
+    for i in 0..15 {
+        let object = catalogs.join(format!("C{i:02}"));
+        fs::create_dir_all(&object).unwrap();
+        fs::write(
+            object.join(format!("C{i:02}.mdo")),
+            format!("<m:Catalog xmlns:m=\"urn:x\">\n<name>C{i:02}</name>\n<uuid>{i}</uuid>\n</m:Catalog>\n"),
+        )
+        .unwrap();
+    }
+    // Shorter than the objects, so no directory module counts it among its key files.
+    fs::write(catalogs.join("Loose.bsl"), "// loose\n").unwrap();
+
+    let analysis = super::analyze_project(dir.path(), false, false).unwrap();
+    let modules = &analysis.detected_modules;
+    assert!(
+        modules
+            .iter()
+            .any(|m| m.files.iter().any(|f| f.path == "src/Catalogs/Loose.bsl")),
+        "{:?}",
+        layout(&analysis)
+    );
+}
