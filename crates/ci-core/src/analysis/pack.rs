@@ -202,7 +202,7 @@ struct FileMatcher {
 }
 
 /// True when `literal` is `path` itself or a whole-component suffix of it.
-fn names_path(literal: &str, path: &str) -> bool {
+pub(crate) fn names_path(literal: &str, path: &str) -> bool {
     path.strip_suffix(literal)
         .is_some_and(|head| head.is_empty() || head.ends_with('/'))
 }

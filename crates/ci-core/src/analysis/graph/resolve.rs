@@ -381,7 +381,6 @@ pub(super) fn resolve<'a>(
                     (c, tier)
                 }
                 Found::Ambiguous(owner, method) => {
-                    let method = method || owner.is_some();
                     let meaning = (name.to_string(), owner, method);
                     let to = number(&mut numbers, nodes.len(), meaning);
                     (vec![to], ResolutionTier::Ambiguous)
@@ -481,13 +480,13 @@ impl<'a> Resolver<'a> {
         if listed(STD_METHODS, name) {
             return Found::Ambiguous(None, true);
         }
-        if !self.unknown.contains_key(name) {
+        let answer = self.unknown.entry(name).or_insert_with(|| {
             let of_trait = |i: usize| {
                 let n = &self.nodes[i];
                 n.trait_name.as_deref().or(n.owner.as_deref())
             };
             // One method, or the one declaration in a trait that stands for its implementations.
-            let answer = match all[..] {
+            match all[..] {
                 [_] => Some(all.clone()),
                 _ if all.iter().all(|&i| of_trait(i) == of_trait(all[0])) => {
                     let declared = all.iter().copied().filter(|&i| {
@@ -498,11 +497,10 @@ impl<'a> Resolver<'a> {
                     (declared.len() == 1).then_some(declared)
                 }
                 _ => None,
-            };
-            self.unknown.insert(name, answer);
-        }
-        match self.unknown.get(name) {
-            Some(Some(c)) => Found::Targets(c.clone(), ResolutionTier::UniqueGlobal),
+            }
+        });
+        match answer {
+            Some(c) => Found::Targets(c.clone(), ResolutionTier::UniqueGlobal),
             _ => Found::Ambiguous(None, true),
         }
     }
@@ -578,14 +576,12 @@ impl<'a> Resolver<'a> {
             let child = [parent, &[head.to_string()]].concat();
             self.modules.contains(child.as_slice())
         };
-        if matches!(head, "std" | "core" | "alloc") {
+        if matches!(head, "std" | "core" | "alloc") || !self.module_names.contains(head) {
             Head::External
         } else if is(&[]) || is(at.module) || is(&self.data[at.file].module) {
             Head::Ours
-        } else if self.module_names.contains(head) {
-            Head::Elsewhere
         } else {
-            Head::External
+            Head::Elsewhere
         }
     }
 
@@ -610,12 +606,10 @@ impl<'a> Resolver<'a> {
                 let path = path.split_last();
                 path.map_or(Found::Nothing, |(name, q)| self.qualified(q, name, at))
             }
-            _ => match local {
-                Some(_) => self.found(capped(local).to_vec(), ResolutionTier::SameFile),
-                // Without a glob import, a name that is not visible here is not of the project.
-                None if self.files[at.file].contains_key("*") => Found::Unmatched(false),
-                None => Found::Nothing,
-            },
+            _ if local.is_some() => self.found(capped(local).to_vec(), ResolutionTier::SameFile),
+            // Without a glob import, a name that is not visible here is not of the project.
+            _ if self.files[at.file].contains_key("*") => Found::Unmatched(false),
+            _ => Found::Nothing,
         }
     }
 
@@ -655,7 +649,7 @@ impl<'a> Resolver<'a> {
             return Found::Ambiguous(None, true);
         };
         let holds = |a: &&str| self.types.contains_key(base(peel(a)));
-        let derefs = element(ty).is_none() && args(ty).iter().any(holds);
+        let derefs = || element(ty).is_none() && args(ty).iter().any(holds);
         let (ty, prefix) = match &full[..] {
             // The type of an imported variant is the enum.
             [prefix @ .., ty, _] if ty.starts_with(char::is_uppercase) => (ty.as_str(), prefix),
@@ -666,7 +660,7 @@ impl<'a> Resolver<'a> {
         let declared = self.types.contains_key(ty);
         // An external type has methods of the project only by a trait, or by `Deref` to an
         // argument.
-        let elsewise = || match derefs || self.trait_methods.contains_key(name) {
+        let elsewise = || match self.trait_methods.contains_key(name) || derefs() {
             true => Found::Unmatched(true),
             false => Found::Nothing,
         };
@@ -694,7 +688,7 @@ impl<'a> Resolver<'a> {
             let own = |&i: &usize| self.file_of[i] == at.file;
             let near = |&i: &usize| own(&i) || self.nodes[i].module == at.module;
             // A name that only a foreign glob can bring here is not that of the project.
-            let foreign = || self.foreign_globs(at) && !self.declared.contains(&(at.file, ty));
+            let foreign = || !self.declared.contains(&(at.file, ty)) && self.foreign_globs(at);
             if !c.iter().any(near) && (several || foreign()) {
                 return Found::Ambiguous(None, true);
             }

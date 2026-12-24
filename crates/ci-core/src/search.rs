@@ -240,7 +240,7 @@ fn declarations_of<'n>(
 }
 
 /// Files of a subsystem, key files first; a path may repeat.
-fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str> {
+pub(crate) fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str> {
     sub.key_files
         .iter()
         .map(String::as_str)

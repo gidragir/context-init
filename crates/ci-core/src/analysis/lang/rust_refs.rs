@@ -506,7 +506,6 @@ impl<'a> Scanner<'a> {
 
     /// The generic parameters of an `impl` or `trait`, into `outer`.
     fn container(&mut self) {
-        self.own = HashSet::new();
         self.skip_attributes();
         while self.pos < self.end && !matches!(self.peek(), "impl" | "trait") {
             self.pos += 1;
@@ -686,8 +685,7 @@ impl<'a> Scanner<'a> {
             kind,
             ..Frame::default()
         });
-        self.cur = None;
-        self.ended = false;
+        self.reset();
     }
 
     fn open_block(&mut self, previous: &str) {
@@ -936,7 +934,8 @@ impl<'a> Scanner<'a> {
                 break;
             }
         }
-        let owner = self.owner.clone();
+        let own = matches!(first, "Self" | "self");
+        let owner = self.owner.as_ref().filter(|_| own).cloned();
         if let ("Self", Some(owner)) = (first, &owner) {
             path[0] = owner;
         }

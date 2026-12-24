@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::detector::SOURCE_CODE_EXTENSIONS;
 use crate::analysis::lang::adapter_for_ext;
-use crate::analysis::pack::{is_safe_source, validate_file_patterns};
+use crate::analysis::pack::{is_safe_source, names_path, validate_file_patterns};
+use crate::search::listed_paths;
 use crate::storage::L0Index;
 pub use render::render;
 
@@ -200,6 +201,14 @@ pub struct GraphQuery {
     pub min_confidence: f64,
 }
 
+impl GraphQuery {
+    /// The symbol as a path, without `()` and `r#`.
+    fn path(&self) -> String {
+        let symbol = self.symbol.trim().trim_end_matches("()");
+        symbol.replace('.', "::").replace("r#", "")
+    }
+}
+
 /// A node reached from a match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
@@ -244,7 +253,6 @@ pub struct SymbolGraph {
     numbers: HashMap<Meaning, usize>,
     /// Functions by the number of what an ambiguous reference to them says.
     meant: HashMap<usize, Vec<usize>>,
-    named: HashMap<String, Vec<usize>>,
     subsystems: BTreeMap<String, String>,
     /// What the graph was built from.
     pub coverage: Coverage,
@@ -277,7 +285,7 @@ impl SymbolGraph {
             }
         }
         let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let manifest_text = |path: &str| {
+        let read_text = |path: &str| {
             let safe = is_safe_source(root, &canonical_root, path);
             safe.then(|| std::fs::read_to_string(root.join(path)).ok())
                 .flatten()
@@ -285,13 +293,13 @@ impl SymbolGraph {
         let mut packages: HashMap<&str, Option<String>> = HashMap::new();
         for &(path, ..) in &sources {
             if let Some(dir) = package_dir(path) {
-                let read = || package_name(&manifest_text(&format!("{dir}Cargo.toml"))?);
+                let read = || package_name(&read_text(&format!("{dir}Cargo.toml"))?);
                 packages.entry(dir).or_insert_with(read);
             }
         }
         let read_one = |&(path, ext, adapter): &(&str, &str, _)| {
             let package = package_dir(path).and_then(|d| packages[d].as_deref());
-            resolve::file_data(path, &manifest_text(path)?, ext, adapter, package)
+            resolve::file_data(path, &read_text(path)?, ext, adapter, package)
         };
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
         // More parts than workers would not help: a part is small next to a thread.
@@ -312,10 +320,7 @@ impl SymbolGraph {
         let subsystems = index.iter().flat_map(|i| &i.subsystems);
         let mut graph = Self::from_files(data);
         graph.subsystems = subsystems
-            .flat_map(|sub| {
-                let listed = sub.files.iter().map(|f| &f.path).chain(&sub.key_files);
-                listed.map(move |path| (path.clone(), sub.id.clone()))
-            })
+            .flat_map(|sub| listed_paths(sub).map(|p| (p.to_string(), sub.id.clone())))
             .collect();
         graph.coverage.unsupported = unsupported;
         graph.coverage.unreadable = unreadable;
@@ -331,14 +336,12 @@ impl SymbolGraph {
         let functions = nodes.iter().enumerate().filter(|n| n.1.kind == "fn");
         let said = functions.flat_map(|(i, n)| meanings(n).map(move |m| (m, i)));
         let meant = grouped(said.map(|(m, i)| (number(&mut numbers, nodes.len(), m), i)));
-        let named = grouped(nodes.iter().enumerate().map(|(i, n)| (n.name.clone(), i)));
         Self {
             nodes,
             edges,
             into,
             numbers,
             meant,
-            named,
             subsystems: BTreeMap::new(),
             coverage: Coverage {
                 files: files.len(),
@@ -389,35 +392,29 @@ impl SymbolGraph {
         out
     }
 
+    /// The declarations of the name.
+    fn named(&self, name: &str) -> Vec<usize> {
+        let all = 0..self.nodes.len();
+        all.filter(|&i| self.nodes[i].name == name).collect()
+    }
+
     /// Who calls, or is called by, the declarations that the query names.
     pub fn query(&self, query: &GraphQuery) -> Result<GraphAnswer> {
         if let Some(file) = &query.file {
             validate_file_patterns(std::slice::from_ref(file))?;
         }
-        let symbol = query
-            .symbol
-            .trim()
-            .trim_end_matches("()")
-            .replace('.', "::")
-            .replace("r#", "");
+        let symbol = query.path();
         let parts: Vec<&str> = symbol.split("::").filter(|p| !p.is_empty()).collect();
-        let named = parts.last().and_then(|name| self.named.get(*name));
-        let matches: Vec<usize> = named
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&i| {
-                let n = &self.nodes[i];
-                let full = n.module.iter().chain(&n.owner).chain([&n.name]).rev();
-                let asked = parts.iter().rev();
-                let fits =
-                    asked.len() <= full.clone().count() && asked.zip(full).all(|(a, b)| a == b);
-                fits && query.file.as_deref().is_none_or(|wanted| {
-                    let head = n.file.strip_suffix(wanted.trim().trim_start_matches("./"));
-                    head.is_some_and(|h| h.is_empty() || h.ends_with('/'))
-                })
-            })
-            .collect();
+        let file = query.file.as_deref();
+        let file = file.map(|f| f.trim().trim_start_matches("./"));
+        let mut matches = self.named(parts.last().copied().unwrap_or_default());
+        matches.retain(|&i| {
+            let n = &self.nodes[i];
+            let full = n.module.iter().chain(&n.owner).chain([&n.name]);
+            let full = full.rev().map(String::as_str);
+            let fits = full.take(parts.len()).eq(parts.iter().rev().copied());
+            fits && file.is_none_or(|f| names_path(f, &n.file))
+        });
         Ok(GraphAnswer {
             total: matches.len(),
             matches: matches

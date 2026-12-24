@@ -11,11 +11,12 @@ pub fn render(graph: &SymbolGraph, query: &GraphQuery, answer: &GraphAnswer) -> 
     if let Some(ext) = ext.filter(|e| !e.eq_ignore_ascii_case("rs")) {
         return format!("the graph is not built for .{ext} files; use rg\n");
     }
-    let symbol = query.symbol.trim().trim_end_matches("()");
-    let name = symbol.rsplit([':', '.']).next().unwrap_or(symbol);
+    let symbol = query.path();
+    let name = symbol.rsplit("::").next().unwrap_or(&symbol);
     let mut out = String::new();
     if answer.total == 0 {
-        if let Some(places) = graph.named.get(name) {
+        let places = graph.named(name);
+        if !places.is_empty() {
             out += &format!("no declaration matches `{symbol}` here; `{name}` is at:\n");
             let five = places.iter().take(5).copied();
             list(graph, five, places.len(), &mut out);
