@@ -11,6 +11,7 @@ use ci_core::analysis::generator::{self, SummaryUpdate};
 use ci_core::analysis::pack::{
     pack_subsystem_with, CompressOptions, PackMode, PackRequest, PackStyle, PackedSubsystems,
 };
+use ci_core::analysis::recover::card_in_conflict;
 use ci_core::analysis::resolve_knowledge_dir;
 use ci_core::analysis::scan::{render_scan_markdown, scan_project_with, ScanOptions};
 use ci_core::analysis::task::{build_task_digest, TaskDigestRequest};
@@ -24,6 +25,7 @@ use ci_core::openviking::OkfCard;
 use ci_core::search::{Bm25Retriever, Retriever, SearchHit};
 use ci_core::storage::{
     compute_project_id, safe_join, subsystem_card_path, subsystem_tokens, L0Index, SubsystemInfo,
+    MERGE_CONFLICT_HINT,
 };
 use ci_core::telemetry::{
     record_feedback, FeedbackSignal, Recorder, TelemetryEvent, TelemetryScope, TelemetrySignal,
@@ -493,6 +495,9 @@ impl ContextHandler {
             }
             card
         };
+        if card_in_conflict(&project.root, &project.knowledge_dir, &sub.id) {
+            card_content = format!("> {MERGE_CONFLICT_HINT}\n\n{card_content}");
+        }
 
         if stale {
             if let Some(diff) = diff_stat {
@@ -935,6 +940,9 @@ impl ContextHandler {
         );
         if let Some(hint) = hint {
             text.push_str(&format!("\n{hint}"));
+        }
+        for line in &out.recovery {
+            text.push_str(&format!("\n{line}"));
         }
         if out.nothing_to_enrich {
             text.push_str("\nОбогащение не требуется: изменений нет.");

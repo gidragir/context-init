@@ -78,12 +78,15 @@
     {
       "id": "crates_ci-core_analysis",
       "name": "Ci Core Analysis",
-      "summary": "Модуль анализа проекта для автоматической инициализации и поддержания базы знаний. Включает в себя определение типов файлов, построение детерминированного списка подсистем и работу с хранилищем знаний.",
+      "summary": "Модуль анализа для утилиты context-init, который включает в себя функции для определения типа файла, построения детерминированного анализа проекта и предварительной загрузки токенов BPE.",
       "l1_path": "subsystems/crates_ci-core_analysis.md",
       "tags": [
         "analysis",
+        "file-kind",
         "knowledge-base",
-        "rust"
+        "rust",
+        "task",
+        "types"
       ],
       "entrypoints": [
         "crates/ci-core/src/analysis/mod.rs"
@@ -301,14 +304,14 @@
       "key_symbols": [
         "pub struct GenerateOptions",
         "pub type CardCache = BTreeMap<String, String>",
+        "pub(crate) struct GitCtx",
         "pub fn render_subsystem_card_okf(sub: &SubsystemInfo, analysis: &ProjectAnalysis, git_source: Option<CardSource>, role: &str, model: &str, ) -> String",
-        "pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>",
-        "pub fn audit(analysis: &ProjectAnalysis, knowledge_dir: &Path) -> Result<DriftReport>",
-        "pub fn audit_with_cache(analysis: &ProjectAnalysis, knowledge_dir: &Path, cards: &mut CardCache, ) -> Result<DriftReport>",
-        "pub fn newer_generator_message(index: &L0Index) -> Option<String>",
-        "pub struct UpdateStats",
-        "pub struct UpdateReport",
-        "pub fn update(analysis: &ProjectAnalysis, new_subsystems: &[SubsystemInfo], knowledge_dir: &Path, agents_md: Option<StorageMode>, ) -> Result<(usize, usize)>"
+        "pub(crate) fn render_card_for(sub: &SubsystemInfo, analysis: &ProjectAnalysis, role: &str, git: &GitCtx, ) -> String",
+        "pub(crate) struct CardHeader",
+        "pub(crate) enum Ownership",
+        "pub(crate) fn classify_card(disk: Option<&str>, candidates: &[(&SubsystemInfo, &ProjectAnalysis)], ) -> Ownership",
+        "pub(crate) fn commit_files(files: &[(std :: path :: PathBuf, String)]) -> Result<()>",
+        "pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>"
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
@@ -493,6 +496,36 @@
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
+    },
+    {
+      "id": "crates_ci-core_analysis_recover",
+      "name": "Ci Core Analysis Recover",
+      "summary": "Модуль восстановления для утилиты context-init, который предоставляет функции для обнаружения и анализа конфликтов в базе знаний.",
+      "l1_path": "subsystems/crates_ci-core_analysis_recover.md",
+      "tags": [
+        "card",
+        "conflict",
+        "recover"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/recover.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/recover.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct ConflictedBase",
+        "pub fn conflicted_cards(root: &Path, knowledge_dir: &Path) -> Vec<String>",
+        "pub(crate) fn project_file_in_conflict(root: &Path, rel: &str) -> bool",
+        "pub fn card_in_conflict(root: &Path, knowledge_dir: &Path, id: &str) -> bool"
+      ],
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis",
+      "summary_source": "llm",
+      "summary_model": "local"
     },
     {
       "id": "crates_ci-core_analysis_scan",

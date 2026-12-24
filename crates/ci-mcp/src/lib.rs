@@ -1617,6 +1617,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_subsystem_says_when_the_card_is_in_conflict() {
+        let tmp = TempDirGuard::new("card_conflict");
+        let card = seed_in_repo_knowledge(tmp.path()).join("subsystems/core.md");
+        fs::write(&card, "text\n").unwrap();
+        git(tmp.path(), &["init", "-q", "-b", "main"]);
+        git(tmp.path(), &["add", "-A"]);
+        git(tmp.path(), &["commit", "-q", "-m", "base"]);
+        for name in ["one", "two"] {
+            git(tmp.path(), &["switch", "-q", "-c", name, "main"]);
+            fs::write(&card, format!("text of {name}\n")).unwrap();
+            git(tmp.path(), &["commit", "-q", "-am", name]);
+        }
+        // The merge stops on the conflict, so it does not go through `git`.
+        let merge = std::process::Command::new("git")
+            .args(["merge", "--no-edit", "one"])
+            .current_dir(tmp.path())
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(!merge.status.success());
+
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        let text = server
+            .get_subsystem(Parameters(McpGetSubsystemParams {
+                subsystem_id: "core".to_string(),
+                path: Some(tmp.path().to_string_lossy().to_string()),
+                project: None,
+                cursor: None,
+            }))
+            .await
+            .expect("get_subsystem");
+        let hint = format!("> {}\n\n", ci_core::storage::MERGE_CONFLICT_HINT);
+        assert!(text.starts_with(&hint), "{text}");
+    }
+
+    #[tokio::test]
     async fn mcp_get_subsystem_reports_stale_diff_stat_and_auto_refreshes() {
         let tmp = TempDirGuard::new("stale_refresh");
         write_fixture(tmp.path());

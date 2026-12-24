@@ -34,6 +34,17 @@ impl GitStatusEntry {
     pub fn is_untracked(&self) -> bool {
         self.index_status == '?'
     }
+
+    /// Whether the path has unmerged stages: a side is `U`, or both sides added (`AA`) or
+    /// deleted (`DD`) it.
+    pub fn is_unmerged(&self) -> bool {
+        self.index_status == 'U'
+            || self.worktree_status == 'U'
+            || matches!(
+                (self.index_status, self.worktree_status),
+                ('A', 'A') | ('D', 'D')
+            )
+    }
 }
 
 /// Single entry of `git ls-tree -r -t -z HEAD` (`<mode> <type> <sha>\t<path>`).
@@ -2301,5 +2312,25 @@ mod tests {
         );
         assert_eq!(entries["док/файл с пробелом.md"].mode, "100755");
         assert_eq!(entries["weird\tname.rs"].sha, s5);
+    }
+
+    #[test]
+    fn unmerged_status_codes() {
+        let unmerged = |code: &str| {
+            let mut chars = code.chars();
+            GitStatusEntry {
+                index_status: chars.next().unwrap(),
+                worktree_status: chars.next().unwrap(),
+                path: String::new(),
+                orig_path: None,
+            }
+            .is_unmerged()
+        };
+        for code in ["UU", "AA", "DD", "AU", "UA", "DU", "UD"] {
+            assert!(unmerged(code), "{code}");
+        }
+        for code in ["M ", " M", "A ", "D ", "AM", "AD", "??"] {
+            assert!(!unmerged(code), "{code}");
+        }
     }
 }

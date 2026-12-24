@@ -256,8 +256,11 @@ pub struct SubsystemFile {
     pub lines: usize,
 }
 
-/// Origin of a subsystem summary.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Origin of a subsystem summary. Declared from the lowest to the highest rank: a merge of
+/// two summaries keeps the one with the higher source.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum SummarySource {
     /// Deterministic text produced by the generator.
@@ -433,6 +436,15 @@ impl GeneratorStamp {
     }
 }
 
+/// What to do about a knowledge base left with conflict markers.
+pub const MERGE_CONFLICT_HINT: &str = "the knowledge base has an unresolved merge conflict; resolve the conflicts in the source files, then run `context-init update --prune` (it rebuilds the base; edit by hand only the cards it names) and `git add` the result";
+
+/// Whether `text` holds a Git conflict: an opening marker line followed by a closing one.
+pub fn has_conflict_markers(text: &str) -> bool {
+    let mut lines = text.lines();
+    lines.any(|l| l.starts_with("<<<<<<< ")) && lines.any(|l| l.starts_with(">>>>>>> "))
+}
+
 /// Root L0 index structure stored in `L0_index.json` (D23). `CURRENT_L0_SCHEMA_VERSION` and
 /// v3 (migrated in memory by [`L0Index::from_json_str`]) are readable; older bases must be
 /// rebuilt with `init --force`.
@@ -523,11 +535,18 @@ impl L0Index {
         Ok(index)
     }
 
-    /// Loads `L0Index` from a file on disk.
+    /// Loads `L0Index` from a file on disk. Conflict markers are an error of their own, with
+    /// [`MERGE_CONFLICT_HINT`].
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("Failed to read L0_index.json at {:?}", path))?;
-        Self::from_json_str(&raw)
+        Self::from_json_str(&raw).map_err(|err| {
+            if has_conflict_markers(&raw) {
+                anyhow::anyhow!(MERGE_CONFLICT_HINT)
+            } else {
+                err
+            }
+        })
     }
 
     /// Serializes `L0Index` to pretty JSON with a single trailing newline.

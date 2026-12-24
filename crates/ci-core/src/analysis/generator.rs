@@ -1,3 +1,4 @@
+use crate::analysis::recover::project_file_in_conflict;
 use crate::analysis::subsystems::GENERATED_SUMMARY_PREFIXES;
 use crate::analysis::types::NameSource;
 use crate::analysis::ProjectAnalysis;
@@ -5,8 +6,9 @@ use crate::config::StorageMode;
 use crate::git::{GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::openviking::{CardFreshness, CardFrontmatter, CardGeneratedBy, CardSource, OkfCard};
 use crate::storage::{
-    normalize_line_endings, now_rfc3339, safe_join, DriftReport, GeneratorStamp, L0Index,
-    ProjectCommands, SubsystemInfo, SummarySource, CURRENT_L0_SCHEMA_VERSION,
+    has_conflict_markers, normalize_line_endings, now_rfc3339, safe_join, DriftReport,
+    GeneratorStamp, L0Index, ProjectCommands, SubsystemInfo, SummarySource,
+    CURRENT_L0_SCHEMA_VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -104,13 +106,13 @@ fn cached_card<'a>(cache: &'a mut CardCache, path: &Path) -> Option<&'a str> {
 /// Git state shared by every card written in one run: one batched [`RepoGitSnapshot`], built
 /// the first time a card actually has to be written (`None` outside Git or when it could not
 /// be built, falling back to per-card Git calls). Reading the knowledge base never needs it.
-struct GitCtx {
+pub(crate) struct GitCtx {
     root: std::path::PathBuf,
     snapshot: std::cell::OnceCell<Option<RepoGitSnapshot>>,
 }
 
 impl GitCtx {
-    fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
             snapshot: std::cell::OnceCell::new(),
@@ -195,7 +197,7 @@ pub fn render_subsystem_card_okf(
 
 /// Card for `sub` with `generated_by` reflecting where its summary came from: `agent`/`llm`
 /// for those sources, `role` otherwise; the model is `summary_model` or `none`.
-fn render_card_for(
+pub(crate) fn render_card_for(
     sub: &SubsystemInfo,
     analysis: &ProjectAnalysis,
     role: &str,
@@ -212,10 +214,10 @@ fn render_card_for(
 }
 
 /// Header fields (`# Подсистема: <name> (L1)`, the summary and the tags line) of a card body.
-struct CardHeader {
-    name: String,
-    summary: String,
-    tags: Vec<String>,
+pub(crate) struct CardHeader {
+    pub(crate) name: String,
+    pub(crate) summary: String,
+    pub(crate) tags: Vec<String>,
 }
 
 impl CardHeader {
@@ -247,7 +249,7 @@ impl CardHeader {
 }
 
 /// Who wrote the L1 card on disk.
-enum Ownership {
+pub(crate) enum Ownership {
     /// Generator output (or no card yet): refreshed with the rest.
     Generated,
     /// Generator output except for the title, summary and tags, which belong to another
@@ -261,7 +263,7 @@ enum Ownership {
 /// Classifies the card text `disk` against what the generator renders for each candidate
 /// `(entry, analysis)`: the previous index entry, and the entry after the merge (a run
 /// interrupted after writing the card and before the index leaves the card ahead of it).
-fn classify_card(
+pub(crate) fn classify_card(
     disk: Option<&str>,
     candidates: &[(&SubsystemInfo, &ProjectAnalysis)],
 ) -> Ownership {
@@ -321,7 +323,7 @@ fn file_paths(sub: &SubsystemInfo) -> Vec<&str> {
 /// of them are written are they renamed over their targets, in order. A failure while
 /// writing the temporaries leaves every target untouched; temporaries are always removed.
 /// Put the file that commits the change (the index) last.
-fn commit_files(files: &[(std::path::PathBuf, String)]) -> Result<()> {
+pub(crate) fn commit_files(files: &[(std::path::PathBuf, String)]) -> Result<()> {
     let pending: Vec<_> = files
         .iter()
         .filter(|(p, c)| fs::read(p).ok().as_deref() != Some(c.as_bytes()))
@@ -651,7 +653,7 @@ fn version_components(v: &str) -> Vec<u64> {
 }
 
 /// Whether `candidate` is a strictly newer version than `running` (per-component compare).
-fn version_newer(candidate: &str, running: &str) -> bool {
+pub(crate) fn version_newer(candidate: &str, running: &str) -> bool {
     let (mut a, mut b) = (version_components(candidate), version_components(running));
     let n = a.len().max(b.len());
     a.resize(n, 0);
@@ -765,6 +767,9 @@ pub struct UpdatePlan {
     /// Names of the planned files that belong to no subsystem (`cli/commands.md`,
     /// `L0_index.md`, `AGENTS.md`, ...).
     pub project_files: Vec<String>,
+    /// `AGENTS.md` holds a merge conflict that replacing the section would not settle: it
+    /// is left to a person.
+    pub agents_md_conflict: bool,
 }
 
 impl UpdatePlan {
@@ -942,12 +947,16 @@ pub fn plan_update(
             project_files.push(COMMANDS_REL_PATH.to_string());
         }
     }
+    let mut agents_md_conflict = false;
     if let Some(mode) = opts.agents_md {
         let path = analysis.root_dir.join("AGENTS.md");
-        let text = render_root_agents_md(&analysis.root_dir, &analysis.name, mode);
-        if file_differs(&path, &text) {
-            files.push((path, text));
-            project_files.push("AGENTS.md".to_string());
+        match render_root_agents_md(&analysis.root_dir, &analysis.name, mode) {
+            Some(text) if file_differs(&path, &text) => {
+                files.push((path, text));
+                project_files.push("AGENTS.md".to_string());
+            }
+            Some(_) => {}
+            None => agents_md_conflict = true,
         }
     }
 
@@ -980,6 +989,7 @@ pub fn plan_update(
         changed_ids: changed.into_iter().collect(),
         new_ids,
         project_files,
+        agents_md_conflict,
         files,
         removals,
         index,
@@ -1185,10 +1195,9 @@ pub fn apply_summaries(
         render_l0_markdown(&index, &index.updated_at),
     ));
     if let Some(mode) = agents_md {
-        files.push((
-            analysis.root_dir.join("AGENTS.md"),
-            render_root_agents_md(&analysis.root_dir, &analysis.name, mode),
-        ));
+        if let Some(text) = render_root_agents_md(&analysis.root_dir, &analysis.name, mode) {
+            files.push((analysis.root_dir.join("AGENTS.md"), text));
+        }
     }
     // The index commits the change: written last, so a failed rename before it leaves the
     // old index, against which a retry re-applies the same updates.
@@ -1382,8 +1391,9 @@ fn update_or_create_root_agents_md(
     project_name: &str,
     mode: StorageMode,
 ) -> Result<()> {
-    let content = render_root_agents_md(root, project_name, mode);
-    write_if_changed(&root.join("AGENTS.md"), &content)?;
+    if let Some(content) = render_root_agents_md(root, project_name, mode) {
+        write_if_changed(&root.join("AGENTS.md"), &content)?;
+    }
     Ok(())
 }
 
@@ -1434,7 +1444,10 @@ fn top_level_headings(markdown: &str) -> Vec<(usize, &str)> {
 /// Only that section, up to the next level 1–2 heading, belongs to the generator.
 /// The section points at the subsystem map instead of listing it: `AGENTS.md` is loaded on
 /// every turn, and the list grows with the repository.
-fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> String {
+///
+/// `None` leaves the file alone: replacing the section would leave a part of a merge
+/// conflict behind (see [`tears_conflict`]).
+fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> Option<String> {
     let agents_path = root.join("AGENTS.md");
     let section_header = "## 🗺 Архитектурная карта и навигация (OpenViking L0-L2)";
 
@@ -1487,15 +1500,41 @@ fn render_root_agents_md(root: &Path, project_name: &str, mode: StorageMode) -> 
             content.push('\n');
             content.push_str(after);
         }
-        content
+        (!tears_conflict(root, &existing, &content)).then_some(content)
     } else {
         let mut initial = format!(
             "# Инструкции для ИИ-агентов в проекте {}\n\nДанный проект настроен для автономной работы ассистентов.",
             project_name
         );
         initial.push_str(&map_content);
-        initial
+        Some(initial)
     }
+}
+
+/// Whether writing `rendered` over an `AGENTS.md` with conflict markers would leave a part
+/// of a conflict. It would when markers remain and either the render removed something
+/// other than whole hunks (as many opening, separating and closing lines), or Git says they
+/// are a conflict rather than committed text. A conflict wholly inside the section is gone.
+fn tears_conflict(root: &Path, existing: &str, rendered: &str) -> bool {
+    fn markers(text: &str) -> [usize; 3] {
+        let count = |is: fn(&str) -> bool| text.lines().filter(|l| is(l)).count();
+        [
+            count(|l| l.starts_with("<<<<<<< ")),
+            count(|l| l == "======="),
+            count(|l| l.starts_with(">>>>>>> ")),
+        ]
+    }
+    if !has_conflict_markers(existing) {
+        return false;
+    }
+    let left = markers(rendered);
+    if left[0] == 0 && left[2] == 0 {
+        return false;
+    }
+    // The new section has no marker lines, so a render only removes them.
+    let [opening, separating, closing] =
+        std::array::from_fn(|i| markers(existing)[i].saturating_sub(left[i]));
+    opening != separating || separating != closing || project_file_in_conflict(root, "AGENTS.md")
 }
 
 /// Disambiguates an ID by appending a deterministic 8-hex SHA-256 suffix of `raw_key`.
