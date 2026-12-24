@@ -312,6 +312,8 @@ struct Scan {
     /// Comments blanked, literals kept.
     text: Vec<char>,
     cs: bool,
+    /// Inside a `declare` block, where namespaces need no `export`.
+    ambient: bool,
     /// Positions of the line breaks.
     breaks: Vec<usize>,
     found: Vec<(usize, Member)>,
@@ -359,13 +361,24 @@ impl Scan {
 
     /// Records `name`, declared on the line of `at`.
     fn add(&mut self, at: usize, name: String, signature: String, public: bool) {
-        let line = self.line(at);
+        self.record((at, at), MEMBER, name, signature, public);
+    }
+
+    /// Records an entry over the lines of `at..=end`.
+    fn record(
+        &mut self,
+        (at, end): (usize, usize),
+        kind: &'static str,
+        name: String,
+        signature: String,
+        public: bool,
+    ) {
         let span = SymbolSpan {
-            kind: MEMBER,
+            kind,
             signature,
             is_public: public,
-            line_start: line,
-            line_end: line,
+            line_start: self.line(at),
+            line_end: self.line(end),
         };
         self.found.push((at, Member { name, span }));
     }
@@ -611,19 +624,17 @@ impl Scan {
                     self.push((start, end), at, last, true);
                 }
                 if let Some((from, to)) = block(&self.code, at.min(end), end) {
-                    // Without `export` or `declare`, everything in the block is private.
-                    let ambient = self.collapse(start, at).contains("declare");
-                    if !public && !ambient && word != "global" && !name.is_empty() {
-                        let span = SymbolSpan {
-                            kind: NAMESPACE,
-                            signature: format!("{word} {name}"),
-                            is_public: false,
-                            line_start: self.line(start),
-                            line_end: self.line(to),
-                        };
-                        self.found.push((start, Member { name, span }));
+                    // Without `export`, a namespace is as public as the `declare` block around
+                    // it, and private outside one.
+                    let declared = self.collapse(start, at).contains("declare");
+                    let ambient = self.ambient || word == "global" || declared;
+                    if !public && !ambient && !name.is_empty() {
+                        let signature = format!("{word} {name}");
+                        self.record((start, to), NAMESPACE, name, signature, false);
                     }
+                    let outer = std::mem::replace(&mut self.ambient, ambient);
                     self.script(from, to);
+                    self.ambient = outer;
                 }
             }
             _ => {}
@@ -778,15 +789,17 @@ impl Scan {
 
     /// The members of every object type of the `type` statement at `from`.
     fn alias(&mut self, from: usize, span: &SymbolSpan) {
-        let first = self.found.len();
         let (end, _) = entry(&self.code, from, self.code.len(), ALIAS);
         let code = &self.code;
         if let Some(at) = assign(code, from, end) {
             self.objects(at + 1, end);
         }
-        // The span of a union ends with its first variant; the later ones are as public.
-        for (_, member) in &mut self.found[first..] {
-            member.span.is_public &= span.is_public || member.span.line_start <= span.line_end;
+        // The span of a union ends with its first variant: an entry as public as the alias
+        // covers the other lines, and a local export of the name publishes it.
+        if self.line(end) > span.line_end {
+            let lines = (self.offset(span.line_end), end);
+            let (name, signature) = (super::symbol_name(span), span.signature.clone());
+            self.record(lines, NAMESPACE, name, signature, span.is_public);
         }
     }
 
@@ -1097,6 +1110,7 @@ pub(crate) fn members(source: &str, ext: &str, spans: &[SymbolSpan]) -> Vec<Memb
         code,
         text,
         cs: ext == "cs",
+        ambient: false,
         found: Vec::new(),
     };
     let end = scan.code.len();
@@ -1460,6 +1474,7 @@ mod tests {
             let found = members(source, ext, &spans);
             let found: Vec<Expected> = found
                 .iter()
+                .filter(|m| m.span.kind != NAMESPACE)
                 .map(|m| {
                     assert_eq!(m.span.kind, MEMBER);
                     assert_eq!(m.span.line_start, m.span.line_end);

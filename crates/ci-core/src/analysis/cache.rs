@@ -766,6 +766,16 @@ mod tests {
 
         // (file, source, edited text, replacement, whether the digest changes)
         let cases: &[(&str, &str, &str, &str, bool)] = &[
+            ("a.ts", "interface Foo {\n  size: number\n}\nexport { type Foo }\nexport function h() {}\n", "size", "width", true),
+            ("a.ts", "interface Foo {\n  size: number\n}\nexport { type Foo as G }\n", "size", "width", true),
+            ("a.ts", "declare global {\n  namespace Express {\n    export interface Request {\n      user: string\n    }\n  }\n}\n", "user", "name", true),
+            ("a.ts", "declare module 'x' {\n  namespace Express {\n    export interface Request {\n      user: string\n    }\n  }\n}\n", "user", "name", true),
+            ("a.ts", "declare module 'x' {\n  namespace M {\n    export const Red: number\n  }\n}\n", "Red", "Blue", true),
+            ("a.ts", "namespace N {\n  export const Red = 1\n}\nexport = N\n", "Red", "Blue", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport type { A }\n", "b:", "c:", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport { A }\n", "b:", "c:", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport default A\n", "b:", "c:", true),
+            ("a.ts", "type A =\n  | { a: string }\n  | { b: string }\nexport function g() {}\n", "b:", "c:", false),
             ("a.go", GO_RECEIVER, "a int", "a, b int", true),
             ("a.go", GO_RECEIVER, "\"x\"", "\"y\"", false),
             (

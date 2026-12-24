@@ -238,12 +238,16 @@ fn local_name(header: &str) -> Option<&str> {
     let name = |c: char| !is_ident_char(c);
     let mut lists = ["export {", "export{", "export type {"].iter();
     if let Some(list) = lists.find_map(|p| header.strip_prefix(p)) {
-        return list.trim_start().split(name).next();
+        let list = list.trim_start();
+        // `{ type Foo }` names `Foo`; `{ type as x }` names `type`.
+        let typed = list.strip_prefix("type ").filter(|r| !r.starts_with("as "));
+        return typed.unwrap_or(list).split(name).next();
     }
     let commonjs = header.starts_with("exports.") || header.starts_with("module.exports");
     let assigned = header.split_once(" = ").filter(|_| commonjs);
-    let value = header
-        .strip_prefix("export default ")
+    let value = ["export default ", "export = "]
+        .iter()
+        .find_map(|p| header.strip_prefix(p))
         .or_else(|| assigned.map(|(_, value)| value))?;
     let value = value.trim_matches(['{', '}', ' ']).rsplit(": ").next()?;
     (!value.contains(name)).then_some(value)
