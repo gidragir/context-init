@@ -836,10 +836,14 @@ pub fn plan_update(
 
     let mut new_ids: Vec<String> = Vec::new();
     let mut matched_existing_ids = std::collections::HashSet::new();
+    let detected_ids: std::collections::HashSet<&str> =
+        new_subsystems.iter().map(|s| s.id.as_str()).collect();
     for new_sub in new_subsystems {
-        // An exact id wins over the layout aliases (`src_api` for `api`, `main` for `core`).
+        // An exact id wins over the layout aliases (`src_api` for `api`, `main` for `core`),
+        // and an entry still detected under its own id is never taken by an alias.
         let alias = |s: &SubsystemInfo| {
             !matched_existing_ids.contains(&s.id)
+                && !detected_ids.contains(s.id.as_str())
                 && (new_sub.id == format!("src_{}", s.id)
                     || s.id == new_sub.id.trim_start_matches("src_")
                     || (s.id == "core"
@@ -2203,6 +2207,41 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
         assert!(before == snapshot(&kd, &[&agents]), "update rewrote files");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_keeps_new_src_module_apart_from_same_named_dir() {
+        let root = quiet_root("samename");
+        let kd = root.join(".context-init/knowledge");
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::write(root.join("tools/gen.rs"), "pub fn gen_tool() {}\n").unwrap();
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &agents_opts()).unwrap();
+
+        fs::create_dir_all(root.join("src/tools")).unwrap();
+        fs::write(root.join("src/tools/mod.rs"), "pub fn run_tools() {}\n").unwrap();
+        let (analysis, subs) = deterministic(&root);
+        update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
+
+        let index = L0Index::load_from_file(&kd.join("L0_index.json")).unwrap();
+        for (id, file) in [("tools", "tools/gen.rs"), ("src_tools", "src/tools/mod.rs")] {
+            let sub = index.subsystems.iter().find(|s| s.id == id);
+            let sub = sub.unwrap_or_else(|| panic!("no subsystem {id}"));
+            let paths: Vec<&str> = sub.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(paths, [file], "{id}");
+        }
+        let plan = plan_update(
+            &analysis,
+            &subs,
+            &kd,
+            &PlanOptions {
+                agents_md: Some(StorageMode::Repo),
+                ..PlanOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(plan.is_empty(), "second update is not a noop");
         let _ = fs::remove_dir_all(&root);
     }
 
