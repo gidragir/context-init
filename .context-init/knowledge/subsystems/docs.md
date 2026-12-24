@@ -1,23 +1,23 @@
 ---
-directory: docs/superpowers
+directory: docs
 source:
   kind: git
-  blob_sha: 78e72d0a27908e840181bd56ad7696660871cd238552de3f50784c167f046aba
-  commit_sha: a3be8a60a2fbf5d90fee45f1d24da30f5e98d027
+  blob_sha: 782fd0d89ccb6c21b4ebe5da735dee8ad7efffd031b07e35b110a43f96a0c5fd
+  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
 generated_by:
   component: context-init
-  role: update
-  model: none
+  role: llm
+  model: local
 freshness:
-  total_entries: 15
+  total_entries: 26
   sampled_entries: 15
-  unsampled_entries: 0
+  unsampled_entries: 11
   pending_child_changes: 0
 ---
 
 # Подсистема: Docs (L1)
 
-Модуль и компоненты директории `docs` (15 файлов)
+Документация и планы для проекта context-init, включая дизайн и стратегии внедрения.
 
 > **Идентификатор:** `docs`
 > **Теги:** Rust (Cargo), docs
@@ -41,6 +41,8 @@ freshness:
 | `docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-29-backlog-decomposition.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-29-symbol-graph-design.md` | Исходный код |
+
+Показаны ключевые файлы: 15 из 26. Полный список: `context-init pack docs --toc`.
 
 ## 🔑 Ключевой контракт и экспорты
 ```text

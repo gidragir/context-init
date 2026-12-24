@@ -7,12 +7,12 @@ use crate::git::{GitBackend, RepoGitSnapshot, SystemGitBackend};
 use crate::openviking::{CardFreshness, CardFrontmatter, CardGeneratedBy, CardSource, OkfCard};
 use crate::storage::{
     has_conflict_markers, normalize_line_endings, now_rfc3339, safe_join, DriftReport,
-    GeneratorStamp, L0Index, ProjectCommands, SubsystemInfo, SummarySource,
+    GeneratorStamp, L0Index, ProjectCommands, SubsystemFile, SubsystemInfo, SummarySource,
     CURRENT_L0_SCHEMA_VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -173,6 +173,7 @@ pub fn render_subsystem_card_okf(
     model: &str,
 ) -> String {
     let entries = sub.files.len().max(sub.key_files.len());
+    let unsampled = sub.files.len() - shown_files(sub).len();
     let source = git_source.unwrap_or_else(|| CardSource {
         kind: "fs".to_string(),
         blob_sha: file_list_sha(sub),
@@ -188,7 +189,8 @@ pub fn render_subsystem_card_okf(
         },
         freshness: CardFreshness {
             total_entries: entries,
-            sampled_entries: entries,
+            sampled_entries: entries - unsampled,
+            unsampled_entries: unsampled,
             ..CardFreshness::default()
         },
     };
@@ -1091,6 +1093,7 @@ fn merge_detected(existing: &mut SubsystemInfo, new_sub: &SubsystemInfo) {
     existing.entrypoints = new_sub.entrypoints.clone();
     existing.key_files = new_sub.key_files.clone();
     existing.key_symbols = new_sub.key_symbols.clone();
+    existing.symbols_digest = new_sub.symbols_digest.clone();
     existing.test_command = new_sub.test_command.clone();
     existing.tokens = new_sub.tokens;
     existing.parent = new_sub.parent.clone();
@@ -1273,6 +1276,23 @@ fn render_l0_markdown(index: &L0Index, date: &str) -> String {
     md
 }
 
+/// Files the card details: those in `key_files`, all of `files` when `key_files` is empty.
+fn shown_files(sub: &SubsystemInfo) -> Vec<&SubsystemFile> {
+    let keys: BTreeSet<&str> = sub.key_files.iter().map(String::as_str).collect();
+    sub.files
+        .iter()
+        .filter(|f| keys.is_empty() || keys.contains(f.path.as_str()))
+        .collect()
+}
+
+/// Start of the card line about the files it does not show.
+pub const KEY_FILES_HINT: &str = "Показаны ключевые файлы: ";
+
+/// The CLI command a card names for the files it does not show.
+pub fn toc_cli_command(subsystem_id: &str) -> String {
+    format!("`context-init pack {subsystem_id} --toc`")
+}
+
 fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> String {
     let mut md = format!(
         "# Подсистема: {} (L1)\n\n{}\n\n> **Идентификатор:** `{}`\n> **Теги:** {}\n\n",
@@ -1286,7 +1306,8 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
     md.push_str("## 📁 Точки входа и структура файлов\n\n");
     if !sub.files.is_empty() {
         md.push_str("| Файл | Статус |\n| :--- | :--- |\n");
-        for file in &sub.files {
+        let shown = shown_files(sub);
+        for file in &shown {
             let badge = if file.is_entrypoint {
                 "⭐ Точка входа"
             } else {
@@ -1295,6 +1316,14 @@ fn render_subsystem_card(sub: &SubsystemInfo, analysis: &ProjectAnalysis) -> Str
             md.push_str(&format!("| `{}` | {} |\n", file.path, badge));
         }
         md.push('\n');
+        if shown.len() < sub.files.len() {
+            md.push_str(&format!(
+                "{KEY_FILES_HINT}{} из {}. Полный список: {}.\n\n",
+                shown.len(),
+                sub.files.len(),
+                toc_cli_command(&sub.id)
+            ));
+        }
     } else if !sub.key_files.is_empty() {
         md.push_str("| Файл | Статус |\n| :--- | :--- |\n");
         for file in &sub.key_files {
@@ -1701,6 +1730,7 @@ mod tests {
             entrypoints: Vec::new(),
             key_files: Vec::new(),
             key_symbols: Vec::new(),
+            symbols_digest: None,
             tags: vec!["core".to_string()],
             test_command: None,
             tokens: 100,
@@ -1805,6 +1835,7 @@ mod tests {
             entrypoints: Vec::new(),
             key_files: Vec::new(),
             key_symbols: Vec::new(),
+            symbols_digest: None,
             tags: Vec::new(),
             test_command: None,
             tokens: 1,
@@ -2220,6 +2251,77 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// [`quiet_root`] with a `src/many` module of 20 files.
+    fn many_files_root(tag: &str) -> std::path::PathBuf {
+        let root = quiet_root(tag);
+        fs::create_dir_all(root.join("src/many")).unwrap();
+        for i in 0..20 {
+            fs::write(
+                root.join(format!("src/many/f{i:02}.rs")),
+                format!("pub fn many_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        root
+    }
+
+    fn assert_card_shows_15_of_20(card: &str) {
+        assert_eq!(card.matches("| `src/many/").count(), 15, "{card}");
+        assert!(
+            card.contains(
+                "Показаны ключевые файлы: 15 из 20. \
+                 Полный список: `context-init pack src_many --toc`.\n\n"
+            ),
+            "{card}"
+        );
+    }
+
+    #[test]
+    fn card_shows_key_files_and_counts_the_rest() {
+        let root = many_files_root("keyfiles");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &agents_opts()).unwrap();
+        let card = fs::read_to_string(kd.join("subsystems/src_many.md")).unwrap();
+        assert_card_shows_15_of_20(&card);
+        let freshness = OkfCard::parse(&card).unwrap().frontmatter.freshness;
+        assert_eq!(
+            (
+                freshness.total_entries,
+                freshness.sampled_entries,
+                freshness.unsampled_entries
+            ),
+            (20, 15, 5)
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_refreshes_base_that_recorded_only_key_files() {
+        let root = many_files_root("oldshape");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        let mut capped = subs.clone();
+        for s in &mut capped {
+            let keys = s.key_files.clone();
+            s.files.retain(|f| keys.contains(&f.path));
+            s.key_files = s.files.iter().map(|f| f.path.clone()).collect();
+        }
+        generate(&analysis, &capped, &kd, &agents_opts()).unwrap();
+
+        update(&analysis, &subs, &kd, Some(StorageMode::Repo)).unwrap();
+        assert_eq!(load_sub(&kd, "src_many").files.len(), 20);
+        let card = fs::read_to_string(kd.join("subsystems/src_many.md")).unwrap();
+        assert_card_shows_15_of_20(&card);
+        let opts = PlanOptions {
+            prune: true,
+            agents_md: Some(StorageMode::Repo),
+        };
+        let plan = plan_update(&analysis, &subs, &kd, &opts).unwrap();
+        assert!(plan.is_empty(), "{:?}", plan.files);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn update_keeps_new_src_module_apart_from_same_named_dir() {
         let root = quiet_root("samename");
@@ -2597,6 +2699,35 @@ mod tests {
         .unwrap();
         assert_eq!(n, 1);
         id
+    }
+
+    #[test]
+    fn update_adds_the_symbols_digest_to_an_index_without_one() {
+        let root = quiet_root("digest_upgrade");
+        let kd = root.join(".context-init/knowledge");
+        let (analysis, subs) = deterministic(&root);
+        generate(&analysis, &subs, &kd, &GenerateOptions::default()).unwrap();
+        let l0 = kd.join("L0_index.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&l0).unwrap()).unwrap();
+        for sub in json["subsystems"].as_array_mut().unwrap() {
+            sub.as_object_mut().unwrap().remove("symbols_digest");
+        }
+        fs::write(&l0, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
+        let has_digest = || {
+            L0Index::load_from_file(&l0)
+                .unwrap()
+                .subsystems
+                .iter()
+                .any(|s| s.symbols_digest.is_some())
+        };
+        assert!(!has_digest());
+
+        assert!(!plan(&analysis, &subs, &kd).is_empty());
+        update(&analysis, &subs, &kd, None).unwrap();
+        assert!(has_digest());
+        assert!(plan(&analysis, &subs, &kd).is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

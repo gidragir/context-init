@@ -1,6 +1,7 @@
 //! `.mdo` metadata objects (XML): configuration subsystems and metadata objects (D7, D8).
 //! A subsystem becomes an L1 card; every other object is described lazily by an L2 card.
 
+use crate::analysis::detector::MAX_KEY_FILES;
 use crate::analysis::generator::sanitize_id;
 use crate::analysis::lang::adapter_for_ext;
 use crate::analysis::scope::ScopeFilter;
@@ -256,27 +257,23 @@ fn load_objects(root: &Path, files: &[String]) -> Vec<(String, MdoObject)> {
     out
 }
 
-fn subsystem_file(root: &Path, rel: &str, entrypoint: bool) -> SubsystemFile {
-    let lines = fs::read_to_string(root.join(rel)).map_or(0, |t| t.lines().count());
+/// A file of a metadata module. Its `lines` stay `0`: the key files of these modules are
+/// picked by path, so the file is not read.
+fn subsystem_file(rel: &str, entrypoint: bool) -> SubsystemFile {
     SubsystemFile {
         path: rel.to_string(),
         is_entrypoint: entrypoint,
-        lines,
+        lines: 0,
     }
 }
 
 /// L1 modules of a metadata project: one per configuration subsystem (with the files of the
 /// objects in its `<content>`) and one per kind of objects that belong to no subsystem.
-/// Returns the modules and the set of files they cover.
-pub(crate) fn discover_mdo_subsystems(
-    root: &Path,
-    files: &[String],
-) -> (Vec<DiscoveredModule>, BTreeSet<String>) {
+pub(crate) fn discover_mdo_subsystems(root: &Path, files: &[String]) -> Vec<DiscoveredModule> {
     let objects = load_objects(root, files);
-    let mut covered: BTreeSet<String> = BTreeSet::new();
     let mut modules = Vec::new();
     if objects.is_empty() {
-        return (modules, covered);
+        return modules;
     }
     // `Kind.Name` -> directory of the object
     let dir_of: BTreeMap<String, &str> = objects
@@ -303,8 +300,8 @@ pub(crate) fn discover_mdo_subsystems(
         rels.sort();
         rels.dedup();
         rels.sort_by_key(|r| (Some(r.as_str()) != entry, r.clone()));
-        rels.truncate(15);
-        let symbols: Vec<String> = rels
+        let key_files: Vec<String> = rels.iter().take(MAX_KEY_FILES).cloned().collect();
+        let symbols: Vec<String> = key_files
             .iter()
             .filter(|r| is_module(r))
             .filter_map(|r| fs::read_to_string(root.join(r)).ok())
@@ -322,8 +319,9 @@ pub(crate) fn discover_mdo_subsystems(
             entrypoints: entry.map(|e| vec![e.to_string()]).unwrap_or_default(),
             files: rels
                 .iter()
-                .map(|r| subsystem_file(root, r, Some(r.as_str()) == entry))
+                .map(|r| subsystem_file(r, Some(r.as_str()) == entry))
                 .collect(),
+            key_files,
             symbols,
             test_cmd: None,
         }
@@ -345,8 +343,6 @@ pub(crate) fn discover_mdo_subsystems(
             rels,
             Some(rel.as_str()),
         );
-        // Only files kept after truncation count as covered; the rest stay with the generic scan.
-        covered.extend(module.files.iter().map(|f| f.path.clone()));
         modules.push(module);
     }
 
@@ -372,10 +368,9 @@ pub(crate) fn discover_mdo_subsystems(
             rels,
             None,
         );
-        covered.extend(module.files.iter().map(|f| f.path.clone()));
         modules.push(module);
     }
-    (modules, covered)
+    modules
 }
 
 /// L2 card of the metadata object with `id` (`catalog_items`), generated on demand from the
@@ -430,8 +425,8 @@ mod tests {
     }
 
     #[test]
-    fn files_cut_by_the_module_cap_are_not_reported_as_covered() {
-        let root = std::env::temp_dir().join(format!("ci_mdo_cap_{}", std::process::id()));
+    fn module_lists_every_file_and_details_the_key_ones() {
+        let root = std::env::temp_dir().join(format!("ci_mdo_all_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let mut files = Vec::new();
         for i in 0..20 {
@@ -444,14 +439,10 @@ mod tests {
             .unwrap();
             files.push(rel);
         }
-        let (modules, covered) = discover_mdo_subsystems(&root, &files);
-        let kept: usize = modules.iter().map(|m| m.files.len()).sum();
-        assert_eq!(kept, 15);
-        assert_eq!(
-            covered.len(),
-            kept,
-            "cut files must stay with the generic scan"
-        );
+        let modules = discover_mdo_subsystems(&root, &files);
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].files.len(), 20);
+        assert_eq!(modules[0].key_files.len(), MAX_KEY_FILES);
         let _ = fs::remove_dir_all(&root);
     }
 

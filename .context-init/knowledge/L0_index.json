@@ -72,6 +72,7 @@
         "pub fn crate_info() -> &'static str",
         "pub fn count_tokens(text: &str) -> usize"
       ],
+      "symbols_digest": "46170460af938661",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -132,6 +133,7 @@
         "pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize",
         "pub struct DiscoveredModule"
       ],
+      "symbols_digest": "0cc1c48c422a65c7",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "llm",
@@ -165,6 +167,7 @@
         "pub struct DiskMetricsCache",
         "pub struct AnalyzedFileCache"
       ],
+      "symbols_digest": "f42423e5484aeb21",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -204,6 +207,7 @@
         "pub fn analyze_project_with(root: &Path, opts: &AnalyzeOptions) -> Result<ProjectAnalysis>",
         "pub fn analyze_project_with_cache(root: &Path, opts: &AnalyzeOptions, metrics_cache_dir: Option<&Path>, ) -> Result<ProjectAnalysis>"
       ],
+      "symbols_digest": "a2fcc84796d2e1d6",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -229,6 +233,7 @@
       "key_symbols": [
         "pub fn parse_gradle_workspace(root: &Path) -> (Option<String>, Vec<String>)"
       ],
+      "symbols_digest": "c516abf855bba99d",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_detector",
       "summary_source": "heuristic"
@@ -236,7 +241,7 @@
     {
       "id": "crates_ci-core_analysis_detector_tests",
       "name": "Ci Core Analysis Detector Tests",
-      "summary": "Тесты для `crates_ci-core_analysis_detector`",
+      "summary": "Тесты для детектора анализа в модуле ci-core.",
       "l1_path": "subsystems/crates_ci-core_analysis_detector_tests.md",
       "tags": [
         "Rust (Cargo)",
@@ -244,17 +249,23 @@
         "tests"
       ],
       "key_files": [
-        "crates/ci-core/src/analysis/detector/tests.rs"
+        "crates/ci-core/src/analysis/detector/tests.rs",
+        "crates/ci-core/src/analysis/detector/tests/metadata_fixture.rs"
       ],
       "files": [
         {
           "path": "crates/ci-core/src/analysis/detector/tests.rs",
           "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/detector/tests/metadata_fixture.rs",
+          "is_entrypoint": false
         }
       ],
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_detector",
-      "summary_source": "heuristic"
+      "summary_source": "llm",
+      "summary_model": "local"
     },
     {
       "id": "crates_ci-core_analysis_detector_tests_classifier",
@@ -279,6 +290,7 @@
         "pub fn test_target(rel: &str) -> Option<&'static str>",
         "pub fn test_group_stem(rel: &str) -> String"
       ],
+      "symbols_digest": "3c046e382281441e",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_detector",
       "summary_source": "heuristic"
@@ -313,6 +325,7 @@
         "pub(crate) fn commit_files(files: &[(std :: path :: PathBuf, String)]) -> Result<()>",
         "pub fn generate(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], knowledge_dir: &Path, opts: &GenerateOptions, ) -> Result<()>"
       ],
+      "symbols_digest": "9a351014dabf4738",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -320,7 +333,7 @@
     {
       "id": "crates_ci-core_analysis_lang",
       "name": "Ci Core Analysis Lang",
-      "summary": "Подсистема `crates/ci-core/src/analysis/lang` с ключевыми точками входа: crates/ci-core/src/analysis/lang/mod.rs",
+      "summary": "Модуль языковых адаптеров для анализа кода в ci-core, включая Rust, Python и другие.",
       "l1_path": "subsystems/crates_ci-core_analysis_lang.md",
       "tags": [
         "Rust (Cargo)",
@@ -330,17 +343,13 @@
         "crates/ci-core/src/analysis/lang/mod.rs"
       ],
       "key_files": [
-        "crates/ci-core/src/analysis/lang/brace.rs",
         "crates/ci-core/src/analysis/lang/bsl.rs",
         "crates/ci-core/src/analysis/lang/mod.rs",
         "crates/ci-core/src/analysis/lang/python.rs",
-        "crates/ci-core/src/analysis/lang/rust.rs"
+        "crates/ci-core/src/analysis/lang/rust.rs",
+        "crates/ci-core/src/analysis/lang/values.rs"
       ],
       "files": [
-        {
-          "path": "crates/ci-core/src/analysis/lang/brace.rs",
-          "is_entrypoint": false
-        },
         {
           "path": "crates/ci-core/src/analysis/lang/bsl.rs",
           "is_entrypoint": false
@@ -356,6 +365,10 @@
         {
           "path": "crates/ci-core/src/analysis/lang/rust.rs",
           "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/lang/values.rs",
+          "is_entrypoint": false
         }
       ],
       "key_symbols": [
@@ -363,16 +376,45 @@
         "pub const INLINE_ELIDED: &str = \"⋮\"",
         "pub struct SymbolSpan",
         "pub trait LanguageAdapter",
+        "pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String>",
         "pub fn symbol_name(span: &SymbolSpan) -> String",
         "pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>",
         "pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>",
-        "pub struct BraceLangAdapter",
         "pub struct BslAdapter",
         "pub struct PythonAdapter"
       ],
+      "symbols_digest": "7b26779048ba7cc1",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
-      "summary_source": "heuristic"
+      "summary_source": "llm",
+      "summary_model": "local"
+    },
+    {
+      "id": "crates_ci-core_analysis_lang_brace",
+      "name": "Ci Core Analysis Lang Brace",
+      "summary": "Языковой адаптер для обработки фигурных скобок в анализе кода.",
+      "l1_path": "subsystems/crates_ci-core_analysis_lang_brace.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_lang_brace"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/lang/brace.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/lang/brace.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct BraceLangAdapter"
+      ],
+      "symbols_digest": "5a327ad30f450cc8",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis_lang",
+      "summary_source": "llm",
+      "summary_model": "local"
     },
     {
       "id": "crates_ci-core_analysis_lang_kotlin",
@@ -395,6 +437,7 @@
       "key_symbols": [
         "pub struct KotlinAdapter"
       ],
+      "symbols_digest": "0f5868eea6ed318d",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "heuristic"
@@ -422,9 +465,10 @@
         "pub fn parse_mdo_xml(xml: &str) -> Result<MdoObject>",
         "pub fn semantic_diff(old: Option<&MdoObject>, new: &MdoObject) -> Vec<String>",
         "pub fn render_mdo_l2_card(obj: &MdoObject) -> String",
-        "pub(crate) fn discover_mdo_subsystems(root: &Path, files: &[String], ) -> (Vec<DiscoveredModule>, BTreeSet<String>)",
+        "pub(crate) fn discover_mdo_subsystems(root: &Path, files: &[String]) -> Vec<DiscoveredModule>",
         "pub fn find_object_card(root: &Path, scope: &ScopeConfig, id: &str) -> Result<Option<String>>"
       ],
+      "symbols_digest": "6f4afe71c4ea0ddc",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "heuristic"
@@ -451,14 +495,15 @@
         "pub(crate) enum Backtick",
         "pub(crate) struct Flavor",
         "pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String>",
+        "pub(crate) fn blank_comments(source: &str, f: Flavor) -> String",
         "pub(crate) struct LineRules",
         "pub(crate) fn go_private(t: &str) -> bool",
         "pub(crate) fn apply_options(text: &str, opts: &CompressOptions, rules: &LineRules) -> String",
         "pub(crate) type DetectFn<'a> = &'a dyn Fn(&str, Option<&'static str>) -> Option<(&'static str, bool)>",
         "pub(crate) struct SpanRules<'a>",
-        "pub(crate) fn signature_text(lines: &[&str], start: usize, sig_line: usize, sig_col: usize, ) -> String",
-        "pub(crate) fn brace_spans(source: &str, masked: &[String], rules: &SpanRules<'_>, ) -> Vec<SymbolSpan>"
+        "pub(crate) fn is_assign(chars: &[char], k: usize) -> bool"
       ],
+      "symbols_digest": "e82ff0ae349a77ae",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis_lang",
       "summary_source": "heuristic"
@@ -490,9 +535,10 @@
         "pub struct PackedSubsystems",
         "pub fn pack_subsystem(root: &Path, knowledge_dir: &Path, index: &L0Index, subsystem_id: &str, compress: bool, style: PackStyle, ) -> Result<PackedSubsystems>",
         "pub fn validate_file_patterns(patterns: &[String]) -> Result<GlobSet>",
-        "pub fn pack_subsystem_with(root: &Path, knowledge_dir: &Path, index: &L0Index, req: &PackRequest<'_>, ) -> Result<PackedSubsystems>",
-        "pub fn pack_files(root: &Path, subs: &[&SubsystemInfo], files: &[String], compress: bool, style: PackStyle, ) -> String"
+        "pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool",
+        "pub fn pack_subsystem_with(root: &Path, knowledge_dir: &Path, index: &L0Index, req: &PackRequest<'_>, ) -> Result<PackedSubsystems>"
       ],
+      "symbols_digest": "9b21ae7a77345d17",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -522,6 +568,7 @@
         "pub(crate) fn project_file_in_conflict(root: &Path, rel: &str) -> bool",
         "pub fn card_in_conflict(root: &Path, knowledge_dir: &Path, id: &str) -> bool"
       ],
+      "symbols_digest": "17f8265d252063c4",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -557,6 +604,7 @@
         "pub struct ScanReport",
         "pub fn scan_project(root: &Path, scope: &ScopeConfig) -> Result<ScanReport>"
       ],
+      "symbols_digest": "2bdbc81bda45897b",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -589,6 +637,7 @@
         "pub struct TrackedFiles",
         "pub struct ScopeFilter"
       ],
+      "symbols_digest": "576b797b278914bd",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -617,6 +666,7 @@
         "pub struct TaskDigestRequest<'a>",
         "pub fn build_task_digest(root: &Path, git: &dyn GitBackend, index: Option<&L0Index>, req: &TaskDigestRequest, ) -> Result<String>"
       ],
+      "symbols_digest": "0f015d62d28a9d5e",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -652,6 +702,7 @@
         "pub fn is_binary_available(bin_name: &str) -> bool",
         "pub fn is_binary_available_in_path(bin_name: &str, path_var: Option<&OsStr>) -> bool"
       ],
+      "symbols_digest": "ed0eab6d20dc1d18",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -686,6 +737,7 @@
         "pub fn resolve_common_git_dir(git_dir: &Path) -> PathBuf",
         "pub fn main_checkout_dir_name(repo_root: &Path) -> Option<String>"
       ],
+      "symbols_digest": "ca68bcd53ef8d148",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -719,6 +771,7 @@
         "pub fn extract_l0_abstract_with_limit(markdown: &str, max_chars: usize) -> String",
         "pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String"
       ],
+      "symbols_digest": "07844bad7f9f25f6",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -746,6 +799,7 @@
         "pub trait Retriever",
         "pub struct Bm25Retriever"
       ],
+      "symbols_digest": "9638cc1b4357ecde",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -780,6 +834,7 @@
         "pub struct SubsystemFile",
         "pub enum SummarySource"
       ],
+      "symbols_digest": "f8904911050c97db",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -819,6 +874,7 @@
         "pub struct TelemetryScope",
         "pub struct EfficiencySignal"
       ],
+      "symbols_digest": "2b6937e7de8ddebf",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -867,6 +923,7 @@
         "pub trait LlmProvider",
         "pub struct LlmExecutionError"
       ],
+      "symbols_digest": "75b43468014b93e3",
       "test_command": "rtk cargo test -p ci-llm",
       "summary_source": "heuristic"
     },
@@ -895,6 +952,7 @@
         "pub struct LlmTelemetryRecord",
         "pub struct TelemetryDecorator"
       ],
+      "symbols_digest": "1cd2e30b6b73e8e1",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -923,6 +981,7 @@
         "pub fn enrich_subsystems(router: &RoleRouter, prompts: &PromptTemplateRegistry, role: RoleName, analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo], model_override: Option<&str>, ) -> EnrichOutcome",
         "pub fn cli_outcome_message(outcome: &EnrichOutcome) -> Option<String>"
       ],
+      "symbols_digest": "bbc24abdad3a10e7",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -953,6 +1012,7 @@
         "pub struct PromptTemplateRegistry",
         "pub fn language_instruction(language: &str) -> String"
       ],
+      "symbols_digest": "6e207094faf9224e",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -987,6 +1047,7 @@
         "pub fn validate_agent_submission(package: &AgentWorkPackage, submission: &Value, ) -> Result<ValidatedAgentOutput>",
         "pub struct ExtensionPointError"
       ],
+      "symbols_digest": "80d3bf8ea7810abc",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1013,6 +1074,7 @@
         "pub enum RoleExecutionOutcome",
         "pub struct RoleRouter"
       ],
+      "symbols_digest": "29b3daf29e98ed2c",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1041,6 +1103,7 @@
         "pub fn validate_json_schema(schema: &Value, instance: &Value) -> Result<()>",
         "pub fn default_role_json_schema(role: RoleName) -> Value"
       ],
+      "symbols_digest": "67c5070ea3620c50",
       "test_command": "rtk cargo test -p ci-llm",
       "parent": "crates_ci-llm",
       "summary_source": "heuristic"
@@ -1076,6 +1139,7 @@
         "pub const VERSION: &str = env !(\"CARGO_PKG_VERSION\")",
         "pub fn crate_info() -> String"
       ],
+      "symbols_digest": "853c875497decd55",
       "test_command": "rtk cargo test -p ci-mcp",
       "summary_source": "heuristic"
     },
@@ -1106,6 +1170,7 @@
         "pub struct ContextHandler",
         "pub struct PackHandlerParams<'a>"
       ],
+      "symbols_digest": "a9a373fd1925f70f",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1140,6 +1205,7 @@
         "pub fn format_footer(truncated: bool, next_cursor: Option<&str>, stale: bool, tokens: usize, ) -> String",
         "pub struct FooterExtras<'a>"
       ],
+      "symbols_digest": "1dff8e29f6988a17",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1174,6 +1240,7 @@
         "pub fn stale_subsystem_ids(project: &ResolvedProject) -> Result<BTreeSet<String>>",
         "pub fn validate_model_override(config: &Config, model_override: Option<&str>) -> Result<()>"
       ],
+      "symbols_digest": "819e751c2314a5b7",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1202,6 +1269,7 @@
         "pub fn roots_to_paths(roots: &[Root]) -> Vec<PathBuf>",
         "pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()>"
       ],
+      "symbols_digest": "e7872687ae18a15e",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1236,6 +1304,7 @@
         "pub struct McpFeedbackParams",
         "pub struct FeedbackResult"
       ],
+      "symbols_digest": "3edaa91a3dba9549",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1243,7 +1312,7 @@
     {
       "id": "docs",
       "name": "Docs",
-      "summary": "Модуль и компоненты директории `docs` (15 файлов)",
+      "summary": "Документация и планы для проекта context-init, включая дизайн и стратегии внедрения.",
       "l1_path": "subsystems/docs.md",
       "tags": [
         "Rust (Cargo)",
@@ -1267,6 +1336,14 @@
         "docs/superpowers/specs/2026-11-29-symbol-graph-design.md"
       ],
       "files": [
+        {
+          "path": "docs/adr/0001-working-tree-content-hash-for-card-freshness.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/adr/0002-content-defined-card-freshness.md",
+          "is_entrypoint": false
+        },
         {
           "path": "docs/superpowers/plans/2026-10-23-v0.3-step5-cli.md",
           "is_entrypoint": false
@@ -1304,7 +1381,39 @@
           "is_entrypoint": false
         },
         {
+          "path": "docs/superpowers/plans/2026-12-03-cli-honor-touch-agents-md-in-update.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/plans/2026-12-03-skip-empty-commands-file.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/plans/2026-12-20-content-defined-freshness.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/prompts/2026-11-15-context-init-pack-and-sync-improvements-prompt.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/prompts/2026-11-29-backlog-decomposition-prompt.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-23-v0.3-step5-cli-design.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-24-repo-storage-design.md",
+          "is_entrypoint": false
+        },
+        {
           "path": "docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-11-01-data-projects-production-design.md",
           "is_entrypoint": false
         },
         {
@@ -1317,6 +1426,10 @@
         },
         {
           "path": "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-11-28-update-idempotency-design.md",
           "is_entrypoint": false
         },
         {
@@ -1337,7 +1450,8 @@
         "pub fn atomic_write_str(path: &Path, content: &str) -> Result<()>",
         "pub fn create_secure_temp_markdown(content: &str) -> Result<std::path::PathBuf>"
       ],
-      "summary_source": "heuristic"
+      "summary_source": "llm",
+      "summary_model": "local"
     },
     {
       "id": "references",
@@ -1362,7 +1476,7 @@
     {
       "id": "reports",
       "name": "Reports",
-      "summary": "Модуль и компоненты директории `reports` (15 файлов)",
+      "summary": "Отчеты и документы для проекта context-init, включая результаты исследований и анализ.",
       "l1_path": "subsystems/reports.md",
       "tags": [
         "Rust (Cargo)",
@@ -1407,6 +1521,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "reports/subagents/ci-core_summary.md",
+          "is_entrypoint": false
+        },
+        {
           "path": "reports/subagents/ci-core_verification.md",
           "is_entrypoint": false
         },
@@ -1424,6 +1542,10 @@
         },
         {
           "path": "reports/subagents/ci-mcp_verification.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "reports/subagents/context-init_summary.md",
           "is_entrypoint": false
         },
         {
@@ -1459,7 +1581,8 @@
         "pub subsystem_id: &'a str, pub mode: PackMode, pub style: PackStyle, pub compress_opts: CompressOptions, /// Список относительных путей или glob-масок(...). pub files: &'a [String], /// Фильтр имён символов/методов дл...",
         "pub files: Option<Vec<String>>, #[serde(...)] pub symbols: Option<Vec<String>>, #[serde(default)] pub mode: Option<String>, // \"full\" | \"compressed\" | \"toc\" ``` В `PackArgs` (`src/cli/pack.rs:18`): - `--files <GLOB_OR_PATH>` (repeatable / comma-separated) и алиас `--fil..."
       ],
-      "summary_source": "heuristic"
+      "summary_source": "llm",
+      "summary_model": "local"
     },
     {
       "id": "scripts",
@@ -1529,6 +1652,7 @@
         "def audit_antigravity(dirs: Iterable[Path]) -> Tuple[int, Counter]",
         "def format_json_output( claude_results: Dict[str, Dict[str, Dict[str, int]]], ag_dbs: int, ag_tools: Counter, ) -> str"
       ],
+      "symbols_digest": "f0296e089279b792",
       "summary_source": "heuristic"
     },
     {
@@ -1648,6 +1772,7 @@
         "pub fn run(global: &GlobalArgs, args: &ConfigArgs) -> Result<ExitCode>",
         "pub struct FeedbackArgs"
       ],
+      "symbols_digest": "17ced6c2d20b8e41",
       "summary_source": "heuristic"
     },
     {
@@ -1675,6 +1800,7 @@
         "pub enum HookHarness",
         "pub fn run(args: &HookArgs) -> Result<ExitCode>"
       ],
+      "symbols_digest": "be51f6f6d9a9d3c9",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -1703,6 +1829,7 @@
         "pub fn apply_cli_budget(levels: &[BudgetLevel], budget: &CliBudget<'_>, query: &[&str], render: &mut dyn FnMut(&BudgetLevel) -> Result<String>, ) -> Result<String>",
         "pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<ExitCode>"
       ],
+      "symbols_digest": "1c1a58947ff25ef2",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -1759,6 +1886,7 @@
         "pub enum ConfigFormat",
         "pub enum RuleTarget"
       ],
+      "symbols_digest": "3fd295399077857d",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -1803,6 +1931,6 @@
   ],
   "generator": {
     "version": "0.8.0",
-    "build": "53bab3b-dirty"
+    "build": "88d794e-dirty"
   }
 }

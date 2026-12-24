@@ -638,6 +638,7 @@ mod tests {
                 key_files: vec![],
                 files: vec![],
                 key_symbols: vec![],
+                symbols_digest: None,
                 test_command: None,
                 tokens: 0,
                 parent: None,
@@ -727,6 +728,7 @@ mod tests {
                     lines: 10,
                 }],
                 key_symbols: vec![],
+                symbols_digest: None,
                 test_command: None,
                 tokens: 10,
                 parent: None,
@@ -1971,6 +1973,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subsystem_card_names_the_mcp_call_for_the_remaining_files() {
+        let tmp = TempDirGuard::new("card_hint");
+        write_fixture(tmp.path());
+        fs::create_dir_all(tmp.path().join("many")).unwrap();
+        for i in 0..20 {
+            fs::write(
+                tmp.path().join(format!("many/a{i}.rs")),
+                format!("pub fn many_{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        let project = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await
+            .unwrap();
+        let index = project.load_l0_index().unwrap();
+        let sub = index.subsystems.iter().find(|s| s.id == "many").unwrap();
+        let file = project.card_file(sub).expect("card on disk");
+        let card = || {
+            ContextHandler::get_subsystem(&project, "many", None, &TelemetryScope::disabled())
+                .unwrap()
+        };
+        let mcp = "`context_pack` with `subsystem_id=\"many\"`, `mode=\"toc\"`";
+        let prose = "Manual note: run `context-init pack many --toc` in CI.";
+        let written = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{written}\n{prose}\n")).unwrap();
+        let from_disk = card();
+        assert!(from_disk.contains(mcp), "{from_disk}");
+        assert!(from_disk.contains(prose), "{from_disk}");
+        assert_eq!(
+            from_disk.matches("context-init pack").count(),
+            1,
+            "{from_disk}"
+        );
+        let on_disk = fs::read_to_string(&file).unwrap();
+        assert!(
+            on_disk.contains("`context-init pack many --toc`"),
+            "{on_disk}"
+        );
+        fs::remove_file(&file).unwrap();
+        let synthesized = card();
+        assert!(synthesized.contains(mcp), "{synthesized}");
+        assert!(!synthesized.contains("context-init pack"), "{synthesized}");
+    }
+
+    #[tokio::test]
+    async fn rerank_keeps_the_declaring_subsystem_first() {
+        let tmp = TempDirGuard::new("search_rerank_declared");
+        write_fixture(tmp.path());
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        let project = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await
+            .unwrap();
+        let other = project
+            .load_l0_index()
+            .unwrap()
+            .subsystems
+            .iter()
+            .map(|s| s.id.clone())
+            .find(|id| id.contains("store"))
+            .unwrap();
+        // The scripted model names another subsystem only.
+        let router = search_router(
+            &project,
+            Some(&format!("{{\"ranked_ids\": [\"{other}\"]}}")),
+        );
+        let mut scripted = project.clone();
+        scripted.config.roles.search = vec!["scripted".to_string()];
+        let out = ContextHandler::search(
+            &scripted,
+            "run_engine",
+            None,
+            &router,
+            &TelemetryScope::disabled(),
+        )
+        .unwrap();
+        let ids: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("### `")?.split('`').next())
+            .collect();
+        assert!(ids[0].contains("engine"), "{out}");
+        assert_eq!(ids[1], other, "{out}");
+    }
+
+    #[tokio::test]
     async fn search_with_llm_role_reranks_top_hits() {
         let tmp = TempDirGuard::new("search_rerank");
         write_fixture(tmp.path());
@@ -2368,6 +2465,7 @@ mod tests {
                 key_files: vec![format!("src/sub_{i}/file_0.rs")],
                 files,
                 key_symbols,
+                symbols_digest: None,
                 test_command: None,
                 tokens: 150,
                 parent: None,

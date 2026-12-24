@@ -197,7 +197,11 @@ fn subsystem_facts(analysis: &ProjectAnalysis, subsystems: &[SubsystemInfo]) -> 
         analysis.description
     );
     for s in subsystems {
-        let files: Vec<&str> = s.files.iter().take(5).map(|f| f.path.as_str()).collect();
+        let files: Vec<&str> = if s.key_files.is_empty() {
+            s.files.iter().take(5).map(|f| f.path.as_str()).collect()
+        } else {
+            s.key_files.iter().take(5).map(String::as_str).collect()
+        };
         let symbols: Vec<&str> = s.key_symbols.iter().take(5).map(String::as_str).collect();
         facts.push_str(&format!(
             "- id `{}` ({}): files [{}]; entrypoints [{}]; symbols [{}]\n",
@@ -302,6 +306,7 @@ mod tests {
                 key_files: vec![],
                 files: vec![],
                 key_symbols: vec![],
+                symbols_digest: None,
                 test_command: None,
                 tokens: 0,
                 parent: None,

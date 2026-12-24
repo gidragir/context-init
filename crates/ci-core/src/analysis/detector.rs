@@ -6,7 +6,7 @@ use crate::analysis::types::{DiscoveredModule, NameSource, ProjectAnalysis};
 use crate::config::{ScopeConfig, DEFAULT_SPLIT_THRESHOLD_TOKENS};
 use crate::storage::{ProjectCommands, ProjectType, SubsystemFile};
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -207,10 +207,23 @@ pub fn analyze_project_with_cache(
     );
     // Metadata projects (`.mdo`): configuration subsystems replace the directory modules
     // whose files they fully cover (D8).
-    let (mdo_modules, covered) = mdo::discover_mdo_subsystems(&canonical, scope_filter.files());
+    let mdo_modules = mdo::discover_mdo_subsystems(&canonical, scope_filter.files());
     if !mdo_modules.is_empty() {
-        detected_modules
-            .retain(|m| m.files.is_empty() || !m.files.iter().all(|f| covered.contains(&f.path)));
+        let key_covered: BTreeSet<&str> = mdo_modules
+            .iter()
+            .flat_map(|m| m.key_files.iter().map(String::as_str))
+            .collect();
+        let covered: BTreeSet<&str> = mdo_modules
+            .iter()
+            .flat_map(|m| m.files.iter().map(|f| f.path.as_str()))
+            .collect();
+        // Both must hold: covered key files decide which directory ids are replaced, and
+        // covering every file means no file is lost with the replaced module.
+        detected_modules.retain(|m| {
+            m.files.is_empty()
+                || !m.key_files.iter().all(|k| key_covered.contains(k.as_str()))
+                || !m.files.iter().all(|f| covered.contains(f.path.as_str()))
+        });
         detected_modules.extend(mdo_modules);
         detected_modules.sort_by(|a, b| a.dir_path.cmp(&b.dir_path).then_with(|| a.id.cmp(&b.id)));
     }
@@ -1168,6 +1181,7 @@ fn discover_subsystems(
                         .find(|m| m.dir_path == target_dir_path)
                     {
                         existing.name = mod_id;
+                        existing.key_files.push(sub_file.path.clone());
                         existing.files.push(sub_file);
                         if is_ep && !existing.entrypoints.contains(&rel) {
                             existing.entrypoints.push(rel);
@@ -1184,6 +1198,7 @@ fn discover_subsystems(
                             parent: None,
                             dir_path: target_dir_path,
                             name: stem,
+                            key_files: vec![sub_file.path.clone()],
                             files: vec![sub_file],
                             entrypoints: if is_ep { vec![rel] } else { Vec::new() },
                             symbols,
@@ -1395,13 +1410,12 @@ fn inspect_dir(
         return DirModules::Split(out);
     }
 
-    let files = representative_files(all_files);
-    let entrypoints: Vec<String> = files
-        .iter()
-        .filter(|f| f.is_entrypoint)
-        .map(|f| f.path.clone())
-        .collect();
-    let symbols = extract_symbols_from_files(ctx, dir, &files, deep);
+    let ModuleContents {
+        files,
+        key_files,
+        entrypoints,
+        symbols,
+    } = module_contents(ctx, dir, all_files, deep);
 
     DirModules::Single(DiscoveredModule {
         id,
@@ -1409,10 +1423,41 @@ fn inspect_dir(
         dir_path: rel_path,
         name: module_name,
         files,
+        key_files,
         entrypoints,
         symbols,
         test_cmd,
     })
+}
+
+/// The file-derived fields of a [`DiscoveredModule`].
+struct ModuleContents {
+    files: Vec<SubsystemFile>,
+    key_files: Vec<String>,
+    entrypoints: Vec<String>,
+    symbols: Vec<String>,
+}
+
+/// Orders all `files` of a module (entrypoints first, then by path) and takes its key files,
+/// entrypoints and symbols (resolved from `dir`) from the representative ones.
+fn module_contents(
+    ctx: &Ctx,
+    dir: &Path,
+    mut files: Vec<SubsystemFile>,
+    deep: bool,
+) -> ModuleContents {
+    sort_entrypoints_first(&mut files);
+    let representative = representative_files(&files);
+    ModuleContents {
+        key_files: representative.iter().map(|f| f.path.clone()).collect(),
+        entrypoints: representative
+            .iter()
+            .filter(|f| f.is_entrypoint)
+            .map(|f| f.path.clone())
+            .collect(),
+        symbols: extract_symbols_from_files(ctx, dir, &representative, deep),
+        files,
+    }
 }
 
 fn contains_relevant_files(ctx: &Ctx, dir: &Path) -> bool {
@@ -1459,22 +1504,30 @@ fn contains_relevant_files_depth(
     })
 }
 
-/// Keeps the 15 most representative files (entrypoints first, then larger, then by path)
-/// and returns them ordered entrypoints first, then by path, so a file growing past
-/// another does not reorder the output.
-fn representative_files(mut files: Vec<SubsystemFile>) -> Vec<SubsystemFile> {
+/// Number of representative files a module details in its card.
+pub(crate) const MAX_KEY_FILES: usize = 15;
+
+fn sort_entrypoints_first(files: &mut [SubsystemFile]) {
+    files.sort_by(|a, b| {
+        b.is_entrypoint
+            .cmp(&a.is_entrypoint)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+
+/// The [`MAX_KEY_FILES`] most representative files (entrypoints first, then larger, then by
+/// path), ordered entrypoints first, then by path, so a file growing past another does not
+/// reorder the output.
+fn representative_files(files: &[SubsystemFile]) -> Vec<SubsystemFile> {
+    let mut files = files.to_vec();
     files.sort_by(|a, b| {
         b.is_entrypoint
             .cmp(&a.is_entrypoint)
             .then_with(|| b.lines.cmp(&a.lines))
             .then_with(|| a.path.cmp(&b.path))
     });
-    files.truncate(15);
-    files.sort_by(|a, b| {
-        b.is_entrypoint
-            .cmp(&a.is_entrypoint)
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    files.truncate(MAX_KEY_FILES);
+    sort_entrypoints_first(&mut files);
     files
 }
 
@@ -1891,19 +1944,19 @@ impl SplitContext<'_> {
         parent: Option<&str>,
         files: Vec<SubsystemFile>,
     ) -> DiscoveredModule {
-        let files = representative_files(files);
-        let entrypoints = files
-            .iter()
-            .filter(|f| f.is_entrypoint)
-            .map(|f| f.path.clone())
-            .collect();
-        let symbols = extract_symbols_from_files(self.ctx, dir, &files, self.deep);
+        let ModuleContents {
+            files,
+            key_files,
+            entrypoints,
+            symbols,
+        } = module_contents(self.ctx, dir, files, self.deep);
         DiscoveredModule {
             id: id.to_string(),
             parent: parent.map(str::to_string),
             dir_path: self.ctx.rel(path),
             name: name.to_string(),
             files,
+            key_files,
             entrypoints,
             symbols,
             test_cmd: self.test_cmd.clone(),
@@ -2084,14 +2137,47 @@ pub(crate) fn compute_symbols(path: &str, content: &str, deep: bool) -> Vec<Stri
     extract_multiline_symbols(content, &ext, deep)
 }
 
+/// Signatures of the public declarations of a file, without comments, bodies and limits.
+/// The result does not depend on line endings. A language without an adapter (shell, C/C++,
+/// SQL, ...) has no symbols here.
+pub(crate) fn all_public_symbols(path: &str, content: &str) -> Vec<String> {
+    let content = content.replace("\r\n", "\n");
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    crate::analysis::lang::adapter_for_ext(&ext).map_or_else(Vec::new, |adapter| {
+        adapter.public_signatures(&content, &ext)
+    })
+}
+
 pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
+    extract_rust_symbols_within(content, deep, if deep { 30 } else { 10 }, false)
+}
+
+/// Public items of Rust `content`, with `members` (trait and impl methods) on request;
+/// stops after the item that reaches `max_symbols`. With `qualified`, a method is prefixed
+/// with its trait or `impl` block.
+pub(crate) fn extract_rust_symbols_within(
+    content: &str,
+    members: bool,
+    max_symbols: usize,
+    qualified: bool,
+) -> Vec<String> {
     let mut symbols = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |symbols: &mut Vec<String>, raw: String| {
+        if let Some(sanitized) = sanitize_symbol(&raw) {
+            if seen.insert(sanitized.clone()) {
+                symbols.push(sanitized);
+            }
+        }
+    };
     let file = match syn::parse_file(content) {
         Ok(f) => f,
         Err(_) => return Vec::new(),
     };
-
-    let max_symbols = if deep { 30 } else { 10 };
 
     for item in file.items {
         if item_attrs(&item).is_some_and(has_cfg_test) {
@@ -2104,11 +2190,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     let sig = &f.sig;
                     let full = quote::quote!(#vis #sig).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Struct(s) => {
@@ -2118,11 +2200,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     let generics = &s.generics;
                     let full = quote::quote!(#vis struct #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Enum(e) => {
@@ -2132,11 +2210,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     let generics = &e.generics;
                     let full = quote::quote!(#vis enum #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Trait(t) => {
@@ -2146,23 +2220,20 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     let generics = &t.generics;
                     let full = quote::quote!(#vis trait #ident #generics).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
-                    if deep {
+                    let cleaned_trait = cleaned.clone();
+                    add(&mut symbols, cleaned);
+                    if members {
                         for trait_item in &t.items {
                             if let syn::TraitItem::Fn(trait_fn) = trait_item {
                                 let sig = &trait_fn.sig;
                                 let full = quote::quote!(#sig).to_string();
-                                let cleaned =
-                                    format!("    {}", normalize_signature_whitespace(&full));
-                                if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                                    if !symbols.contains(&sanitized) {
-                                        symbols.push(sanitized);
-                                    }
-                                }
+                                let method = normalize_signature_whitespace(&full);
+                                let cleaned = if qualified {
+                                    format!("{cleaned_trait} > {method}")
+                                } else {
+                                    format!("    {method}")
+                                };
+                                add(&mut symbols, cleaned);
                             }
                         }
                     }
@@ -2176,11 +2247,7 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     let ty = &t.ty;
                     let full = quote::quote!(#vis type #ident #generics = #ty).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
             syn::Item::Const(c) => {
@@ -2191,14 +2258,15 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                     let expr = &c.expr;
                     let full = quote::quote!(#vis const #ident: #ty = #expr).to_string();
                     let cleaned = normalize_signature_whitespace(&full);
-                    if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                        if !symbols.contains(&sanitized) {
-                            symbols.push(sanitized);
-                        }
-                    }
+                    add(&mut symbols, cleaned);
                 }
             }
-            syn::Item::Impl(imp) if deep => {
+            syn::Item::Impl(imp) if members => {
+                let header = if qualified {
+                    impl_header(&imp)
+                } else {
+                    String::new()
+                };
                 for item in &imp.items {
                     if let syn::ImplItem::Fn(method) = item {
                         if is_syn_pub(&method.vis) {
@@ -2206,10 +2274,10 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
                             let sig = &method.sig;
                             let full = quote::quote!(#vis #sig).to_string();
                             let cleaned = normalize_signature_whitespace(&full);
-                            if let Some(sanitized) = sanitize_symbol(&cleaned) {
-                                if !symbols.contains(&sanitized) {
-                                    symbols.push(sanitized);
-                                }
+                            if qualified {
+                                add(&mut symbols, format!("{header} > {cleaned}"));
+                            } else {
+                                add(&mut symbols, cleaned);
                             }
                         }
                     }
@@ -2224,6 +2292,17 @@ pub fn extract_rust_symbols(content: &str, deep: bool) -> Vec<String> {
     }
 
     symbols
+}
+
+/// `impl<G> Trait for Type` of an `impl` block.
+fn impl_header(imp: &syn::ItemImpl) -> String {
+    let generics = &imp.generics;
+    let ty = &imp.self_ty;
+    let full = match &imp.trait_ {
+        Some((_, path, _)) => quote::quote!(impl #generics #path for #ty),
+        None => quote::quote!(impl #generics #ty),
+    };
+    normalize_signature_whitespace(&full.to_string())
 }
 
 fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {

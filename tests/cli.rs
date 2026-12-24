@@ -1,5 +1,8 @@
 //! End-to-end tests of the `context-init` binary with an isolated HOME/XDG environment.
 
+#[path = "../crates/ci-core/src/analysis/detector/tests/metadata_fixture.rs"]
+mod metadata_fixture;
+
 use ci_mcp::{ContextInitServer, McpTaskParams};
 use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
@@ -311,6 +314,199 @@ fn cli_pack_files_filter_and_validation() {
     assert!(!mode.status.success());
     let ok = sb.run(&["pack", "all", ".", "--files", "*.rs", "--mode", "full"]);
     assert!(ok.status.success(), "{}{}", stdout(&ok), stderr(&ok));
+}
+
+/// `manyfiles/`: 20 source files, more than `key_files` holds.
+fn write_many_files(root: &Path) {
+    let dir = root.join("manyfiles");
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..20 {
+        fs::write(
+            dir.join(format!("a{i}.rs")),
+            format!("pub fn many_{i}() {{}}\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// Commits the project, builds its base and commits that too; `check` is then clean.
+fn init_committed(sb: &Sandbox) {
+    let root = sb.project();
+    sb.git_in(&root, &["init", "-q"]);
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "sources"]);
+    let init = sb.run(&["init", ".", "--compact"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "base"]);
+    assert_clean_check(sb);
+}
+
+fn assert_clean_check(sb: &Sandbox) {
+    let check = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert!(
+        check.status.success(),
+        "{}{}",
+        stdout(&check),
+        stderr(&check)
+    );
+}
+
+fn assert_drift_in(sb: &Sandbox, subsystem: &str) {
+    let check = sb.run(&["check", ".", "--exit-code", "--compact"]);
+    assert_eq!(check.status.code(), Some(1), "{}", stdout(&check));
+    assert!(stdout(&check).contains(subsystem), "{}", stdout(&check));
+}
+
+#[test]
+fn cli_check_reports_a_public_symbol_change_in_any_subsystem_file() {
+    let sb = Sandbox::new("digest_drift");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    fs::write(
+        sb.project().join("manyfiles/a8.rs"),
+        "pub fn many_8() {}\nfn hidden() -> u8 {\n    1\n}\n",
+    )
+    .unwrap();
+    init_committed(&sb);
+
+    fs::write(
+        sb.project().join("manyfiles/a8.rs"),
+        "pub fn many_8() {}\nfn hidden() -> u8 {\n    2\n}\n",
+    )
+    .unwrap();
+    assert_clean_check(&sb);
+
+    fs::write(sb.project().join("manyfiles/a9.rs"), "pub struct ZZ;\n").unwrap();
+    assert_drift_in(&sb, "manyfiles");
+
+    let update = sb.run(&["update", ".", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert_clean_check(&sb);
+    sb.git_in(&sb.project(), &["add", "-A"]);
+    sb.git_in(&sb.project(), &["commit", "-q", "-m", "change"]);
+    let again = sb.run(&["update", ".", "--compact"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn cli_check_reports_a_public_symbol_change_in_a_large_metadata_subsystem() {
+    let sb = Sandbox::new("digest_drift_mdo");
+    fs::create_dir_all(sb.project()).unwrap();
+    metadata_fixture::write_billing_project(&sb.project());
+    init_committed(&sb);
+
+    fs::write(
+        sb.project().join("src/Catalogs/In19/ManagerModule.bsl"),
+        "Function Release() Export\n    Return 1;\nEndFunction\n",
+    )
+    .unwrap();
+    assert_drift_in(&sb, "subsystem_billing");
+}
+
+#[test]
+fn cli_pack_reaches_every_file_of_a_large_subsystem() {
+    let sb = Sandbox::new("pack_many");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let one = sb.run(&["pack", "manyfiles", ".", "--files", "manyfiles/a9.rs"]);
+    assert!(one.status.success(), "{}{}", stdout(&one), stderr(&one));
+    assert!(stdout(&one).contains("many_9"), "{}", stdout(&one));
+    let toc = sb.run(&["pack", "manyfiles", ".", "--toc"]);
+    assert!(toc.status.success(), "{}{}", stdout(&toc), stderr(&toc));
+    let toc = stdout(&toc);
+    assert!(toc.contains("(20 files)"), "{toc}");
+    let (detailed, listed) = toc
+        .split_once(
+            "Other files (5); for symbols repeat with `files` set to a path or glob:\nmanyfiles/\n",
+        )
+        .unwrap_or_else(|| panic!("no list of other files: {toc}"));
+    let others = non_key_files(&sb);
+    assert_eq!(others.len(), 5, "{others:?}");
+    for i in 0..20 {
+        let name = format!("a{i}.rs");
+        let path = format!("manyfiles/{name}");
+        if others.contains(&path) {
+            assert!(
+                listed.contains(&format!("  {name} (1L)\n")),
+                "{path}: {toc}"
+            );
+            assert!(!detailed.contains(&path), "{path}: {toc}");
+        } else {
+            assert!(
+                detailed.contains(&format!("{path} (1L)\n")),
+                "{path}: {toc}"
+            );
+        }
+    }
+    assert!(!listed.contains("pub fn"), "{toc}");
+    let one = stdout(&sb.run(&["pack", "manyfiles", ".", "--toc", "--files", &others[0]]));
+    assert!(one.contains("pub fn many_"), "{one}");
+    assert!(!one.contains("Other files"), "{one}");
+}
+
+/// Files of the `manyfiles` subsystem that are not among its key files, in index order.
+fn non_key_files(sb: &Sandbox) -> Vec<String> {
+    let index_path = sb.project().join(".context-init/knowledge/L0_index.json");
+    let index = ci_core::storage::L0Index::load_from_file(&index_path).unwrap();
+    let sub = index
+        .subsystems
+        .iter()
+        .find(|s| s.id == "manyfiles")
+        .expect("manyfiles");
+    sub.files
+        .iter()
+        .map(|f| f.path.clone())
+        .filter(|p| !sub.key_files.contains(p))
+        .collect()
+}
+
+#[test]
+fn cli_pack_toc_pages_reach_the_last_listed_file() {
+    let sb = Sandbox::new("pack_toc_pages");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let last = non_key_files(&sb).pop().expect("a non-key file");
+    let line = format!("  {} (1L)", last.trim_start_matches("manyfiles/"));
+    let base = ["pack", "manyfiles", ".", "--toc", "--max-lines", "8"];
+    let mut pages = run_ok(&sb, &base);
+    assert!(!pages.contains(&line), "{pages}");
+    let mut page = pages.clone();
+    for _ in 0..20 {
+        let Some(cursor) = page
+            .split("--cursor \"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .filter(|c| !c.is_empty())
+        else {
+            break;
+        };
+        page = run_ok(&sb, &[&base[..], &["--cursor", cursor]].concat());
+        pages.push_str(&page);
+    }
+    assert!(pages.contains(&line), "{pages}");
+}
+
+#[test]
+fn cli_search_finds_a_symbol_declared_outside_the_key_files() {
+    let sb = Sandbox::new("search_declared");
+    sb.write_fixture();
+    write_many_files(&sb.project());
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let path = non_key_files(&sb).pop().expect("a non-key file");
+    let n = path
+        .trim_start_matches("manyfiles/a")
+        .trim_end_matches(".rs");
+    let out = run_ok(&sb, &["search", &format!("many_{n}"), "."]);
+    let first = out.split("### `").nth(1).unwrap_or_default();
+    assert!(first.starts_with("manyfiles`"), "{out}");
+    assert!(
+        first.contains(&format!("**Declared in:** `{path}:1`")),
+        "{out}"
+    );
 }
 
 #[test]

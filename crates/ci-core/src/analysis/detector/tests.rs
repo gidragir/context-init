@@ -1,5 +1,7 @@
 use super::*;
 
+mod metadata_fixture;
+
 /// [`discover_subsystems`] over the default scope of `root`.
 fn discover_in(
     root: &Path,
@@ -747,13 +749,13 @@ fn representative_files_sorted_by_path() {
     let paths =
         |files: Vec<SubsystemFile>| -> Vec<String> { files.into_iter().map(|f| f.path).collect() };
     let order = vec!["main.rs", "a.rs", "b.rs"];
-    let before = representative_files(vec![
+    let before = representative_files(&[
         file("b.rs", 10, false),
         file("a.rs", 500, false),
         file("main.rs", 1, true),
     ]);
     assert_eq!(paths(before), order);
-    let after = representative_files(vec![
+    let after = representative_files(&[
         file("b.rs", 900, false),
         file("a.rs", 500, false),
         file("main.rs", 1, true),
@@ -1432,10 +1434,8 @@ fn test_prevent_test_file_atomization_flat_dir() {
         modules.iter().map(|m| &m.id).collect::<Vec<_>>()
     );
     assert_eq!(test_modules[0].id, "core_tests_common");
-    assert!(
-        test_modules[0].files.len() <= 15,
-        "Representative files must be capped at 15"
-    );
+    assert_eq!(test_modules[0].files.len(), 25);
+    assert_eq!(test_modules[0].key_files.len(), MAX_KEY_FILES);
 }
 
 #[test]
@@ -1991,4 +1991,49 @@ fn test_split_root_src_packs_nested_src_once() {
         layout(&analysis)
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metadata_project_loses_no_file_beyond_the_key_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let expected = metadata_fixture::write_billing_project(dir.path());
+
+    let analysis = super::analyze_project(dir.path(), false, false).unwrap();
+    let modules = &analysis.detected_modules;
+    let listed: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|m| m.files.iter().map(|f| f.path.clone()))
+        .collect();
+    let lost: Vec<&String> = expected.difference(&listed).collect();
+    assert!(lost.is_empty(), "files in no module: {lost:?}");
+    for id in ["metadata_catalog", "src_catalogs", "subsystem_billing"] {
+        assert!(modules.iter().any(|m| m.id == id), "{id} is missing");
+    }
+}
+
+#[test]
+fn loose_module_next_to_metadata_objects_stays_in_a_subsystem() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalogs = dir.path().join("src/Catalogs");
+    for i in 0..15 {
+        let object = catalogs.join(format!("C{i:02}"));
+        fs::create_dir_all(&object).unwrap();
+        fs::write(
+            object.join(format!("C{i:02}.mdo")),
+            format!("<m:Catalog xmlns:m=\"urn:x\">\n<name>C{i:02}</name>\n<uuid>{i}</uuid>\n</m:Catalog>\n"),
+        )
+        .unwrap();
+    }
+    // Shorter than the objects, so no directory module counts it among its key files.
+    fs::write(catalogs.join("Loose.bsl"), "// loose\n").unwrap();
+
+    let analysis = super::analyze_project(dir.path(), false, false).unwrap();
+    let modules = &analysis.detected_modules;
+    assert!(
+        modules
+            .iter()
+            .any(|m| m.files.iter().any(|f| f.path == "src/Catalogs/Loose.bsl")),
+        "{:?}",
+        layout(&analysis)
+    );
 }

@@ -22,7 +22,7 @@ use ci_core::config::ROLE_NONE;
 use ci_core::config::{CliOverrides, Config, StorageMode, StoragePaths};
 use ci_core::git::{check_card_staleness, GitBackend, SystemGitBackend};
 use ci_core::openviking::OkfCard;
-use ci_core::search::{Bm25Retriever, Retriever, SearchHit};
+use ci_core::search::{Bm25Retriever, SearchHit};
 use ci_core::storage::{
     compute_project_id, safe_join, subsystem_card_path, subsystem_tokens, L0Index, SubsystemInfo,
     MERGE_CONFLICT_HINT,
@@ -461,13 +461,30 @@ impl ContextHandler {
         }
         let cache = project.metrics_cache();
 
+        // An MCP client is told the tool call; the card file keeps the CLI command.
+        let cli = generator::toc_cli_command(&sub.id);
+        let mcp = format!(
+            "`context_pack` with `subsystem_id=\"{}\"`, `mode=\"toc\"`",
+            sub.id
+        );
+
         // Try reading markdown card file (provenance frontmatter is for tooling, not for agents)
         let mut card_content = if let Some(card) = project.card_file(sub) {
             let text = fs::read_to_string(&card)?;
-            match OkfCard::parse(&text) {
+            let body = match OkfCard::parse(&text) {
                 Ok(parsed) => parsed.body,
                 Err(_) => text,
-            }
+            };
+            // Only the generated line: the same command in the author's own text stays.
+            body.split_inclusive('\n')
+                .map(|line| {
+                    if line.starts_with(generator::KEY_FILES_HINT) {
+                        line.replace(&cli, &mcp)
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect()
         } else {
             // Synthesize compact L1 card from L0 metadata
             let tokens = ci_core::analysis::subsystems::subsystem_tokens_cached(&cache, sub);
@@ -492,6 +509,12 @@ impl ContextHandler {
                     card.push_str(&format!("- `{}`\n", kf));
                 }
                 card.push('\n');
+            }
+            if sub.files.len() > sub.key_files.len() {
+                card.push_str(&format!(
+                    "{} more files: {mcp}\n\n",
+                    sub.files.len() - sub.key_files.len()
+                ));
             }
             card
         };
@@ -1038,7 +1061,7 @@ impl ContextHandler {
     ) -> Result<String> {
         let index = project.load_l0_index()?;
         let retriever = Bm25Retriever::build(&index, &project.knowledge_dir)?;
-        let mut hits = retriever.search(query, top_k)?;
+        let mut hits = retriever.search_declared(&project.root, &index, query, top_k)?;
         let budget = project.config.max_response_tokens;
         let render = |hits: &[SearchHit]| -> String {
             let mut out = format!(
@@ -1053,12 +1076,22 @@ impl ContextHandler {
                     .find(|s| s.id == h.subsystem_id)
                     .map(|s| s.tags.join(", "))
                     .unwrap_or_default();
+                // A hit known from its declarations alone has no BM25 score.
+                let score = if h.score > 0.0 {
+                    format!("**Score:** {:.2} | ", h.score)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "### `{}` ({})\n{}\n> **Score:** {:.2} | **Tags:** {}",
-                    h.subsystem_id, h.name, h.summary, h.score, tags
+                    "### `{}` ({})\n{}\n> {score}**Tags:** {}",
+                    h.subsystem_id, h.name, h.summary, tags
                 ));
                 if !h.matched_symbols.is_empty() {
                     out.push_str(&format!(" | **Symbols:** {}", h.matched_symbols.join(", ")));
+                }
+                if !h.declared_in.is_empty() {
+                    let at: Vec<String> = h.declared_in.iter().map(|l| format!("`{l}`")).collect();
+                    out.push_str(&format!(" | **Declared in:** {}", at.join(", ")));
                 }
                 out.push_str("\n\n");
             }
@@ -1074,11 +1107,10 @@ impl ContextHandler {
             && !paginate_content(&render(&hits), None, budget, false).truncated
         {
             if let Some(order) = rerank_with_llm(router, query, &hits) {
+                // Declaring subsystems stay in front of the model's order.
                 hits.sort_by_key(|h| {
-                    order
-                        .iter()
-                        .position(|id| *id == h.subsystem_id)
-                        .unwrap_or(usize::MAX)
+                    let position = order.iter().position(|id| *id == h.subsystem_id);
+                    (h.declared_in.is_empty(), position.unwrap_or(usize::MAX))
                 });
             }
         }

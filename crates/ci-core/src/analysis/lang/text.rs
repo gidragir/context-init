@@ -104,6 +104,26 @@ fn push_masked(out: &mut String, chars: &[char]) {
 /// are replaced by spaces, char-for-char, so braces and keywords can be scanned safely and
 /// char columns map 1:1 onto the original lines.
 pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
+    blank(source, f, false)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `source` with comments replaced by spaces, char-for-char; literals stay.
+pub(crate) fn blank_comments(source: &str, f: Flavor) -> String {
+    blank(source, f, true)
+}
+
+fn push_literal(out: &mut String, chars: &[char], keep: bool) {
+    if keep {
+        out.extend(chars);
+    } else {
+        push_masked(out, chars);
+    }
+}
+
+fn blank(source: &str, f: Flavor, keep_literals: bool) -> String {
     let chars: Vec<char> = source.chars().collect();
     let at = |k: usize| chars.get(k).copied();
     let mut out = String::with_capacity(source.len());
@@ -234,7 +254,7 @@ pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
                 }
             }
             if taken > 0 {
-                push_masked(&mut out, &chars[i..i + taken]);
+                push_literal(&mut out, &chars[i..i + taken], keep_literals);
                 i += taken;
                 continue;
             }
@@ -248,7 +268,7 @@ pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
                         *d -= 1;
                     }
                 }
-                out.push(' ');
+                push_literal(&mut out, &[c], keep_literals);
                 i += 1;
                 continue;
             }
@@ -302,10 +322,10 @@ pub(crate) fn mask_code(source: &str, f: Flavor) -> Vec<String> {
             Some(Ctx::Template(_)) | None => {}
         }
         let end = (i + taken).min(chars.len());
-        push_masked(&mut out, &chars[i..end]);
+        push_literal(&mut out, &chars[i..end], keep_literals);
         i = end;
     }
-    out.lines().map(str::to_string).collect()
+    out
 }
 
 // ---------------------------------------------------------------------------------------
@@ -700,7 +720,7 @@ fn expr_end(masked: &[String], line: usize, col: usize) -> usize {
     limit.saturating_sub(1).max(line)
 }
 
-fn is_assign(chars: &[char], k: usize) -> bool {
+pub(crate) fn is_assign(chars: &[char], k: usize) -> bool {
     let next = chars.get(k + 1).copied();
     let prev = if k > 0 { Some(chars[k - 1]) } else { None };
     next != Some('=') && next != Some('>') && !prev.is_some_and(|p| "=!<>+-*/%&|^:".contains(p))
@@ -855,11 +875,11 @@ pub(crate) fn span_bodies(
 // Names
 // ---------------------------------------------------------------------------------------
 
-fn is_ident_char(c: char) -> bool {
+pub(super) fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn strip_generics(s: &str) -> String {
+pub(super) fn strip_generics(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut depth = 0usize;
     let mut prev = ' ';
@@ -891,8 +911,63 @@ const CONTAINER_KINDS: &[&str] = &[
     "static",
 ];
 
+/// `s` without its leading `@Name(..)`, `[..]` and `#[..]` annotations.
+pub(super) fn strip_annotations(mut s: &str) -> &str {
+    loop {
+        let rest = if let Some(r) = s.strip_prefix('@') {
+            let end = r.find(|c: char| !(is_ident_char(c) || c == '.' || c == ':'));
+            let (name, tail) = r.split_at(end.unwrap_or(r.len()));
+            if name == "interface" {
+                return s; // Java annotation type declaration
+            }
+            if tail.starts_with('(') {
+                after_group(tail)
+            } else {
+                tail
+            }
+        } else if s.starts_with('[') || s.starts_with("#[") {
+            after_group(s.trim_start_matches('#'))
+        } else {
+            return s;
+        };
+        let rest = rest.trim_start();
+        if rest.is_empty() {
+            return s;
+        }
+        s = rest;
+    }
+}
+
+/// What follows the bracket group `s` starts with; brackets inside quotes do not count.
+fn after_group(s: &str) -> &str {
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if c == q && !escaped {
+                quote = None;
+            }
+            escaped = c == '\\' && !escaped;
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &s[i + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
 pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
-    let sig = strip_generics(&span.signature);
+    let sig = strip_generics(strip_annotations(&span.signature));
     let ident = |w: &str| -> String { w.chars().take_while(|c| is_ident_char(*c)).collect() };
     if span.kind == "impl" {
         let tail = sig
@@ -917,10 +992,24 @@ pub(crate) fn symbol_name(span: &SymbolSpan) -> String {
             }
         }
     }
-    let mut s = sig.as_str();
-    if let Some(r) = s.strip_prefix("func (") {
-        s = r.split_once(')').map_or(r, |(_, tail)| tail);
+    if span.kind == "function" {
+        // An arrow function or a wrapped one: the name follows the keyword, not the `(`.
+        let mut words = sig
+            .split_whitespace()
+            .skip_while(|w| matches!(*w, "export" | "default" | "declare"));
+        if matches!(words.next(), Some("const" | "let" | "var" | "val")) {
+            return words.next().map(ident).unwrap_or_default();
+        }
     }
+    if let Some(r) = sig.strip_prefix("func ") {
+        // Skip the receiver; a type parameter list ends the identifier.
+        let r = match r.strip_prefix('(') {
+            Some(recv) => recv.split_once(')').map_or(recv, |(_, tail)| tail),
+            None => r,
+        };
+        return ident(r.trim_start());
+    }
+    let s = sig.as_str();
     let before = s.split('(').next().unwrap_or(s);
     let before = before.trim_end_matches(|c: char| !is_ident_char(c));
     let rev: String = before
@@ -969,5 +1058,14 @@ mod tests {
         let m = mask_code(src, Flavor::rust());
         assert_eq!(m[0].matches('{').count(), 1, "{m:?}");
         assert!(m[0].contains("<'a>"));
+    }
+
+    #[test]
+    fn blanking_comments_keeps_literals() {
+        let src = "const a = \"// x\"; // y\nconst b = `/* ${a /* c */} */`;\n/* d */\n";
+        assert_eq!(
+            blank_comments(src, Flavor::brace("ts")),
+            "const a = \"// x\";     \nconst b = `/* ${a        } */`;\n       \n"
+        );
     }
 }

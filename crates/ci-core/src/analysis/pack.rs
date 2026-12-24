@@ -1,5 +1,6 @@
 //! Built-in AST context packer (shared by CLI `pack` and MCP `context_pack`).
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{bail, Result};
@@ -240,7 +241,7 @@ fn sub_dir(paths: &[&str]) -> String {
 }
 
 /// True when `path` is a regular file strictly inside `root` (no secrets, no `..`, no symlinks).
-fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool {
+pub(crate) fn is_safe_source(root: &Path, canonical_root: &Path, path: &str) -> bool {
     if path.contains('\0') || is_secret_path(path) {
         return false;
     }
@@ -330,6 +331,8 @@ pub fn pack_subsystem_with(
     let mut files: Vec<String> = Vec::new();
     let mut cards: Vec<String> = Vec::new();
     let mut listed: Vec<String> = Vec::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut seen_listed: HashSet<String> = HashSet::new();
     for sub in &matched {
         if sub.files.is_empty() && sub.key_files.is_empty() {
             if matcher.is_some() {
@@ -345,18 +348,18 @@ pub fn pack_subsystem_with(
                     .unwrap_or(&card)
                     .to_string_lossy()
                     .replace('\\', "/");
-                if !files.contains(&path) {
+                if seen_files.insert(path.clone()) {
                     cards.push(path.clone());
                     files.push(path);
                 }
             }
             continue;
         }
+        // Key files first, so the first page of a paged answer holds the most useful ones.
         let candidates: Vec<&String> = sub
-            .files
+            .key_files
             .iter()
-            .map(|f| &f.path)
-            .chain(sub.key_files.iter())
+            .chain(sub.files.iter().map(|f| &f.path))
             .collect();
         let dir = sub_dir(&candidates.iter().map(|p| p.as_str()).collect::<Vec<_>>());
         for path in candidates {
@@ -365,7 +368,7 @@ pub fn pack_subsystem_with(
             if !is_safe_source(root, &canonical_root, path) {
                 continue;
             }
-            if !listed.contains(path) {
+            if seen_listed.insert(path.clone()) {
                 listed.push(path.clone());
             }
             if let Some(m) = &matcher {
@@ -373,7 +376,7 @@ pub fn pack_subsystem_with(
                     continue;
                 }
             }
-            if !files.contains(path) {
+            if seen_files.insert(path.clone()) {
                 files.push(path.clone());
             }
         }
@@ -540,12 +543,29 @@ fn render_pack(
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let listed_by_name = if req.files.is_empty() && req.symbols.is_empty() {
+            non_key_files(subs)
+        } else {
+            HashSet::new()
+        };
         let mut body = String::new();
         let mut packed = 0usize;
+        // Directory (`./` for the project root) -> lines of the files listed by name.
+        let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for file_rel in files {
             let Some((ext, content)) = read_raw(file_rel) else {
                 continue;
             };
+            if listed_by_name.contains(file_rel.as_str()) {
+                let (dir, name) = match file_rel.rsplit_once('/') {
+                    Some((dir, name)) => (format!("{dir}/"), name),
+                    None => ("./".to_string(), file_rel.as_str()),
+                };
+                let line = format!("  {name} ({}L)\n", content.lines().count());
+                others.entry(dir).or_default().push(line);
+                packed += 1;
+                continue;
+            }
             let entries = toc_entries(&content, &ext, req, &mut rendered);
             if !req.symbols.is_empty() && entries.is_empty() {
                 continue;
@@ -556,6 +576,17 @@ fn render_pack(
                 body.push('\n');
             }
             packed += 1;
+        }
+        let count: usize = others.values().map(Vec::len).sum();
+        if count > 0 {
+            body.push_str(&format!(
+                "Other files ({count}); for symbols repeat with `files` set to a path or glob:\n"
+            ));
+            for (dir, lines) in others {
+                body.push_str(&dir);
+                body.push('\n');
+                body.extend(lines);
+            }
         }
         rendered.content = format!("[TOC] {id} ({packed} files)\n{body}");
         return rendered;
@@ -627,6 +658,20 @@ fn render_pack(
 
     rendered.content = buffer;
     rendered
+}
+
+/// Files of `subs` that no subsystem counts among its key files; a subsystem without key
+/// files contributes none.
+fn non_key_files<'a>(subs: &[&'a SubsystemInfo]) -> HashSet<&'a str> {
+    let key: HashSet<&str> = subs
+        .iter()
+        .flat_map(|s| s.key_files.iter().map(String::as_str))
+        .collect();
+    subs.iter()
+        .filter(|s| !s.key_files.is_empty())
+        .flat_map(|s| s.files.iter().map(|f| f.path.as_str()))
+        .filter(|p| !key.contains(p))
+        .collect()
 }
 
 /// Result of [`render_pack`]: text plus symbol-selection bookkeeping.
@@ -1399,6 +1444,7 @@ mod tests {
             key_files: vec!["lib.rs".to_string()],
             files: vec![],
             key_symbols: vec![],
+            symbols_digest: None,
             test_command: None,
             tokens: 10,
             parent: None,
@@ -1453,6 +1499,7 @@ mod tests {
             key_files: vec!["lib.rs".to_string()],
             files: vec![],
             key_symbols: vec![],
+            symbols_digest: None,
             test_command: None,
             tokens: 10,
             parent: None,
@@ -1510,6 +1557,7 @@ mod tests {
             key_files: vec!["main.py".to_string()],
             files: vec![],
             key_symbols: vec![],
+            symbols_digest: None,
             test_command: None,
             tokens: 15,
             parent: None,
@@ -1560,6 +1608,7 @@ mod pack_subsystem_tests {
                 })
                 .collect(),
             key_symbols: vec![],
+            symbols_digest: None,
             test_command: None,
             tokens: 0,
             parent: None,
@@ -1727,6 +1776,7 @@ mod pack_subsystem_tests {
                 key_files: vec![],
                 files: vec![],
                 key_symbols: vec![],
+                symbols_digest: None,
                 test_command: None,
                 tokens: 0,
                 parent: None,
@@ -1772,6 +1822,7 @@ mod pack_subsystem_tests {
                 key_files,
                 files,
                 key_symbols: vec![],
+                symbols_digest: None,
                 test_command: None,
                 tokens: 0,
                 parent: None,
@@ -1822,6 +1873,7 @@ mod style_tests {
             key_files: vec![],
             files: vec![],
             key_symbols: vec![],
+            symbols_digest: None,
             test_command: None,
             tokens: 10,
             parent: None,
@@ -1987,6 +2039,7 @@ mod compress_with_tests {
             key_files: files.clone(),
             files: vec![],
             key_symbols: vec![],
+            symbols_digest: None,
             test_command: None,
             tokens: 0,
             parent: None,

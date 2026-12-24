@@ -1,5 +1,6 @@
 use super::text::{
-    apply_options, brace_spans, mask_code, span_bodies, Flavor, LineRules, SpanRules,
+    apply_options, blank_comments, brace_spans, mask_code, span_bodies, Flavor, LineRules,
+    SpanRules,
 };
 use super::{LanguageAdapter, SymbolSpan, ELIDED_BODY};
 use crate::analysis::detector::{clean_multiline_signature, sanitize_symbol};
@@ -162,6 +163,10 @@ impl LanguageAdapter for KotlinAdapter {
             return base;
         }
         apply_options(&base, opts, &LineRules::c_like())
+    }
+
+    fn without_comments(&self, source: &str, _ext: &str) -> String {
+        blank_comments(source, Flavor::kotlin())
     }
 
     fn extract_symbol_spans(&self, source: &str, _ext: &str) -> Vec<SymbolSpan> {

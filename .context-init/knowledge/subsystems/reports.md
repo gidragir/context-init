@@ -3,21 +3,21 @@ directory: reports
 source:
   kind: git
   blob_sha: bb30d917abc353137d7414ad7aa6f24e3f8bbf8ff973c79399f48d13aa407d99
-  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
+  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
 generated_by:
   component: context-init
-  role: update
-  model: none
+  role: llm
+  model: local
 freshness:
-  total_entries: 15
+  total_entries: 17
   sampled_entries: 15
-  unsampled_entries: 0
+  unsampled_entries: 2
   pending_child_changes: 0
 ---
 
 # Подсистема: Reports (L1)
 
-Модуль и компоненты директории `reports` (15 файлов)
+Отчеты и документы для проекта context-init, включая результаты исследований и анализ.
 
 > **Идентификатор:** `reports`
 > **Теги:** Rust (Cargo), reports
@@ -41,6 +41,8 @@ freshness:
 | `reports/subagents/step1_workspace_summary.md` | Исходный код |
 | `reports/subagents/step1_workspace_verification.md` | Исходный код |
 | `reports/subagents/v0.3_handoff.md` | Исходный код |
+
+Показаны ключевые файлы: 15 из 17. Полный список: `context-init pack reports --toc`.
 
 ## 🔑 Ключевой контракт и экспорты
 ```text

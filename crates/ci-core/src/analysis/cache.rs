@@ -50,6 +50,9 @@ pub struct FileMetrics {
     /// Deep symbols (`deep = true`). Filled on demand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep_symbols: Option<Vec<String>>,
+    /// SHA-256 of all public symbols, empty without any. Filled on demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbols_digest: Option<String>,
 }
 
 /// Optional metrics a caller needs on top of the always-computed ones.
@@ -57,6 +60,7 @@ pub struct FileMetrics {
 struct Need {
     bpe: bool,
     symbols: Option<bool>,
+    digest: bool,
 }
 
 impl FileMetrics {
@@ -82,6 +86,7 @@ impl FileMetrics {
             bpe_tokens: Some(0),
             symbols: Some(Vec::new()),
             deep_symbols: Some(Vec::new()),
+            symbols_digest: Some(String::new()),
             ..Self::default()
         }
     }
@@ -96,6 +101,7 @@ impl FileMetrics {
 
     fn satisfies(&self, need: Need) -> bool {
         (!need.bpe || self.bpe_tokens.is_some())
+            && (!need.digest || self.symbols_digest.is_some())
             && need.symbols.is_none_or(|deep| {
                 if deep {
                     self.deep_symbols.is_some()
@@ -107,6 +113,12 @@ impl FileMetrics {
 
     /// Computes the missing optional metrics in `need` from the file's `text`.
     fn fill(&mut self, rel: &str, text: Option<&str>, need: Need) {
+        if need.digest && self.symbols_digest.is_none() {
+            self.symbols_digest = Some(match text {
+                Some(t) if !self.binary => symbols_digest(rel, t),
+                _ => String::new(),
+            });
+        }
         if need.bpe && self.bpe_tokens.is_none() {
             self.bpe_tokens = Some(match text {
                 Some(t) if !self.binary => count_tokens(t),
@@ -124,6 +136,9 @@ impl FileMetrics {
     }
 
     fn merge_missing(&mut self, other: FileMetrics) {
+        if self.symbols_digest.is_none() {
+            self.symbols_digest = other.symbols_digest;
+        }
         if self.bpe_tokens.is_none() {
             self.bpe_tokens = other.bpe_tokens;
         }
@@ -134,6 +149,18 @@ impl FileMetrics {
             self.deep_symbols = other.deep_symbols;
         }
     }
+}
+
+/// SHA-256 hex of the sorted, deduplicated public symbols of `text`; empty without any.
+fn symbols_digest(rel: &str, text: &str) -> String {
+    let symbols: BTreeSet<String> = crate::analysis::detector::all_public_symbols(rel, text)
+        .into_iter()
+        .collect();
+    if symbols.is_empty() {
+        return String::new();
+    }
+    let joined: Vec<String> = symbols.into_iter().collect();
+    sha256_hex(joined.join("\n").as_bytes())
 }
 
 /// One cached file: the stat and content hash it was computed for, plus its metrics.
@@ -430,22 +457,47 @@ impl AnalyzedFileCache {
     pub fn bpe_tokens(&self, rel: &str) -> usize {
         let need = Need {
             bpe: true,
-            symbols: None,
+            ..Need::default()
         };
         self.get(rel, need).bpe_tokens.unwrap_or(0)
     }
 
-    /// BPE tokens of `rel` already known to this run, without reading the file.
-    pub fn cached_bpe_tokens(&self, rel: &str) -> Option<usize> {
-        let run = self.run.lock().ok()?;
-        run.get(rel).and_then(|e| e.metrics.bpe_tokens)
+    /// Digest of the public symbols of `rel` (empty without any or when unreadable).
+    pub fn symbols_digest(&self, rel: &str) -> String {
+        let need = Need {
+            digest: true,
+            ..Need::default()
+        };
+        self.get(rel, need).symbols_digest.unwrap_or_default()
+    }
+
+    /// Computes the BPE tokens of `rel` and, with `digest`, its symbols digest in one pass.
+    pub(crate) fn prefetch(&self, rel: &str, digest: bool) {
+        let need = Need {
+            bpe: true,
+            symbols: None,
+            digest,
+        };
+        self.get(rel, need);
+    }
+
+    /// Whether this run already holds what [`AnalyzedFileCache::prefetch`] computes.
+    pub(crate) fn is_prefetched(&self, rel: &str, digest: bool) -> bool {
+        let need = Need {
+            bpe: true,
+            symbols: None,
+            digest,
+        };
+        self.run
+            .lock()
+            .is_ok_and(|run| run.get(rel).is_some_and(|e| e.metrics.satisfies(need)))
     }
 
     /// Symbols of `rel` (empty when unreadable).
     pub fn symbols(&self, rel: &str, deep: bool) -> Vec<String> {
         let need = Need {
-            bpe: false,
             symbols: Some(deep),
+            ..Need::default()
         };
         self.get(rel, need)
             .symbols_slot(deep)
@@ -663,6 +715,215 @@ mod tests {
             leftovers,
             vec!["metrics_v1.json".to_string()],
             "atomic write leaves no tmp"
+        );
+    }
+
+    fn digest_of(name: &str, source: &str) -> String {
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join(name), source).unwrap();
+        AnalyzedFileCache::new(repo.path()).symbols_digest(name)
+    }
+
+    #[test]
+    fn symbols_digest_moves_only_with_public_declarations() {
+        const GO_RECEIVER: &str =
+            "type ID string\n\nfunc (i ID) Name(a int) string {\n\treturn \"x\"\n}\n";
+        const TS_CONST: &str = "export const LIMIT: number = 5\n\n// note\nfunction hidden(a: number) {\n  return a\n}\n";
+        const TS_CLASS: &str = "export class A {\n  run(a: number): void {\n    go(a)\n  }\n}\n";
+        const TS_ARROW: &str = "export const f = (a: number) => a + 1\n";
+        const TS_LIST: &str = "function a() {}\nfunction b() {}\nexport { a };\n";
+        const TS_FROM: &str = "export {\n  a,\n  b,\n} from './c'\nexport * from './d'\n";
+        const PY: &str =
+            "def f(a):  # note\n    return a\n\nclass _H:\n    def run(self):\n        pass\n";
+        const PY_CLASS: &str =
+            "def one(): return 1\nclass A:\n    def __init__(self):  # note\n        pass\n";
+        const PY_STRING: &str =
+            "def f():\n    x = \"\"\"\nselect 1\n\"\"\"\n    def inner(a):\n        return a\n";
+        const JAVA: &str = "public class A {\n    public int x = 1; // note\n    public void run() {\n        go(new Runnable() {\n            public void call(int a) {\n            }\n        });\n    }\n}\n";
+        const CS: &str =
+            "public class A\n{\n    private int y = 1;\n    public int X() => Compute(1);\n}\n";
+        const KT: &str = "fun a(): Int = 1 // note\nprivate fun b(x: Int) {\n}\nfun c() {\n    fun inner(x: Int) {\n    }\n}\n";
+        const BSL: &str =
+            "// Function V() Export\nFunction W(A) Export // note\n    Return 1;\nEndFunction\n";
+        const RS: &str = "pub fn a(\n    x: u8,\n) -> u8 {\n    x\n}\npub const S: &str = \"one\ntwo\";\nfn hidden() {}\ntrait P {\n    fn p(&self);\n}\n";
+        const RS_TWO_NEW: &str = "pub struct A;\npub struct B;\nimpl A { pub fn new() -> Self { A } }\nimpl B { pub fn new() -> Self { B } }\n";
+        let many: String = (0..40).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
+        let late = format!(
+            "{}{}def tail(a):\n    pass\n",
+            "def f():\n    pass\n".repeat(12),
+            "\n".repeat(200)
+        );
+
+        // (file, source, edited text, replacement, whether the digest changes)
+        let cases: &[(&str, &str, &str, &str, bool)] = &[
+            ("a.go", GO_RECEIVER, "a int", "a, b int", true),
+            ("a.go", GO_RECEIVER, "\"x\"", "\"y\"", false),
+            (
+                "a.go",
+                "type ID string\n\n// note\nfunc helper(a int) int {\n\treturn a\n}\n",
+                "// note",
+                "// other",
+                false,
+            ),
+            (
+                "a.go",
+                "type ID string\n\nfunc helper(a int) int {\n\treturn a\n}\n",
+                "a int",
+                "a, b int",
+                false,
+            ),
+            ("a.ts", TS_CONST, "LIMIT", "CAP", true),
+            ("a.ts", TS_CONST, ": number =", ": string =", true),
+            ("a.ts", TS_CONST, "= 5", "= 6", false),
+            ("a.ts", TS_CONST, "// note", "// other", false),
+            (
+                "a.ts",
+                TS_CONST,
+                "hidden(a: number)",
+                "hidden(b: number)",
+                false,
+            ),
+            (
+                "a.ts",
+                "export const L = 5; // note\n",
+                "note",
+                "other",
+                false,
+            ),
+            (
+                "a.ts",
+                "export const h: (a: string) => void = noop;\n",
+                "=> void",
+                "=> boolean",
+                true,
+            ),
+            (
+                "a.ts",
+                "export const C = memo((props: P) => {\n  go()\n})\n",
+                "props: P",
+                "props: Q",
+                true,
+            ),
+            (
+                "a.ts",
+                "export * from './b'\nconst x = 1\n",
+                "x = 1",
+                "x = 2",
+                false,
+            ),
+            (
+                "a.ts",
+                "/*\nexport function doc(a) {\n*/\nexport function real(a: number) {\n}\n",
+                "doc(a)",
+                "doc(b)",
+                false,
+            ),
+            ("a.ts", TS_CLASS, "a: number", "a: string", true),
+            ("a.ts", TS_CLASS, "go(a)", "go(a + 1)", false),
+            ("a.ts", TS_ARROW, "a: number", "a: string", true),
+            ("a.ts", TS_ARROW, "a + 1", "a + 2", false),
+            ("a.ts", TS_LIST, "export { a }", "export { a, b }", true),
+            ("a.ts", TS_FROM, "  b,\n", "  c,\n", true),
+            ("a.ts", TS_FROM, "'./d'", "'./e'", true),
+            ("a.ts", "export default f(1);\n", "f(1)", "f(2)", false),
+            (
+                "a.ts",
+                "export default function f(a) {}\n",
+                "(a)",
+                "(b)",
+                true,
+            ),
+            ("a.py", PY, "# note", "# other", false),
+            ("a.py", PY, "f(a)", "f(a, b)", true),
+            ("a.py", PY, "run(self)", "run(self, x)", false),
+            ("a.py", PY, "_H", "_I", false),
+            ("a.py", "def f(): return 1\n", "return 1", "return 2", false),
+            (
+                "a.py",
+                PY_CLASS,
+                "__init__(self)",
+                "__init__(self, x)",
+                true,
+            ),
+            ("a.py", PY_CLASS, "# note", "# other", false),
+            ("a.py", PY_STRING, "inner(a)", "inner(b)", false),
+            (
+                "a.py",
+                "\"\"\"\nclass of things:\n\"\"\"\ndef f():\n    pass\n",
+                "of things",
+                "of stuff",
+                false,
+            ),
+            ("a.py", late.as_str(), "tail(a)", "tail(a, b)", true),
+            ("A.java", JAVA, "run()", "run(int a)", true),
+            ("A.java", JAVA, "call(int a)", "call(int b)", false),
+            ("A.java", JAVA, "// note", "// other", false),
+            ("A.java", "class Helper {\n}\n", "Helper", "Helper2", false),
+            (
+                "A.java",
+                "public interface A {\n    void run(int a);\n}\n",
+                "int a",
+                "int b",
+                true,
+            ),
+            ("A.cs", CS, "X()", "X(int z)", true),
+            ("A.cs", CS, "Compute(1)", "Compute(2)", false),
+            ("A.cs", CS, "y = 1", "y = 2", false),
+            (
+                "A.cs",
+                "public class A {\n    public int X() =>\n        Compute(1);\n}\n",
+                "Compute(1)",
+                "Compute(2)",
+                false,
+            ),
+            ("A.kt", KT, "a(): Int", "a(): Long", true),
+            ("A.kt", KT, "= 1", "= 2", false),
+            ("A.kt", KT, "note", "other", false),
+            ("A.kt", KT, "b(x", "b(y", false),
+            ("A.kt", KT, "inner(x", "inner(y", false),
+            ("A.bsl", BSL, "W(A)", "W(B)", true),
+            ("A.bsl", BSL, "V()", "Z()", false),
+            ("A.bsl", BSL, "note", "other", false),
+            ("a.rs", many.as_str(), "f39()", "f39(x: u8)", true),
+            ("a.rs", RS, "    x\n}", "    x + 1\n}", false),
+            ("a.rs", RS, "hidden()", "hidden(y: u8)", false),
+            ("a.rs", RS, "p(&self)", "q(&self)", false),
+            (
+                "a.rs",
+                RS_TWO_NEW,
+                "impl B { pub fn new() -> Self { B } }\n",
+                "",
+                true,
+            ),
+            (
+                "a.rs",
+                "pub struct S;\nimpl S {\n    pub fn m(&self) {}\n}\n",
+                "&self",
+                "&mut self",
+                true,
+            ),
+            (
+                "a.rs",
+                "pub trait T {\n    /// note\n    fn a(&self) {}\n}\n",
+                "note",
+                "other",
+                false,
+            ),
+        ];
+        for (file, source, from, to, moves) in cases {
+            assert!(source.contains(from), "{file}: {from}");
+            let base = digest_of(file, source);
+            let edited = digest_of(file, &source.replacen(from, to, 1));
+            assert_eq!(base != edited, *moves, "{file}: {from} -> {to}");
+            let crlf = digest_of(file, &source.replace('\n', "\r\n"));
+            assert_eq!(base, crlf, "{file}: CRLF");
+        }
+        assert_eq!(digest_of("a.rs", RS).len(), 64);
+        assert_eq!(digest_of("a.sh", "export FOO=1\necho hello\n"), "");
+        assert_eq!(
+            digest_of("a.rs", "pub fn a() {}\npub fn b() {}\n"),
+            digest_of("a.rs", "pub fn b() {}\npub fn a() {}\n"),
+            "reordering"
         );
     }
 
