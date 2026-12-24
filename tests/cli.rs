@@ -2742,3 +2742,53 @@ fn cli_failing_model_names_subsystems_left_without_description() {
     let err = stderr(&update);
     assert!(err.contains("(error): ") && err.contains("extra"), "{err}");
 }
+
+/// Files placed directly in root `src/` next to subdirectories are part of the base.
+#[test]
+fn cli_root_src_files_are_packed_and_checked() {
+    let sb = Sandbox::new("root_src");
+    sb.write_fixture();
+    let git = |args: &[&str]| sb.git_in(&sb.project(), args);
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "source"]);
+    let init = sb.run(&["--role", "init=none", "init", ".", "--compact"]);
+    assert!(init.status.success(), "{}{}", stdout(&init), stderr(&init));
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "kb"]);
+
+    let toc = sb.run(&["pack", "src", ".", "--toc"]);
+    assert!(toc.status.success(), "{}{}", stdout(&toc), stderr(&toc));
+    let out = stdout(&toc);
+    assert!(out.contains("src/main.rs") && out.contains("main"), "{out}");
+    assert!(!out.contains("src/api/"), "{out}");
+
+    let check = |ok: bool| {
+        let out = sb.run(&["check", ".", "--exit-code"]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert_eq!(out.status.success(), ok, "{all}");
+        all
+    };
+    check(true);
+
+    let main_rs = sb.project().join("src/main.rs");
+    let mut text = fs::read_to_string(&main_rs).unwrap();
+    text.push_str("pub struct Added;\npub fn added_fn() {}\n");
+    fs::write(&main_rs, text).unwrap();
+    let report = check(false);
+    assert!(
+        report
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == "src"),
+        "{report}"
+    );
+
+    let update = sb.run(&["update", ".", "--prune", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    check(true);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "change"]);
+    let again = sb.run(&["update", ".", "--prune", "--compact"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(git(&["status", "--porcelain", "--", ".context-init"]), "");
+}

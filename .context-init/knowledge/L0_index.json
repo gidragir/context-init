@@ -3,7 +3,7 @@
   "schema_version": 4,
   "project": "context-init",
   "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
-  "updated_at": "2026-12-22",
+  "updated_at": "2026-12-24",
   "project_type": "Rust (Cargo)",
   "entrypoints": [
     "src/main.rs",
@@ -1532,6 +1532,30 @@
       "summary_source": "heuristic"
     },
     {
+      "id": "src",
+      "name": "Исходный код",
+      "summary": "Исходный код CLI-утилиты на Rust для автоматической инициализации и поддержания трехуровневой базы знаний OpenViking L0-L2 для автономных ИИ-ассистентов.",
+      "l1_path": "subsystems/src.md",
+      "tags": [
+        "Rust (Cargo)",
+        "src"
+      ],
+      "entrypoints": [
+        "src/main.rs"
+      ],
+      "key_files": [
+        "src/main.rs"
+      ],
+      "files": [
+        {
+          "path": "src/main.rs",
+          "is_entrypoint": true
+        }
+      ],
+      "summary_source": "llm",
+      "summary_model": "local"
+    },
+    {
       "id": "src_cli",
       "name": "Cli",
       "summary": "Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs",
@@ -1778,7 +1802,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.7.0",
-    "build": "f65771d-dirty"
+    "version": "0.8.0",
+    "build": "53bab3b-dirty"
   }
 }
