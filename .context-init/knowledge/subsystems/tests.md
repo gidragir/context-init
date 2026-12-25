@@ -2,15 +2,15 @@
 directory: tests
 source:
   kind: git
-  blob_sha: 29f2e79ca16f9277f85f26b8d375a1f306365947b28ad674974aa933423d4c83
-  commit_sha: b1dfa3c7ffefe83d51d123a5e523f83efc9027f0
+  blob_sha: 734a536ecdecdd03a4483e0dc8055c4975419a7be3ab01dfbdf1aa259977c602
+  commit_sha: 545a41d1ef5e67f4373d62e436330dd6847e675b
 generated_by:
   component: context-init
   role: llm
   model: local
 freshness:
-  total_entries: 4
-  sampled_entries: 4
+  total_entries: 5
+  sampled_entries: 5
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -29,6 +29,7 @@ freshness:
 | `tests/cli.rs` | Исходный код |
 | `tests/hook.rs` | Исходный код |
 | `tests/kb_stability.rs` | Исходный код |
+| `tests/plugin_files.rs` | Исходный код |
 | `tests/regression_benchmark.rs` | Исходный код |
 
 ## 🧪 Запуск и тестирование

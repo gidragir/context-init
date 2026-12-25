@@ -1650,6 +1650,26 @@
       "needs_review": true
     },
     {
+      "id": "hooks",
+      "name": "Hooks",
+      "summary": "Модуль и компоненты директории `hooks` (1 файлов)",
+      "l1_path": "subsystems/hooks.md",
+      "tags": [
+        "Rust (Cargo)",
+        "hooks"
+      ],
+      "key_files": [
+        "hooks/run.sh"
+      ],
+      "files": [
+        {
+          "path": "hooks/run.sh",
+          "is_entrypoint": false
+        }
+      ],
+      "summary_source": "heuristic"
+    },
+    {
       "id": "references",
       "name": "References",
       "summary": "Модуль и компоненты директории `references` (1 файлов)",
@@ -2158,6 +2178,7 @@
         "tests/cli.rs",
         "tests/hook.rs",
         "tests/kb_stability.rs",
+        "tests/plugin_files.rs",
         "tests/regression_benchmark.rs"
       ],
       "files": [
@@ -2171,6 +2192,10 @@
         },
         {
           "path": "tests/kb_stability.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "tests/plugin_files.rs",
           "is_entrypoint": false
         },
         {
@@ -2238,6 +2263,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "26c647d-dirty"
+    "build": "545a41d-dirty"
   }
 }
