@@ -917,12 +917,12 @@
         "pub fn cli_line(name: &str, rtk: bool) -> String",
         "pub fn knowledge_deny_text(rtk: bool) -> String",
         "pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> String",
-        "pub fn subagent_start_text(rtk: bool) -> String",
+        "pub fn subagent_start_text(rtk: bool, root: Option<&str>) -> String",
         "pub fn render_rule(rtk: bool) -> String",
         "pub fn server_instructions() -> String",
         "pub fn agents_section(map_pointer: &str) -> String"
       ],
-      "symbols_digest": "838b988f77b0df17",
+      "symbols_digest": "a2d1aa2faf7e613b",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2160,7 +2160,7 @@
         "pub enum ConfigFormat",
         "pub enum RuleTarget"
       ],
-      "symbols_digest": "05f0d9cc41e2b844",
+      "symbols_digest": "ceb38f4eee1c1864",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },

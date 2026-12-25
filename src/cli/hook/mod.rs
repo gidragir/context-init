@@ -142,15 +142,20 @@ fn subagent_start() -> ExitCode {
         .as_ref()
         .and_then(extract_cwd_hint)
         .or_else(|| std::env::current_dir().ok());
-    let indexed = cwd
+    let kb = cwd
         .as_deref()
         .and_then(|dir| find_knowledge_base(dir, None, Some(dir)))
-        .is_some_and(|kb| kb.index.is_some());
-    if indexed {
+        .filter(|kb| kb.index.is_some());
+    if let Some(kb) = kb {
+        let at_root = cwd.as_deref().is_some_and(|dir| {
+            dir == kb.root
+                || std::fs::canonicalize(dir).ok() == std::fs::canonicalize(&kb.root).ok()
+        });
+        let root = (!at_root).then(|| kb.root.to_string_lossy().into_owned());
         let out = serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "SubagentStart",
-                "additionalContext": subagent_start_text(is_rtk_available()),
+                "additionalContext": subagent_start_text(is_rtk_available(), root.as_deref()),
             }
         });
         let _ = writeln!(std::io::stdout().lock(), "{out}");

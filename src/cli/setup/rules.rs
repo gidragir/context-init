@@ -3,16 +3,31 @@
 pub const BEGIN_MARKER: &str = "<!-- context-init:begin -->";
 pub const END_MARKER: &str = "<!-- context-init:end -->";
 
+/// Where `marker` stands alone on its line; a marker quoted in prose does not count.
+pub fn marker_lines(text: &str, marker: &str) -> Vec<usize> {
+    let mut at = 0;
+    text.split_inclusive('\n')
+        .filter_map(|line| {
+            let start = at;
+            at += line.len();
+            (line.trim() == marker).then(|| start + line.len() - line.trim_start().len())
+        })
+        .collect()
+}
+
 /// Replaces the marker-delimited block in `existing` with `body`, or appends the block
 /// (after one blank line) when there is none. Text outside the markers is untouched.
 pub fn upsert_marked_block(existing: Option<&str>, body: &str) -> String {
     let block = format!("{BEGIN_MARKER}\n{}\n{END_MARKER}", body.trim_end());
     let existing = existing.unwrap_or("");
-    if let (Some(start), Some(end)) = (existing.find(BEGIN_MARKER), existing.find(END_MARKER)) {
-        if start < end {
-            let after = &existing[end + END_MARKER.len()..];
-            return format!("{}{block}{after}", &existing[..start]);
-        }
+    let begins = marker_lines(existing, BEGIN_MARKER);
+    // Only an END and the BEGIN nearest above it are a block; a lone marker is the user's text.
+    let pair = marker_lines(existing, END_MARKER)
+        .into_iter()
+        .find_map(|end| Some((*begins.iter().rfind(|&&b| b < end)?, end)));
+    if let Some((start, end)) = pair {
+        let after = &existing[end + END_MARKER.len()..];
+        return format!("{}{block}{after}", &existing[..start]);
     }
     let head = existing.trim_end();
     if head.is_empty() {
@@ -38,6 +53,23 @@ mod tests {
             "{updated}"
         );
         assert_eq!(updated.matches(BEGIN_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn upsert_marked_block_never_replaces_the_users_text() {
+        for mine in [
+            format!("{BEGIN_MARKER}\nmy own rule.\n"),
+            format!("Text between `{BEGIN_MARKER}` and `{END_MARKER}` is generated.\n"),
+            format!("{END_MARKER}\nmine\n"),
+        ] {
+            let once = upsert_marked_block(Some(&mine), "body v1");
+            let twice = upsert_marked_block(Some(&once), "body v2");
+            assert!(twice.starts_with(&mine), "{twice}");
+            assert!(
+                twice.contains("body v2") && !twice.contains("body v1"),
+                "{twice}"
+            );
+        }
     }
 
     #[test]

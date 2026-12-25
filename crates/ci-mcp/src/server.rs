@@ -679,11 +679,12 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self.resolve_context(p.path.as_deref(), None).await?;
         // An explicit directory is the workspace itself; otherwise use the resolved project root.
+        // Under `require_path` a relative one is never read against the working directory.
         let root = p
             .path
             .as_deref()
             .map(PathBuf::from)
-            .filter(|d| d.is_dir())
+            .filter(|d| (!self.require_path || d.is_absolute()) && d.is_dir())
             .map(|d| normalize_existing_path(&d))
             .unwrap_or_else(|| resolved.root.clone());
         let explicit_paths: Option<Vec<PathBuf>> =

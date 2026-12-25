@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::harness::{spec, ConfigFormat, Harness, HomeDirs, RuleTarget};
 use super::merge::{PlannedWrite, SERVER_NAME};
-use super::rules::{BEGIN_MARKER, END_MARKER};
+use super::rules::{marker_lines, BEGIN_MARKER, END_MARKER};
 
 /// Every `SKILL.md` a released `setup claude-code` wrote (v0.3.0, v0.4.0,
 /// v0.5.0 to v0.9.0, v0.10.0): the head of SHA-256 of the text without `rtk `.
@@ -48,15 +48,22 @@ pub fn plan_remove(h: Harness, dirs: &HomeDirs) -> Result<RemovePlan> {
     }
 
     if let RuleTarget::MarkedBlock(path) = spec.rule {
-        if let Some(new) = read(&path)?.and_then(|text| remove_marked_block(&text)) {
-            if h == Harness::Antigravity && gemini_cli_is_registered(dirs)? {
-                plan.skipped.push((
-                    path,
-                    "Gemini CLI, still registered, reads the same block".to_string(),
-                ));
-            } else {
-                plan.write(dirs, path, new)?;
+        match read(&path)?.map(|text| remove_marked_block(&text)) {
+            Some(Removal::Removed(new)) => {
+                if h == Harness::Antigravity && gemini_cli_is_registered(dirs)? {
+                    plan.skipped.push((
+                        path,
+                        "Gemini CLI, still registered, reads the same block".to_string(),
+                    ));
+                } else {
+                    plan.write(dirs, path, new)?;
+                }
             }
+            Some(Removal::Ambiguous) => plan.skipped.push((
+                path,
+                "its context-init markers do not form one block, remove it by hand".to_string(),
+            )),
+            Some(Removal::Absent) | None => {}
         }
     }
 
@@ -147,17 +154,90 @@ pub fn remove_toml(existing: &str) -> Result<Option<String>> {
         .get_mut("mcp_servers")
         .and_then(toml_edit::Item::as_table_like_mut)
         .and_then(|servers| servers.remove(SERVER_NAME));
-    Ok(removed.map(|_| doc.to_string()))
+    let Some(removed) = removed else {
+        return Ok(None);
+    };
+    if let Some(table) = removed.as_table() {
+        keep_comments(&mut doc, table);
+    }
+    Ok(Some(doc.to_string()))
 }
 
-/// The text without the marker-delimited block and the blank line `setup` put
-/// before it; `None` when there is no block.
-pub fn remove_marked_block(existing: &str) -> Option<String> {
-    let start = existing.find(BEGIN_MARKER)?;
-    let end = existing.find(END_MARKER)?;
-    if start >= end {
-        return None;
+/// `toml_edit` files the comments above a header under its table. Moves those of
+/// a removed table to the next one, or to the end of the file.
+fn keep_comments(doc: &mut toml_edit::DocumentMut, removed: &toml_edit::Table) {
+    let Some(prefix) = removed.decor().prefix().and_then(|p| p.as_str()) else {
+        return;
+    };
+    if !prefix.contains('#') {
+        return;
     }
+    let prefix = prefix.to_string();
+    let mut next = None;
+    let after = removed.position();
+    for_each_table(doc.as_table_mut(), &mut |table| {
+        let position = table.position();
+        if position > after && (next.is_none() || position < next) {
+            next = position;
+        }
+    });
+    if next.is_some() {
+        for_each_table(doc.as_table_mut(), &mut |table| {
+            if table.position() == next {
+                let own = table
+                    .decor()
+                    .prefix()
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("\n");
+                let joined = format!("{prefix}{own}");
+                table.decor_mut().set_prefix(joined);
+            }
+        });
+    } else {
+        let trailing = doc.trailing().as_str().unwrap_or("").to_string();
+        doc.set_trailing(format!("{prefix}{trailing}"));
+    }
+}
+
+fn for_each_table(table: &mut toml_edit::Table, f: &mut dyn FnMut(&mut toml_edit::Table)) {
+    for (_, item) in table.iter_mut() {
+        match item {
+            toml_edit::Item::Table(child) => {
+                f(child);
+                for_each_table(child, f);
+            }
+            toml_edit::Item::ArrayOfTables(array) => {
+                for child in array.iter_mut() {
+                    f(child);
+                    for_each_table(child, f);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What removing the marker-delimited block would do to a rules file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    Absent,
+    /// The text without the block and the blank line `setup` put before it.
+    Removed(String),
+    /// Marker lines that do not form exactly one block: nothing may be deleted.
+    Ambiguous,
+}
+
+pub fn remove_marked_block(existing: &str) -> Removal {
+    let begins = marker_lines(existing, BEGIN_MARKER);
+    let ends = marker_lines(existing, END_MARKER);
+    match (begins.as_slice(), ends.as_slice()) {
+        ([], []) => Removal::Absent,
+        (&[start], &[end]) if start < end => Removal::Removed(cut(existing, start, end)),
+        _ => Removal::Ambiguous,
+    }
+}
+
+fn cut(existing: &str, start: usize, end: usize) -> String {
     let before = &existing[..start];
     let after = &existing[end + END_MARKER.len()..];
     let after = after
@@ -165,14 +245,14 @@ pub fn remove_marked_block(existing: &str) -> Option<String> {
         .or_else(|| after.strip_prefix('\n'))
         .unwrap_or(after);
     if !after.is_empty() {
-        return Some(format!("{before}{after}"));
+        return format!("{before}{after}");
     }
     let head = before.trim_end();
-    Some(if head.is_empty() {
+    if head.is_empty() {
         String::new()
     } else {
         format!("{head}\n")
-    })
+    }
 }
 
 /// Whether `text` is a `SKILL.md` a released `setup` wrote, unchanged.
@@ -213,9 +293,50 @@ mod tests {
     fn remove_marked_block_undoes_an_append() {
         for original in ["", "# Mine\n", "a\n\nb\n"] {
             let with = upsert_marked_block(Some(original), "body");
-            assert_eq!(remove_marked_block(&with).unwrap(), original);
+            assert_eq!(
+                remove_marked_block(&with),
+                Removal::Removed(original.to_string())
+            );
         }
-        assert_eq!(remove_marked_block("no block\n"), None);
+        assert_eq!(remove_marked_block("no block\n"), Removal::Absent);
+    }
+
+    #[test]
+    fn remove_marked_block_never_takes_text_it_cannot_attribute() {
+        // A marker quoted in prose is not a marker.
+        let prose = format!("Text between `{BEGIN_MARKER}` and\nmy own rule.\n");
+        assert_eq!(remove_marked_block(&prose), Removal::Absent);
+        let with = upsert_marked_block(Some(&prose), "body");
+        assert_eq!(remove_marked_block(&with), Removal::Removed(prose));
+        // An orphan or repeated marker line: nobody knows where the block is.
+        for text in [
+            format!("{BEGIN_MARKER}\nmine\n"),
+            format!("{END_MARKER}\nmine\n{BEGIN_MARKER}\n"),
+            format!("{BEGIN_MARKER}\nmine\n{BEGIN_MARKER}\nbody\n{END_MARKER}\n"),
+        ] {
+            assert_eq!(remove_marked_block(&text), Removal::Ambiguous, "{text:?}");
+        }
+        let crlf = format!("a\r\n\r\n{BEGIN_MARKER}\r\nx\r\n{END_MARKER}\r\nb\r\n");
+        assert_eq!(
+            remove_marked_block(&crlf),
+            Removal::Removed("a\r\n\r\nb\r\n".to_string())
+        );
+    }
+
+    #[test]
+    fn remove_toml_keeps_the_comments_above_our_table() {
+        let ours = "# keep me\n[mcp_servers.context-init]\ncommand = \"c\"\n";
+        for (before, after) in [
+            ("model = \"o3\"\n\n", "\n[profiles.x]\na = 1\n"),
+            ("[mcp_servers.other]\ncommand = \"o\"\n\n", ""),
+        ] {
+            let out = remove_toml(&format!("{before}{ours}{after}"))
+                .unwrap()
+                .unwrap();
+            assert!(out.contains("# keep me"), "{out}");
+            assert!(!out.contains("context-init"), "{out}");
+            out.parse::<toml_edit::DocumentMut>().unwrap();
+        }
     }
 
     #[test]

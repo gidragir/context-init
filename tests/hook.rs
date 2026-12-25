@@ -210,6 +210,7 @@ fn cli_hook_subagent_start_points_at_the_knowledge_base() {
     assert!(sb.run(&["init", ".", "--compact"]).status.success());
     for (name, programs, rtk) in [("plain", &[][..], false), ("with_rtk", &["rtk"][..], true)] {
         let path = path_with(&sb, name, programs);
+        let event = serde_json::json!({ "cwd": sb.project() }).to_string();
         // The event's `cwd` wins over the directory the hook was started in.
         let out = sb.run_with_env(&sb.home(), &args, &event, &[("PATH", &path)]);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -217,9 +218,57 @@ fn cli_hook_subagent_start_points_at_the_knowledge_base() {
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SubagentStart");
         assert_eq!(
             v["hookSpecificOutput"]["additionalContext"],
-            ci_core::guidance::subagent_start_text(rtk)
+            ci_core::guidance::subagent_start_text(rtk, None)
         );
     }
+}
+
+#[test]
+fn cli_hook_subagent_start_names_the_root_when_the_agent_is_elsewhere() {
+    let sb = Sandbox::new("hook_subagent_root");
+    let root = sb.dir.join("it's a project");
+    sb.write_fixture_in(&root);
+    assert!(sb
+        .run_in(&root, &["init", ".", "--compact"])
+        .status
+        .success());
+    let inside = root.join("src/api");
+    let args = ["hook", "subagent-start", "--harness", "claude"];
+    let path = path_with(&sb, "plain", &[]);
+    let context = |cwd: &std::path::Path| {
+        let event = serde_json::json!({ "cwd": cwd }).to_string();
+        let out = sb.run_with_env(&sb.home(), &args, &event, &[("PATH", &path)]);
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    assert_eq!(
+        context(&root),
+        ci_core::guidance::subagent_start_text(false, None)
+    );
+    let text = context(&inside);
+    let command = text
+        .lines()
+        .find_map(|l| l.split_once(": context-init search "))
+        .map(|(_, rest)| format!("context-init search {rest}"))
+        .unwrap_or_else(|| panic!("{text}"))
+        .replace("\"<query>\"", "run_api");
+    // The command must work as written from where the agent stands.
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_context-init"));
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", &command])
+        .current_dir(&inside)
+        .env("PATH", bin.parent().unwrap())
+        .env("HOME", sb.home())
+        .env("XDG_CONFIG_HOME", sb.home().join(".config"))
+        .env("XDG_DATA_HOME", sb.data_home())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{command}: {}", stderr(&out));
+    assert!(stdout(&out).contains("src_api"), "{}", stdout(&out));
 }
 
 #[test]
