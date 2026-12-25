@@ -1035,9 +1035,41 @@
         "pub struct TelemetryScope",
         "pub struct EfficiencySignal"
       ],
-      "symbols_digest": "0ea6c1a8c96b8701",
+      "symbols_digest": "ac56fcb5217e06f7",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
+      "summary_source": "heuristic"
+    },
+    {
+      "id": "crates_ci-core_telemetry_navigation",
+      "name": "Ci Core Telemetry Navigation",
+      "summary": "Модуль-файл `crates/ci-core/src/telemetry/navigation.rs`",
+      "l1_path": "subsystems/crates_ci-core_telemetry_navigation.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_telemetry_navigation"
+      ],
+      "key_files": [
+        "crates/ci-core/src/telemetry/navigation.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/telemetry/navigation.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub const NAVIGATION_SCHEMA_VERSION: u32",
+        "pub enum NavAction",
+        "pub enum NavDecision",
+        "pub struct NavigationEvent",
+        "pub fn short_hash(s: &str) -> String",
+        "pub struct NavigationLog",
+        "pub fn render_navigation_report(events: &[NavigationEvent], full_agent_types: bool) -> String"
+      ],
+      "symbols_digest": "3a55e6db9a36617e",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_telemetry",
       "summary_source": "heuristic"
     },
     {
@@ -1973,7 +2005,7 @@
         "pub fn run(global: &GlobalArgs, args: &ConfigArgs) -> Result<ExitCode>",
         "pub struct FeedbackArgs"
       ],
-      "symbols_digest": "12135bca06181b08",
+      "symbols_digest": "d6da6b80cec359dd",
       "summary_source": "heuristic"
     },
     {
@@ -2186,6 +2218,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "f7b8c1d-dirty"
+    "build": "86460d9-dirty"
   }
 }
