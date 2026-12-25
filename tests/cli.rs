@@ -3222,17 +3222,36 @@ fn cli_search_compact_marks_a_missing_score_and_address() {
 }
 
 #[test]
-fn cli_search_compact_empty_result_is_one_line() {
+fn cli_search_empty_result_says_what_was_searched() {
     let sb = Sandbox::new("search_compact_empty");
     sb.write_fixture();
     assert!(sb.run(&["init", ".", "--compact"]).status.success());
     let short = run_ok(&sb, &["search", "zzqxnomatch", ".", "--compact"]);
-    assert_eq!(short, "no matches\n");
+    assert_eq!(
+        short,
+        "no matches: cards, file names and declarations are searched, not code text; \
+         use a text search for words from the code\n"
+    );
     let full = run_ok(&sb, &["search", "zzqxnomatch", "."]);
     assert_eq!(
         full,
-        "# Search Results for 'zzqxnomatch'\n\nFound 0 matching subsystems:\n\n\n"
+        "# Search Results for 'zzqxnomatch'\n\nFound 0 matching subsystems:\n\n\
+         Search covers subsystem cards, file names and declarations, not the text of the code: \
+         use a text search for a word from the code.\n\n\n"
     );
+    // `context_search` of the MCP server answers with the same text.
+    let project =
+        ci_mcp::ResolvedProject::load_with(sb.project(), &Default::default(), None).unwrap();
+    let router = ci_llm::RoleRouter::new(project.config.clone(), None).unwrap();
+    let reply = ci_mcp::ContextHandler::search(
+        &project,
+        "zzqxnomatch",
+        None,
+        &router,
+        &ci_core::telemetry::TelemetryScope::disabled(),
+    )
+    .unwrap();
+    assert_eq!(full, format!("{reply}\n"));
 }
 
 #[test]
