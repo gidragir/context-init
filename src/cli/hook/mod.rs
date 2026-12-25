@@ -13,6 +13,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+use ci_core::guidance::subagent_start_text;
 use event::{extract_cwd_hint, extract_target_path};
 use target::{
     canonicalize_best_effort, check_known_knowledge_path, clean_lexical_path, clean_path,
@@ -37,6 +38,18 @@ pub enum HookEvent {
     /// Alias for `pre-tool-use --harness agy`
     #[command(hide = true)]
     AgyPreRead(PreToolUseArgs),
+    /// Session start: adds no text to the context
+    SessionStart(EventArgs),
+    /// Subagent start: point the subagent at the knowledge base
+    #[command(hide = true)]
+    SubagentStart(EventArgs),
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct EventArgs {
+    /// Agent that sent the event
+    #[arg(long, value_enum, default_value_t = HookHarness::Auto)]
+    pub harness: HookHarness,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -102,6 +115,8 @@ pub fn run(args: &HookArgs) -> Result<ExitCode> {
         HookEvent::PreToolUse(a) => (a, HookHarness::Auto),
         HookEvent::ClaudePreRead(a) => (a, HookHarness::Claude),
         HookEvent::AgyPreRead(a) => (a, HookHarness::Agy),
+        HookEvent::SessionStart(_) => return Ok(ExitCode::SUCCESS),
+        HookEvent::SubagentStart(_) => return Ok(subagent_start()),
     };
     let effective_harness = match pre_args.harness {
         HookHarness::Auto => default_harness,
@@ -116,6 +131,37 @@ pub fn run(args: &HookArgs) -> Result<ExitCode> {
     stdout.write_all(json.as_bytes())?;
     stdout.write_all(b"\n")?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes nothing outside a project with a knowledge base. A hook must not fail
+/// the agent, so whatever goes wrong here ends in silence.
+fn subagent_start() -> ExitCode {
+    let value = serde_json::from_str::<Value>(read_stdin_if_piped().trim()).ok();
+    let cwd = value
+        .as_ref()
+        .and_then(extract_cwd_hint)
+        .or_else(|| std::env::current_dir().ok());
+    let indexed = cwd
+        .as_deref()
+        .and_then(|dir| find_knowledge_base(dir, None, Some(dir)))
+        .is_some_and(|kb| kb.index.is_some());
+    if indexed {
+        let out = serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SubagentStart",
+                "additionalContext": subagent_start_text(rtk_on_path()),
+            }
+        });
+        let _ = writeln!(std::io::stdout().lock(), "{out}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// The `rtk` prefix belongs only on a host that has `rtk`.
+fn rtk_on_path() -> bool {
+    let name = format!("rtk{}", std::env::consts::EXE_SUFFIX);
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&name).is_file()))
 }
 
 fn read_stdin_if_piped() -> String {

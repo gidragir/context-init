@@ -3,7 +3,7 @@
   "schema_version": 4,
   "project": "context-init",
   "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
-  "updated_at": "2026-12-24",
+  "updated_at": "2026-12-25",
   "project_type": "Rust (Cargo)",
   "entrypoints": [
     "src/main.rs",
@@ -46,6 +46,7 @@
         "crates/ci-core/Cargo.toml",
         "crates/ci-core/build.rs",
         "crates/ci-core/fingerprint.rs",
+        "crates/ci-core/src/guidance.rs",
         "crates/ci-core/src/lib.rs",
         "crates/ci-core/src/tokens.rs"
       ],
@@ -63,6 +64,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "crates/ci-core/src/guidance.rs",
+          "is_entrypoint": false
+        },
+        {
           "path": "crates/ci-core/src/lib.rs",
           "is_entrypoint": true
         },
@@ -76,9 +81,14 @@
         "pub const BUILD: &str",
         "pub fn crate_info() -> &'static str",
         "pub(crate) fn sources_fingerprint(dir: &Path) -> io :: Result<String>",
-        "pub fn count_tokens(text: &str) -> usize"
+        "pub struct CommandDoc",
+        "pub const COMMANDS: &[CommandDoc]",
+        "pub fn command(name: &str) -> &'static CommandDoc",
+        "pub fn cli_line(name: &str, rtk: bool) -> String",
+        "pub fn knowledge_deny_text(rtk: bool) -> String",
+        "pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> String"
       ],
-      "symbols_digest": "d307c93dba12769f",
+      "symbols_digest": "d6f7654680ea360b",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -1471,7 +1481,6 @@
       ],
       "key_files": [
         "docs/superpowers/plans/2026-10-23-v0.3-step5-cli.md",
-        "docs/superpowers/plans/2026-10-24-repo-storage.md",
         "docs/superpowers/plans/2026-10-28-complete-design-v0.3-v0.6.md",
         "docs/superpowers/plans/2026-10-29-context-init-adoption-and-integrity.md",
         "docs/superpowers/plans/2026-11-01-data-projects-production.md",
@@ -1479,12 +1488,13 @@
         "docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md",
         "docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md",
         "docs/superpowers/plans/2026-11-29-update-idempotency.md",
-        "docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md",
+        "docs/superpowers/plans/2026-12-24-context-init-plugin.md",
         "docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md",
         "docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md",
         "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md",
         "docs/superpowers/specs/2026-11-29-backlog-decomposition.md",
-        "docs/superpowers/specs/2026-11-29-symbol-graph-design.md"
+        "docs/superpowers/specs/2026-11-29-symbol-graph-design.md",
+        "docs/superpowers/specs/2026-12-24-context-init-plugin-design.md"
       ],
       "files": [
         {
@@ -1544,6 +1554,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "docs/superpowers/plans/2026-12-24-context-init-plugin.md",
+          "is_entrypoint": false
+        },
+        {
           "path": "docs/superpowers/prompts/2026-11-15-context-init-pack-and-sync-improvements-prompt.md",
           "is_entrypoint": false
         },
@@ -1590,6 +1604,10 @@
         {
           "path": "docs/superpowers/specs/2026-11-29-symbol-graph-design.md",
           "is_entrypoint": false
+        },
+        {
+          "path": "docs/superpowers/specs/2026-12-24-context-init-plugin-design.md",
+          "is_entrypoint": false
         }
       ],
       "key_symbols": [
@@ -1599,10 +1617,12 @@
         "pub has_drift: bool, pub missing_in_fs: Vec<String>, pub untracked_in_knowledge: Vec<String>, pub up_to_date_count: usize, pub git_stale: bool, pub stale_subsystems: Vec<String>, } pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport>",
         "pub fn validate_model_override(config: &ci_core::config::Config, model_override: Option<&str>) -> Result<()>",
         "pub fn atomic_write_str(path: &Path, content: &str) -> Result<()>",
-        "pub fn create_secure_temp_markdown(content: &str) -> Result<std::path::PathBuf>"
+        "pub fn create_secure_temp_markdown(content: &str) -> Result<std::path::PathBuf>",
+        "pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String"
       ],
       "summary_source": "llm",
-      "summary_model": "local"
+      "summary_model": "local",
+      "needs_review": true
     },
     {
       "id": "references",
@@ -1738,7 +1758,7 @@
     {
       "id": "scripts",
       "name": "Scripts",
-      "summary": "Модуль и компоненты директории `scripts` (9 файлов)",
+      "summary": "Модуль и компоненты директории `scripts` (14 файлов)",
       "l1_path": "subsystems/scripts.md",
       "tags": [
         "Rust (Cargo)",
@@ -1752,6 +1772,11 @@
         "scripts/probes/03-agent-handoff-flow.md",
         "scripts/probes/04-default-tokens.md",
         "scripts/probes/05-search-boost.md",
+        "scripts/probes/06-hook-payloads.md",
+        "scripts/probes/recorder-plugin/hooks.json",
+        "scripts/probes/recorder-plugin/hooks/hooks.json",
+        "scripts/probes/recorder-plugin/mcp_config.json",
+        "scripts/probes/recorder-plugin/record.sh",
         "scripts/tests/fixtures/claude/proj/main/subagents/agent-1.meta.json",
         "scripts/tests/test_audit_sessions.py"
       ],
@@ -1782,6 +1807,26 @@
         },
         {
           "path": "scripts/probes/05-search-boost.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "scripts/probes/06-hook-payloads.md",
+          "is_entrypoint": false
+        },
+        {
+          "path": "scripts/probes/recorder-plugin/hooks.json",
+          "is_entrypoint": false
+        },
+        {
+          "path": "scripts/probes/recorder-plugin/hooks/hooks.json",
+          "is_entrypoint": false
+        },
+        {
+          "path": "scripts/probes/recorder-plugin/mcp_config.json",
+          "is_entrypoint": false
+        },
+        {
+          "path": "scripts/probes/recorder-plugin/record.sh",
           "is_entrypoint": false
         },
         {
@@ -1934,29 +1979,52 @@
     {
       "id": "src_cli_hook",
       "name": "Cli Hook",
-      "summary": "Модуль-файл `src/cli/hook.rs`",
+      "summary": "Подсистема `src/cli/hook` с ключевыми точками входа: src/cli/hook/mod.rs",
       "l1_path": "subsystems/src_cli_hook.md",
       "tags": [
         "Rust (Cargo)",
         "src_cli_hook"
       ],
+      "entrypoints": [
+        "src/cli/hook/mod.rs"
+      ],
       "key_files": [
-        "src/cli/hook.rs"
+        "src/cli/hook/event.rs",
+        "src/cli/hook/mod.rs",
+        "src/cli/hook/shell.rs",
+        "src/cli/hook/target.rs"
       ],
       "files": [
         {
-          "path": "src/cli/hook.rs",
+          "path": "src/cli/hook/event.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "src/cli/hook/mod.rs",
+          "is_entrypoint": true
+        },
+        {
+          "path": "src/cli/hook/shell.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "src/cli/hook/target.rs",
           "is_entrypoint": false
         }
       ],
       "key_symbols": [
         "pub struct HookArgs",
         "pub enum HookEvent",
+        "pub struct EventArgs",
         "pub struct PreToolUseArgs",
         "pub enum HookHarness",
-        "pub fn run(args: &HookArgs) -> Result<ExitCode>"
+        "pub fn run(args: &HookArgs) -> Result<ExitCode>",
+        "pub(super) fn extract_target_path(v: &Value) -> Option<String>",
+        "pub(super) fn extract_cwd_hint(v: &Value) -> Option<PathBuf>",
+        "pub(super) enum ShellOp",
+        "pub(super) fn parse_shell(command: &str) -> Option<Vec<ShellOp>>"
       ],
-      "symbols_digest": "1ab5ffb8bec8c5da",
+      "symbols_digest": "ee7558f00bdbc0d4",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -2058,12 +2126,17 @@
       ],
       "key_files": [
         "tests/cli.rs",
+        "tests/hook.rs",
         "tests/kb_stability.rs",
         "tests/regression_benchmark.rs"
       ],
       "files": [
         {
           "path": "tests/cli.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "tests/hook.rs",
           "is_entrypoint": false
         },
         {
@@ -2076,7 +2149,33 @@
         }
       ],
       "summary_source": "llm",
-      "summary_model": "local"
+      "summary_model": "local",
+      "needs_review": true
+    },
+    {
+      "id": "tests_support",
+      "name": "Tests Support",
+      "summary": "Тесты для `tests`",
+      "l1_path": "subsystems/tests_support.md",
+      "tags": [
+        "Rust (Cargo)",
+        "tests",
+        "tests_support"
+      ],
+      "entrypoints": [
+        "tests/support/mod.rs"
+      ],
+      "key_files": [
+        "tests/support/mod.rs"
+      ],
+      "files": [
+        {
+          "path": "tests/support/mod.rs",
+          "is_entrypoint": true
+        }
+      ],
+      "parent": "tests",
+      "summary_source": "heuristic"
     }
   ],
   "core_rules": [
@@ -2087,6 +2186,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "a7e9273"
+    "build": "b1dfa3c-dirty"
   }
 }

@@ -168,3 +168,63 @@ fn cli_hook_pre_tool_use_fails_open_on_invalid_or_empty_stdin() {
         assert_eq!(v["decision"], "allow");
     }
 }
+
+/// A `PATH` holding only the named stubs, so that whether `rtk` is found does
+/// not depend on the machine running the tests.
+fn path_with(sb: &Sandbox, name: &str, programs: &[&str]) -> std::ffi::OsString {
+    let dir = sb.dir.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    for program in programs {
+        fs::write(dir.join(program), "").unwrap();
+    }
+    dir.into_os_string()
+}
+
+#[test]
+fn cli_hook_session_start_adds_nothing_to_the_context() {
+    let sb = Sandbox::new("hook_session_start");
+    sb.write_fixture();
+    let event = serde_json::json!({ "cwd": sb.project(), "session_id": "sess-a" }).to_string();
+    let args = ["hook", "session-start", "--harness", "claude"];
+    for initialised in [false, true] {
+        if initialised {
+            assert!(sb.run(&["init", ".", "--compact"]).status.success());
+        }
+        let out = sb.run_with_stdin(&sb.project(), &args, &event);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(stdout(&out), "");
+    }
+}
+
+#[test]
+fn cli_hook_subagent_start_points_at_the_knowledge_base() {
+    let sb = Sandbox::new("hook_subagent_start");
+    sb.write_fixture();
+    let args = ["hook", "subagent-start", "--harness", "claude"];
+    let event = serde_json::json!({ "cwd": sb.project().join("src/api") }).to_string();
+
+    let out = sb.run_with_stdin(&sb.project(), &args, &event);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "", "no knowledge base yet");
+
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    for (name, programs, rtk) in [("plain", &[][..], false), ("with_rtk", &["rtk"][..], true)] {
+        let path = path_with(&sb, name, programs);
+        // The event's `cwd` wins over the directory the hook was started in.
+        let out = sb.run_with_env(&sb.home(), &args, &event, &[("PATH", &path)]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SubagentStart");
+        assert_eq!(
+            v["hookSpecificOutput"]["additionalContext"],
+            ci_core::guidance::subagent_start_text(rtk)
+        );
+    }
+}
+
+#[test]
+fn cli_hook_unknown_event_exits_with_usage_error() {
+    let sb = Sandbox::new("hook_unknown_event");
+    let out = sb.run_with_stdin(&sb.project(), &["hook", "nope"], "{}");
+    assert_eq!(out.status.code(), Some(2));
+}

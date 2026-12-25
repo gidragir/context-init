@@ -2,22 +2,22 @@
 directory: scripts
 source:
   kind: git
-  blob_sha: 4f617b2ca73420f09e98c92444e53343a2b98c9c55dd1e5a4d7e7ac7ba03a2ae
-  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
+  blob_sha: 7d4ceb137a7215319763650065c9769bd9b85a559c851c0e81459887ea8f0824
+  commit_sha: b1dfa3c7ffefe83d51d123a5e523f83efc9027f0
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 9
-  sampled_entries: 9
+  total_entries: 14
+  sampled_entries: 14
   unsampled_entries: 0
   pending_child_changes: 0
 ---
 
 # Подсистема: Scripts (L1)
 
-Модуль и компоненты директории `scripts` (9 файлов)
+Модуль и компоненты директории `scripts` (14 файлов)
 
 > **Идентификатор:** `scripts`
 > **Теги:** Rust (Cargo), scripts
@@ -33,6 +33,11 @@ freshness:
 | `scripts/probes/03-agent-handoff-flow.md` | Исходный код |
 | `scripts/probes/04-default-tokens.md` | Исходный код |
 | `scripts/probes/05-search-boost.md` | Исходный код |
+| `scripts/probes/06-hook-payloads.md` | Исходный код |
+| `scripts/probes/recorder-plugin/hooks.json` | Исходный код |
+| `scripts/probes/recorder-plugin/hooks/hooks.json` | Исходный код |
+| `scripts/probes/recorder-plugin/mcp_config.json` | Исходный код |
+| `scripts/probes/recorder-plugin/record.sh` | Исходный код |
 | `scripts/tests/fixtures/claude/proj/main/subagents/agent-1.meta.json` | Исходный код |
 | `scripts/tests/test_audit_sessions.py` | Исходный код |
 

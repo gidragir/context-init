@@ -125,6 +125,16 @@ pub fn stderr(o: &Output) -> String {
 
 impl Sandbox {
     pub fn run_with_stdin(&self, cwd: &Path, args: &[&str], stdin_data: &str) -> Output {
+        self.run_with_env(cwd, args, stdin_data, &[])
+    }
+
+    pub fn run_with_env(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        stdin_data: &str,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Output {
         use std::io::Write;
         use std::process::Stdio;
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_context-init"));
@@ -143,6 +153,7 @@ impl Sandbox {
                 cmd.env_remove(k);
             }
         }
+        cmd.envs(env.iter().copied());
         let mut child = cmd.spawn().expect("spawn context-init");
         child
             .stdin

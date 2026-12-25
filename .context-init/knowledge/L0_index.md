@@ -1,6 +1,6 @@
 # 🗺 Карта архитектуры: context-init (L0)
 
-> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-24
+> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-25
 > **Описание:** CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).
 
 ## 🚪 Точки входа (Root Entrypoints)
@@ -73,13 +73,14 @@ rtk cargo run
 | **Docs** | Документация и планы для проекта context-init, включая дизайн и стратегии внедрения. | `-` | [subsystems/docs.md](subsystems/docs.md) |
 | **References** | Модуль и компоненты директории `references` (1 файлов) | `-` | [subsystems/references.md](subsystems/references.md) |
 | **Reports** | Отчеты и документы для проекта context-init, включая результаты исследований и анализ. | `-` | [subsystems/reports.md](subsystems/reports.md) |
-| **Scripts** | Модуль и компоненты директории `scripts` (9 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
+| **Scripts** | Модуль и компоненты директории `scripts` (14 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
 | **Исходный код** | Исходный код CLI-утилиты на Rust для автоматической инициализации и поддержания трехуровневой базы знаний OpenViking L0-L2 для автономных ИИ-ассистентов. | `src/main.rs` | [subsystems/src.md](subsystems/src.md) |
 | **Cli** | Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs | `src/cli/mod.rs` | [subsystems/src_cli.md](subsystems/src_cli.md) |
-| **Cli Hook** | Модуль-файл `src/cli/hook.rs` | `-` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
+| **Cli Hook** | Подсистема `src/cli/hook` с ключевыми точками входа: src/cli/hook/mod.rs | `src/cli/hook/mod.rs` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
 | **Cli Pack** | Модуль-файл `src/cli/pack.rs` | `-` | [subsystems/src_cli_pack.md](subsystems/src_cli_pack.md) |
 | **Cli Setup** | Подсистема `src/cli/setup` с ключевыми точками входа: src/cli/setup/mod.rs | `src/cli/setup/mod.rs` | [subsystems/src_cli_setup.md](subsystems/src_cli_setup.md) |
 | **Тесты** | Модуль тестирования для CLI-утилиты на Rust, включающий файлы tests/cli.rs, tests/kb_stability.rs и tests/regression_benchmark.rs. Эти тесты обеспечивают проверку функциональности и стабильности утилиты. | `-` | [subsystems/tests.md](subsystems/tests.md) |
+| **Tests Support** | Тесты для `tests` | `tests/support/mod.rs` | [subsystems/tests_support.md](subsystems/tests_support.md) |
 
 ## 📋 Инварианты и правила проекта
 - Все внешние крейты и зависимости строго объявляются в Cargo.toml.
