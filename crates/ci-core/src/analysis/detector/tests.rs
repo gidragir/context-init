@@ -2072,3 +2072,135 @@ fn card_signatures_drop_values_and_keep_defaults_and_aliases() {
         assert_eq!(clean_multiline_signature(raw, ext), want, "{raw}");
     }
 }
+
+#[test]
+fn detector_follows_scope_for_hidden_and_service_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for rel in [
+        "src/a.py",
+        "src/vendor/s.py",
+        ".agents/t/a.py",
+        ".agents/t/node_modules/m.py",
+        "vendor/lib/v.py",
+        "sub/.hidden/h.py",
+        "packages/.tool/p.py",
+        "apps/web/.hooks/k.py",
+    ] {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "def f():\n    return 1\n").unwrap();
+    }
+    let files = |include: &[&str]| {
+        let opts = AnalyzeOptions {
+            scope: ScopeConfig {
+                include: include.iter().map(|p| p.to_string()).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let analysis = analyze_project_with(root, &opts).unwrap();
+        let mut files: Vec<String> = analysis
+            .detected_modules
+            .iter()
+            .flat_map(|m| m.files.iter().map(|f| f.path.clone()))
+            .collect();
+        files.sort();
+        files
+    };
+
+    assert_eq!(files(&[]), ["src/a.py"]);
+    assert_eq!(files(&["**/*"]), ["src/a.py"]);
+    assert_eq!(
+        files(&[
+            "**/*",
+            ".agents/**",
+            "vendor/**",
+            "src/vendor/**",
+            "sub/.hidden/**",
+            "packages/.tool/**",
+            "apps/web/.hooks/**",
+        ]),
+        [
+            ".agents/t/a.py",
+            "apps/web/.hooks/k.py",
+            "packages/.tool/p.py",
+            "src/a.py",
+            "src/vendor/s.py",
+            "sub/.hidden/h.py",
+            "vendor/lib/v.py",
+        ]
+    );
+}
+
+#[test]
+fn closed_workspace_member_still_keeps_its_parent_out() {
+    for (member, clone) in [
+        ("tools/.gen", false),
+        ("external/foo", true),
+        ("external/*", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let parent = member.split('/').next().unwrap();
+        let closed = member.replace('*', "foo");
+        for rel in [
+            "src/a.py".to_string(),
+            format!("{closed}/g.py"),
+            format!("{parent}/run.py"),
+        ] {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "def f():\n    return 1\n").unwrap();
+        }
+        if clone {
+            fs::create_dir_all(root.join(&closed).join(".git")).unwrap();
+        }
+        fs::write(
+            root.join("package.json"),
+            format!(r#"{{"name":"w","workspaces":["{member}"]}}"#),
+        )
+        .unwrap();
+
+        let analysis = analyze_project_with(root, &AnalyzeOptions::default()).unwrap();
+        let dirs: Vec<&str> = analysis
+            .detected_modules
+            .iter()
+            .map(|m| m.dir_path.as_str())
+            .collect();
+        assert_eq!(dirs, ["src"], "workspaces = {member}");
+    }
+}
+
+/// Module directories of the default analysis of a project holding `files`.
+fn module_dirs(files: &[&str]) -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    for rel in files {
+        let path = tmp.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "def f():\n    return 1\n").unwrap();
+    }
+    analyze_project_with(tmp.path(), &AnalyzeOptions::default())
+        .unwrap()
+        .detected_modules
+        .iter()
+        .map(|m| m.dir_path.clone())
+        .collect()
+}
+
+#[test]
+fn file_named_like_a_service_dir_does_not_make_its_parent_a_module() {
+    let dirs = module_dirs(&[
+        "src/a.py",
+        "infra/x/y.py",
+        "infra/a/1/2/3/4/5/6/7/8/d.py",
+        "infra/build",
+    ]);
+    assert_eq!(dirs, ["infra/x", "src"]);
+}
+
+#[test]
+fn closed_src_subdir_keeps_src_from_being_split_into_files() {
+    let dirs = module_dirs(&["src/a.py", "src/b.py", "src/c.py", "src/.gen/z.py"]);
+    assert_eq!(dirs, ["src"]);
+}

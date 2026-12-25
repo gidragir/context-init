@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/scope.rs
 source:
   kind: git
-  blob_sha: fb6b714ed58d68f95510ebd21aabcf0dedfc0692
-  commit_sha: 5ad4558e4ffae5582d67361054c80e3633c40da6
+  blob_sha: ad68d724423e1bb158a0e0b52f980519be855c86
+  commit_sha: 44570519b1d3451883e4b51a50ca30ba092fe1c8
 generated_by:
   component: context-init
   role: llm
@@ -34,7 +34,6 @@ pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str]
 pub const IGNORED_LOCK_AND_ARTIFACT_FILES: &[&str]
 pub const IGNORED_FILE_SUFFIXES: &[&str]
 pub fn is_ignored_filename(name: &str) -> bool
-pub(crate) fn include_allows_dir_traversal(rel_dir: &str, patterns: &[String]) -> bool
 pub fn validate_scope(scope: &ScopeConfig) -> Result<()>
 pub struct TrackedFiles
 pub struct ScopeFilter

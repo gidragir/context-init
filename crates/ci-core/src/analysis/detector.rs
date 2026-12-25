@@ -281,7 +281,6 @@ pub fn analyze_module_in_place(
         || rel_dir == "src"
         || MONOREPO_PARENT_DIRS.contains(&rel_dir)
         || !dir.is_dir()
-        || is_ignored_path(&dir, &canonical)
     {
         return Ok(None);
     }
@@ -1012,12 +1011,13 @@ fn detect_root_entrypoints(root: &Path, scope: &ScopeFilter) -> Vec<String> {
     entrypoints
 }
 
-pub fn is_ignored_path(path: &Path, root: &Path) -> bool {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.components().any(|comp| {
-        let s = comp.as_os_str().to_string_lossy();
-        IGNORED_DIRS.contains(&s.as_ref())
-    })
+/// Whether a workspace member or `src/` subdirectory is listed for inspection: any directory
+/// in scope, or one closed to the scope but not under [`IGNORED_DIRS`]. The closed one gets no
+/// subsystem (the main loop drops it), yet it still keeps its parent from becoming one and
+/// makes `src` non-flat.
+fn is_listed_dir(ctx: &Ctx, path: &Path) -> bool {
+    ctx.scope.allows_dir(path)
+        || (ctx.scope.is_dir(path) && !ctx.rel(path).split('/').any(|s| IGNORED_DIRS.contains(&s)))
 }
 
 fn discover_subsystems(
@@ -1042,25 +1042,14 @@ fn discover_subsystems(
                 .trim_end_matches("/*")
                 .trim_end_matches("/**");
             let full_base = root.join(base_dir);
-            if !is_ignored_path(&full_base, root) && ctx.scope.is_dir(&full_base) {
-                for path in ctx.scope.read_dir(&full_base) {
-                    if ctx.scope.is_dir(&path) {
-                        let name = file_name_of(&path);
-                        if !IGNORED_DIRS.contains(&name.as_str())
-                            && !is_ignored_path(&path, root)
-                            && !dirs_to_inspect.contains(&path)
-                        {
-                            dirs_to_inspect.push(path);
-                        }
-                    }
+            for path in ctx.scope.read_dir(&full_base) {
+                if is_listed_dir(ctx, &path) && !dirs_to_inspect.contains(&path) {
+                    dirs_to_inspect.push(path);
                 }
             }
         } else {
             let full = root.join(trimmed_member);
-            if ctx.scope.is_dir(&full)
-                && !is_ignored_path(&full, root)
-                && !dirs_to_inspect.contains(&full)
-            {
+            if is_listed_dir(ctx, &full) && !dirs_to_inspect.contains(&full) {
                 dirs_to_inspect.push(full);
             }
         }
@@ -1075,12 +1064,7 @@ fn discover_subsystems(
             {
                 for path in ctx.scope.read_dir(&parent_dir) {
                     if ctx.scope.is_dir(&path) {
-                        let name = file_name_of(&path);
-                        if !name.starts_with('.')
-                            && !IGNORED_DIRS.contains(&name.as_str())
-                            && !is_ignored_path(&path, root)
-                            && contains_relevant_files(ctx, &path)
-                        {
+                        if ctx.scope.allows_dir(&path) && contains_relevant_files(ctx, &path) {
                             has_subdirs = true;
                             if !dirs_to_inspect.contains(&path) {
                                 dirs_to_inspect.push(path);
@@ -1089,8 +1073,8 @@ fn discover_subsystems(
                     } else if ctx.scope.is_file(&path) {
                         let name = file_name_of(&path);
                         if !name.starts_with('.')
+                            && !IGNORED_DIRS.contains(&name.as_str())
                             && !is_ignored_filename(&name)
-                            && !is_ignored_path(&path, root)
                         {
                             has_direct_files = true;
                         }
@@ -1110,12 +1094,9 @@ fn discover_subsystems(
     let mut has_src_subdirs = false;
     if ctx.scope.is_dir(&src_dir) {
         for path in ctx.scope.read_dir(&src_dir) {
-            if ctx.scope.is_dir(&path) {
-                let name = file_name_of(&path);
-                if !IGNORED_DIRS.contains(&name.as_str()) && !dirs_to_inspect.contains(&path) {
-                    dirs_to_inspect.push(path);
-                    has_src_subdirs = true;
-                }
+            if is_listed_dir(ctx, &path) && !dirs_to_inspect.contains(&path) {
+                dirs_to_inspect.push(path);
+                has_src_subdirs = true;
             }
         }
     }
@@ -1215,25 +1196,22 @@ fn discover_subsystems(
     // 5. Директории верхнего уровня (scripts, infra, docs, tests, etc.)
     {
         for path in ctx.scope.read_dir(root) {
-            if ctx.scope.is_dir(&path) {
-                let name = file_name_of(&path);
-                if !IGNORED_DIRS.contains(&name.as_str())
-                    && name != "src"
-                    && name != "crates"
-                    && name != "packages"
-                    && name != "apps"
-                    && name != "services"
-                    && name != "modules"
-                    && !dirs_to_inspect.contains(&path)
-                    && !dirs_to_inspect
-                        .iter()
-                        .any(|d| d.starts_with(&path) && d != &path)
-                {
-                    // Проверяем, есть ли там хотя бы один полезный файл с кодом/конфигом
-                    if contains_relevant_files(ctx, &path) {
-                        dirs_to_inspect.push(path);
-                    }
-                }
+            let name = file_name_of(&path);
+            if ctx.scope.allows_dir(&path)
+                && name != "src"
+                && name != "crates"
+                && name != "packages"
+                && name != "apps"
+                && name != "services"
+                && name != "modules"
+                && !dirs_to_inspect.contains(&path)
+                && !dirs_to_inspect
+                    .iter()
+                    .any(|d| d.starts_with(&path) && d != &path)
+                // Проверяем, есть ли там хотя бы один полезный файл с кодом/конфигом
+                && contains_relevant_files(ctx, &path)
+            {
+                dirs_to_inspect.push(path);
             }
         }
     }
@@ -1245,7 +1223,7 @@ fn discover_subsystems(
     // Modules of the added root `src`: they yield their ids to all other modules.
     let mut root_src_modules = Vec::new();
     for dir in &dirs_to_inspect {
-        if is_ignored_path(dir, root) || !ctx.scope.allows_dir(dir) {
+        if !ctx.scope.allows_dir(dir) {
             continue;
         }
         let child_inspected_dirs: Vec<PathBuf> = dirs_to_inspect
@@ -1465,8 +1443,8 @@ fn contains_relevant_files(ctx: &Ctx, dir: &Path) -> bool {
 }
 
 /// Whether a code or markdown file in scope lies under `dir` (at `current_depth`) within
-/// `max_depth` levels, skipping dot- and ignored directories. Answered from the sorted
-/// scope index instead of walking the file system.
+/// `max_depth` levels. Answered from the sorted scope index, which already leaves out closed
+/// directories, instead of walking the file system.
 fn contains_relevant_files_depth(
     ctx: &Ctx,
     dir: &Path,
@@ -1488,12 +1466,7 @@ fn contains_relevant_files_depth(
         let Some(name) = segments.pop() else {
             return false;
         };
-        if current_depth + segments.len() >= max_depth
-            || segments
-                .iter()
-                .any(|d| d.starts_with('.') || IGNORED_DIRS.contains(d))
-            || is_ignored_filename(name)
-        {
+        if current_depth + segments.len() >= max_depth || is_ignored_filename(name) {
             return false;
         }
         Path::new(name)
@@ -1635,10 +1608,7 @@ fn module_entries(
             let mut files = Vec::new();
             let is_dir = ctx.scope.is_dir(&path);
             if is_dir {
-                if IGNORED_DIRS.contains(&name.as_str())
-                    || !ctx.scope.allows_dir(&path)
-                    || excluded.contains(&path)
-                {
+                if !ctx.scope.allows_dir(&path) || excluded.contains(&path) {
                     continue;
                 }
                 collect_files_recursive(ctx, &path, &mut files, depth, 12);
@@ -1964,8 +1934,8 @@ impl SplitContext<'_> {
     }
 }
 
-/// Subsystem files under `current` (at `depth`, descending to `max_depth`), skipping
-/// [`IGNORED_DIRS`] and the subtrees of `excluded_dirs`. Selected from the sorted scope
+/// Subsystem files under `current` (at `depth`, descending to `max_depth`), skipping the
+/// subtrees of `excluded_dirs`. Selected from the sorted scope
 /// index, so the file system is not walked again.
 fn collect_files_recursive_excluding(
     ctx: &Ctx,
@@ -1994,7 +1964,6 @@ fn collect_files_recursive_excluding(
             continue;
         };
         if depth + segments.len() > max_depth
-            || segments.iter().any(|d| IGNORED_DIRS.contains(d))
             || excluded.iter().any(|ex| file.starts_with(ex.as_str()))
         {
             continue;

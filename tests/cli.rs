@@ -3318,3 +3318,53 @@ fn cli_search_without_compact_keeps_its_markdown() {
          **Symbols:** pub fn run_engine() -> u32 | **Declared in:** `src/engine/mod.rs:2`\n\n\n"
     );
 }
+
+#[test]
+fn cli_include_added_later_brings_a_hidden_directory_into_the_base() {
+    let sb = Sandbox::new("include_hidden");
+    sb.write_fixture();
+    let root = sb.project();
+    fs::create_dir_all(root.join(".agents/tools")).unwrap();
+    fs::write(
+        root.join(".agents/tools/check.py"),
+        "def verify_agent_rules():\n    return 1\n",
+    )
+    .unwrap();
+    init_committed(&sb);
+    let index = root.join(".context-init/knowledge/L0_index.json");
+    assert!(!fs::read_to_string(&index).unwrap().contains(".agents"));
+
+    fs::write(
+        root.join(".context-init.toml"),
+        "[scope]\ninclude = [\"**/*\", \".agents/**\"]\n",
+    )
+    .unwrap();
+    sb.git_in(&root, &["add", "-A"]);
+    assert_drift_in(&sb, "agents");
+
+    let update = sb.run(&["update", ".", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert!(fs::read_to_string(&index).unwrap().contains(".agents"));
+    assert_clean_check(&sb);
+
+    sb.git_in(&root, &["add", "-A"]);
+    sb.git_in(&root, &["commit", "-q", "-m", "include agents"]);
+    let again = sb.run(&["update", ".", "--compact"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    sb.git_in(&root, &["diff", "--exit-code", "--quiet"]);
+
+    let search = sb.run(&["search", "verify_agent_rules", "."]);
+    assert!(search.status.success(), "{}", stderr(&search));
+    assert!(
+        stdout(&search).contains(".agents/tools/check.py"),
+        "{}",
+        stdout(&search)
+    );
+    let pack = sb.run(&["pack", "agents", ".", "--toc"]);
+    assert!(pack.status.success(), "{}", stderr(&pack));
+    assert!(
+        stdout(&pack).contains(".agents/tools/check.py"),
+        "{}",
+        stdout(&pack)
+    );
+}

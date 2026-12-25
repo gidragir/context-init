@@ -213,7 +213,7 @@
         "pub fn analyze_project_with(root: &Path, opts: &AnalyzeOptions) -> Result<ProjectAnalysis>",
         "pub fn analyze_project_with_cache(root: &Path, opts: &AnalyzeOptions, metrics_cache_dir: Option<&Path>, ) -> Result<ProjectAnalysis>"
       ],
-      "symbols_digest": "046ef56b39a19994",
+      "symbols_digest": "f3b1442a36092de5",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -782,12 +782,11 @@
         "pub const IGNORED_LOCK_AND_ARTIFACT_FILES: &[&str]",
         "pub const IGNORED_FILE_SUFFIXES: &[&str]",
         "pub fn is_ignored_filename(name: &str) -> bool",
-        "pub(crate) fn include_allows_dir_traversal(rel_dir: &str, patterns: &[String]) -> bool",
         "pub fn validate_scope(scope: &ScopeConfig) -> Result<()>",
         "pub struct TrackedFiles",
         "pub struct ScopeFilter"
       ],
-      "symbols_digest": "48262b074c06699b",
+      "symbols_digest": "a6fcdedb82a4fba4",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -2344,6 +2343,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "1f24d9b-dirty"
+    "build": "4457051-dirty"
   }
 }
