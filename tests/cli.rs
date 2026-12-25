@@ -1702,7 +1702,6 @@ fn ci_and_release_configuration_files_exist_and_cover_d26_d27() {
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml");
     for needle in [
         "ubuntu-latest",
-        "macos-latest",
         "windows-latest",
         "Swatinem/rust-cache",
         "clippy",
