@@ -892,8 +892,17 @@ fn toc_entries(
         .collect()
 }
 
-/// `(1-based line, label)` outline of non-code files: Markdown headings, TOML tables,
-/// top-level YAML / JSON keys, SQL `CREATE`/`ALTER` statements, shell functions.
+/// Whether source code has anything for `pack --toc` to list. Documentation and data
+/// (Markdown, TOML, YAML, JSON) is not code: its outline does not count.
+pub fn has_code_outline(content: &str, ext: &str) -> bool {
+    match crate::analysis::lang::adapter_for_ext(ext) {
+        Some(adapter) => !adapter.extract_symbol_spans(content, ext).is_empty(),
+        None => !script_toc(content, ext).is_empty(),
+    }
+}
+
+/// `(1-based line, label)` outline of files no adapter reads: Markdown headings, TOML
+/// tables, top-level YAML / JSON keys, and whatever [`script_toc`] finds.
 fn non_code_toc(content: &str, ext: &str) -> Vec<(usize, String)> {
     let lines = content.lines().enumerate().map(|(i, l)| (i + 1, l));
     match ext.to_ascii_lowercase().as_str() {
@@ -944,6 +953,15 @@ fn non_code_toc(content: &str, ext: &str) -> Vec<(usize, String)> {
                 .map(|(n, _, k)| (n, k))
                 .collect()
         }
+        _ => script_toc(content, ext),
+    }
+}
+
+/// The part of [`non_code_toc`] that outlines code: SQL `CREATE`/`ALTER` statements and
+/// shell functions.
+fn script_toc(content: &str, ext: &str) -> Vec<(usize, String)> {
+    let lines = content.lines().enumerate().map(|(i, l)| (i + 1, l));
+    match ext.to_ascii_lowercase().as_str() {
         "sql" => lines
             .filter(|(_, l)| {
                 let u = l.trim_start().to_ascii_uppercase();
