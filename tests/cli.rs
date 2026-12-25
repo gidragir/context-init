@@ -930,6 +930,21 @@ fn cli_config_validate_exit_codes() {
 }
 
 #[test]
+fn cli_warns_once_about_an_unknown_config_section() {
+    let sb = Sandbox::new("cfg_unknown_section");
+    let section = "[future.agent]\nmode = \"x\"\n";
+    let global = sb.home().join(".config/context-init");
+    fs::create_dir_all(&global).unwrap();
+    fs::write(global.join("config.toml"), section).unwrap();
+    fs::write(sb.project().join(".context-init.toml"), section).unwrap();
+
+    let out = sb.run(&["config", "show"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let warnings = stderr(&out).matches("unknown config section").count();
+    assert_eq!(warnings, 1, "{}", stderr(&out));
+}
+
+#[test]
 fn cli_help_documents_model_aliases_and_deep() {
     const MODELS: [&str; 3] = ["[models.", "config init", "`none` for no LLM"];
     const DEEP: &str = "no LLM is involved";

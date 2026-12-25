@@ -852,7 +852,7 @@
         "pub fn is_binary_available(bin_name: &str) -> bool",
         "pub fn is_binary_available_in_path(bin_name: &str, path_var: Option<&OsStr>) -> bool"
       ],
-      "symbols_digest": "a6f1c08e0c621399",
+      "symbols_digest": "b300c1af35432ced",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2339,7 +2339,7 @@
     "Публичные структуры и функции должны сопровождаться docstring (`///`)."
   ],
   "generator": {
-    "version": "0.9.0",
-    "build": "5782572-dirty"
+    "version": "0.10.1",
+    "build": "ad3f0fd-dirty"
   }
 }

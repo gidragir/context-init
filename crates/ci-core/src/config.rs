@@ -3,12 +3,13 @@
 use anyhow::{bail, Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::{Mutex, PoisonError};
 
 /// Default language for generated knowledge base content.
 pub const DEFAULT_LANGUAGE: &str = "ru";
@@ -833,6 +834,10 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub origins: BTreeMap<String, ConfigOrigin>,
+    /// Sections this version does not know, skipped by `load` (not serialized).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub unknown_sections: Vec<String>,
 }
 
 /// `[scope]`: which files `init`, `update`, `pack` and `scan` look at, on top of `.gitignore` (D9).
@@ -874,6 +879,7 @@ impl Default for Config {
             hooks: HooksConfig::default(),
             loaded_sources: Vec::new(),
             origins: BTreeMap::new(),
+            unknown_sections: Vec::new(),
         }
     }
 }
@@ -975,7 +981,6 @@ struct PartialModelConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PartialConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
@@ -1001,6 +1006,18 @@ struct PartialConfig {
     telemetry: Option<PartialTelemetryConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hooks: Option<PartialHooksConfig>,
+    /// Top-level keys this version does not know.
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, toml::Value>,
+}
+
+/// Warns about a skipped section once per process: one command loads the config several times.
+fn warn_unknown_section(name: &str) {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if warned.insert(name.to_string()) {
+        eprintln!("context-init: warning: unknown config section [{name}] is skipped");
+    }
 }
 
 impl Config {
@@ -1099,7 +1116,18 @@ impl Config {
     }
 
     fn apply_toml_layer(&mut self, toml_content: &str, origin: ConfigOrigin) -> Result<()> {
-        let partial: PartialConfig = toml::from_str(toml_content)?;
+        let mut partial: PartialConfig = toml::from_str(toml_content)?;
+        // Projects may pin different versions while sharing one global config, so a section
+        // of a newer version must not stop an older one. A lone key is most likely a typo.
+        for (name, value) in std::mem::take(&mut partial.unknown) {
+            if !value.is_table() {
+                bail!("unknown field `{name}`");
+            }
+            warn_unknown_section(&name);
+            if !self.unknown_sections.contains(&name) {
+                self.unknown_sections.push(name);
+            }
+        }
         self.apply_partial(partial, origin)
     }
 
@@ -1365,7 +1393,11 @@ impl Config {
     /// with a command, `ollama` endpoints that are http(s) URLs, and role chains whose
     /// aliases are `none` or defined in `[models]`.
     pub fn lint(&self) -> Vec<String> {
-        let mut problems = Vec::new();
+        let mut problems: Vec<String> = self
+            .unknown_sections
+            .iter()
+            .map(|name| format!("unknown section [{name}]: a typo or a setting of a newer version"))
+            .collect();
         if self.max_response_tokens < MIN_RESPONSE_TOKENS {
             problems.push(format!(
                 "max_response_tokens = {} is below the minimum of {MIN_RESPONSE_TOKENS} (a paginated reply's footer alone needs ~50 tokens)",
@@ -1503,8 +1535,8 @@ search = ["none"]
 enabled = false  # opt-in usage telemetry
 
 # What `context-init hook guard` does with a whole read of a source file longer
-# than `min_lines`: deny | hint | off. Older binaries reject this section, so
-# uncomment it only once nothing on this machine runs one.
+# than `min_lines`: deny | hint | off. Binaries older than 0.10.0 reject the
+# whole file with this section, so uncomment it once nothing here runs one.
 # [hooks.claude-code]
 # guard = "off"
 # min_lines = 200
@@ -1748,6 +1780,32 @@ mod origin_tests {
             let parsed = Config::from_layers(Some(file), None, |_| None, &CliOverrides::default());
             assert!(parsed.is_err(), "{file}");
         }
+    }
+
+    #[test]
+    fn a_section_of_a_newer_version_is_skipped_and_linted() {
+        let cfg = layers(
+            Some("language = \"g\"\n[future.agent]\nmode = \"x\"\n"),
+            None,
+            &[],
+            &CliOverrides::default(),
+        );
+        assert_eq!(cfg.language, "g");
+        let problems = cfg.lint();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("[future]"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_misspelled_top_level_key_is_still_an_error() {
+        let parsed = Config::from_layers(
+            Some("languag = \"g\"\n"),
+            None,
+            |_| None,
+            &CliOverrides::default(),
+        );
+        let error = format!("{:#}", parsed.unwrap_err());
+        assert!(error.contains("languag"), "{error}");
     }
 
     #[test]
