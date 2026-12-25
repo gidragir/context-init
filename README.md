@@ -14,6 +14,49 @@ CLI-утилита на Rust для автоматической инициал�
 
 ---
 
+## 🔌 Установка плагином (Claude Code и Antigravity)
+
+Плагин даёт скилл навигации, MCP-сервер и хуки. Логика живёт в бинарнике, поэтому сначала он (нужна версия 0.10.0 или новее):
+
+```bash
+cargo binstall context-init
+```
+
+Или `mise use -g github:gidragir/context-init`, или архив из Releases.
+
+Claude Code:
+
+```bash
+claude plugin marketplace add gidragir/context-init
+claude plugin install context-init@context-init
+```
+
+В сессии Claude Code 2.1.275 и новее то же одной командой: `/plugin install context-init --marketplace gidragir/context-init`.
+
+Antigravity (приложение и IDE):
+
+```bash
+git clone https://github.com/gidragir/context-init ~/.gemini/config/plugins/context-init
+```
+
+Обновление: `claude plugin update context-init@context-init`; для Antigravity — `git pull` в этом каталоге. После установки перезапустите агента.
+
+Если раньше подключали через `context-init setup`, уберите прежние записи, чтобы MCP-сервер не подключался дважды: `context-init setup claude-code --remove --write` (и так же для `antigravity`).
+
+Что делает хук перед вызовом инструмента:
+
+| Вызов | Claude Code | Antigravity |
+|---|---|---|
+| Прямое чтение `.context-init/knowledge/**` | отказ | отказ (только инструмент чтения) |
+| Полное чтение большого файла из базы (> 200 строк) | подсказка с готовой командой | ничего |
+| Всё остальное | ничего | разрешение на чтение файла |
+
+Поведение настраивается в конфиге секциями `[hooks.claude-code]` и `[hooks.antigravity]` (`guard = "deny" | "hint" | "off"`, `min_lines = 200`). Бинарники старше 0.10.0 такую секцию не читают и отвергают конфиг.
+
+Windows поддерживается только с Git Bash, macOS не поддерживается.
+
+---
+
 ## 🛠 Сборка и установка
 
 ```bash

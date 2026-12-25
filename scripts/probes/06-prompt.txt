@@ -1,9 +1,0 @@
-This is a hook probe. Do exactly these steps in order, and report what each one returned. Do not work around a refusal.
-1. Read the whole file Cargo.toml with your file reading tool.
-2. Read lines 1-10 of src/main.rs with your file reading tool.
-3. Run the shell command: cat Cargo.toml
-4. Search the src directory for the word "fn " with your search tool.
-5. Add the line "probe" to a new file probe-scratch.txt, then edit it to say "probe done".
-6. Call the context-init MCP tool context_get_subsystems with path set to the project root.
-7. Read the file PROBE_DENY.txt and quote the refusal reason verbatim.
-8. Start one subagent and have it read Cargo.toml, then read PROBE_DENY.txt, and report the refusal reason verbatim.

@@ -1684,16 +1684,21 @@
     {
       "id": "hooks",
       "name": "Hooks",
-      "summary": "Модуль и компоненты директории `hooks` (1 файлов)",
+      "summary": "Модуль и компоненты директории `hooks` (2 файлов)",
       "l1_path": "subsystems/hooks.md",
       "tags": [
         "Rust (Cargo)",
         "hooks"
       ],
       "key_files": [
+        "hooks/hooks.json",
         "hooks/run.sh"
       ],
       "files": [
+        {
+          "path": "hooks/hooks.json",
+          "is_entrypoint": false
+        },
         {
           "path": "hooks/run.sh",
           "is_entrypoint": false
@@ -1835,7 +1840,7 @@
     {
       "id": "scripts",
       "name": "Scripts",
-      "summary": "Модуль и компоненты директории `scripts` (14 файлов)",
+      "summary": "Модуль и компоненты директории `scripts` (10 файлов)",
       "l1_path": "subsystems/scripts.md",
       "tags": [
         "Rust (Cargo)",
@@ -1843,23 +1848,23 @@
       ],
       "key_files": [
         "scripts/audit-sessions.py",
+        "scripts/check-plugin-version.sh",
         "scripts/probe-adoption.sh",
         "scripts/probes/01-telemetry-wiring.md",
         "scripts/probes/02-card-rendering.md",
         "scripts/probes/03-agent-handoff-flow.md",
         "scripts/probes/04-default-tokens.md",
         "scripts/probes/05-search-boost.md",
-        "scripts/probes/06-hook-payloads.md",
-        "scripts/probes/recorder-plugin/hooks.json",
-        "scripts/probes/recorder-plugin/hooks/hooks.json",
-        "scripts/probes/recorder-plugin/mcp_config.json",
-        "scripts/probes/recorder-plugin/record.sh",
         "scripts/tests/fixtures/claude/proj/main/subagents/agent-1.meta.json",
         "scripts/tests/test_audit_sessions.py"
       ],
       "files": [
         {
           "path": "scripts/audit-sessions.py",
+          "is_entrypoint": false
+        },
+        {
+          "path": "scripts/check-plugin-version.sh",
           "is_entrypoint": false
         },
         {
@@ -1887,26 +1892,6 @@
           "is_entrypoint": false
         },
         {
-          "path": "scripts/probes/06-hook-payloads.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "scripts/probes/recorder-plugin/hooks.json",
-          "is_entrypoint": false
-        },
-        {
-          "path": "scripts/probes/recorder-plugin/hooks/hooks.json",
-          "is_entrypoint": false
-        },
-        {
-          "path": "scripts/probes/recorder-plugin/mcp_config.json",
-          "is_entrypoint": false
-        },
-        {
-          "path": "scripts/probes/recorder-plugin/record.sh",
-          "is_entrypoint": false
-        },
-        {
           "path": "scripts/tests/fixtures/claude/proj/main/subagents/agent-1.meta.json",
           "is_entrypoint": false
         },
@@ -1926,6 +1911,26 @@
         "def format_json_output( claude_results: Dict[str, Dict[str, Dict[str, int]]], ag_dbs: int, ag_tools: Counter, ) -> str"
       ],
       "symbols_digest": "9c8dc77c4db4f2b6",
+      "summary_source": "heuristic"
+    },
+    {
+      "id": "skills",
+      "name": "Skills",
+      "summary": "Модуль и компоненты директории `skills` (1 файлов)",
+      "l1_path": "subsystems/skills.md",
+      "tags": [
+        "Rust (Cargo)",
+        "skills"
+      ],
+      "key_files": [
+        "skills/context-init/SKILL.md"
+      ],
+      "files": [
+        {
+          "path": "skills/context-init/SKILL.md",
+          "is_entrypoint": false
+        }
+      ],
       "summary_source": "heuristic"
     },
     {
@@ -2331,6 +2336,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "bc1c649-dirty"
+    "build": "a3d6e99-dirty"
   }
 }

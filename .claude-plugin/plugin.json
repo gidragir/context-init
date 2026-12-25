@@ -1,0 +1,16 @@
+{
+  "name": "context-init",
+  "version": "0.4.0",
+  "description": "Code knowledge base for agents: subsystem map, outlines and symbol search instead of broad file reads.",
+  "repository": "https://github.com/gidragir/context-init",
+  "license": "MIT",
+  "mcpServers": {
+    "context-init": {
+      "command": "context-init",
+      "args": [
+        "mcp",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  }
+}
