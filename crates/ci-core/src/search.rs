@@ -27,6 +27,9 @@ pub struct SearchHit {
     /// `path:line` of the declarations of identifiers from the query.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_in: Vec<String>,
+    /// The query names a file of this subsystem: it stays in front of any other order.
+    #[serde(skip)]
+    pub names_file: bool,
 }
 
 pub trait Retriever: Send + Sync {
@@ -422,7 +425,74 @@ fn unranked(sub: &SubsystemInfo) -> SearchHit {
         summary: sub.summary.clone(),
         matched_symbols: Vec::new(),
         declared_in: Vec::new(),
+        names_file: false,
     }
+}
+
+/// Files of one subsystem that the query names.
+struct Named {
+    /// 0 when a name matches in its letter case too.
+    case_rank: u8,
+    /// `path:1`, the matches in letter case first.
+    at: Vec<String>,
+}
+
+/// Words of `query` that name a file: with `.` or `/`, or else the whole query, which then
+/// can only be a file without an extension.
+fn file_words(query: &str) -> HashMap<String, Vec<&str>> {
+    let single = query.split_whitespace().count() == 1;
+    let mut out: HashMap<String, Vec<&str>> = HashMap::new();
+    for word in query.split_whitespace() {
+        let word = word
+            .trim_start_matches(|c| "`'\"([{<«".contains(c))
+            .trim_end_matches(|c| "`'\")]}>».,;:!?/".contains(c));
+        let word = word.strip_prefix("./").unwrap_or(word);
+        if !word.is_empty() && (single || word.contains(['.', '/'])) {
+            out.entry(word.to_lowercase()).or_default().push(word);
+        }
+    }
+    out
+}
+
+/// `path` and each of its tails that starts after a `/`.
+fn tails(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(path).chain(path.match_indices('/').map(|(i, _)| &path[i + 1..]))
+}
+
+/// Subsystem id -> its files that `query` names by their name or the end of their path.
+/// Only the paths of the index are compared, no file is read.
+fn named_files<'a>(index: &'a L0Index, query: &str) -> HashMap<&'a str, Named> {
+    let words = file_words(query);
+    let mut out = HashMap::new();
+    if words.is_empty() {
+        return out;
+    }
+    for sub in &index.subsystems {
+        let mut seen = HashSet::new();
+        let mut all: Vec<(u8, &str)> = listed_paths(sub)
+            .filter(|path| seen.insert(*path))
+            .filter_map(|path| {
+                let lower = path.to_lowercase();
+                tails(path)
+                    .zip(tails(&lower))
+                    .filter_map(|(tail, folded)| {
+                        let written = words.get(folded)?;
+                        // A bare word names a file only when it is all of the file name.
+                        (folded.contains(['.', '/']) || !tail.contains('.'))
+                            .then(|| u8::from(!written.contains(&tail)))
+                    })
+                    .min()
+                    .map(|rank| (rank, path))
+            })
+            .collect();
+        all.sort_by_key(|(rank, _)| *rank);
+        if let Some(&(case_rank, _)) = all.first() {
+            let at = all.iter().take(MAX_DECLARATIONS);
+            let at = at.map(|(_, path)| format!("{path}:1")).collect();
+            out.insert(sub.id.as_str(), Named { case_rank, at });
+        }
+    }
+    out
 }
 
 /// Moves the addresses of `declared` to their hits.
@@ -538,10 +608,9 @@ impl Bm25Retriever {
 }
 
 impl Bm25Retriever {
-    /// [`Retriever::search`] with the subsystems that declare an identifier of `query` in
-    /// front: those with nothing but namesake values last, test subsystems after source ones,
-    /// `impl`-only ones after definitions, then in BM25 order with the unmatched last. Values
-    /// of a plain word only add their addresses, see [`Self::search_values`].
+    /// [`Self::search_symbols`] behind the subsystems with a file that `query` names: exact
+    /// letter case first, then test subsystems after source ones, then in BM25 order with the
+    /// unmatched last. Their addresses are those files and then their declarations.
     pub fn search_declared(
         &self,
         root: &Path,
@@ -549,23 +618,67 @@ impl Bm25Retriever {
         query: &str,
         top_k: usize,
     ) -> Result<Vec<SearchHit>> {
-        let identifiers = identifiers(query);
-        let names: Vec<&str> = identifiers
-            .iter()
-            .copied()
-            .chain(hyphenated(query))
-            .collect();
-        let found = if names.is_empty() || top_k == 0 {
+        let names = identifiers(query);
+        let shell = hyphenated(query);
+        let all: Vec<&str> = names.iter().copied().chain(shell).collect();
+        let found = if all.is_empty() || top_k == 0 {
             HashMap::new()
         } else {
-            shown_declarations(scan(root, index, &names))
+            shown_declarations(scan(root, index, &all))
         };
-        let plain_values = identifiers.iter().all(|n| is_plain(n))
+        // A hyphenated name is only ever a definition, so the identifiers decide.
+        let plain_values = names.iter().all(|n| is_plain(n))
             && found
                 .values()
                 .flatten()
                 .all(|(_, kind)| matches!(kind, Kind::Value | Kind::PrivateValue));
-        let mut declared = group_by_subsystem(index, &found);
+        let declared = group_by_subsystem(index, &found);
+        let named = named_files(index, query);
+        if named.is_empty() || top_k == 0 {
+            return self.search_symbols(index, declared, plain_values, query, top_k);
+        }
+        let terms = stems(query);
+        let (mut sources, mut tests) = self.ranked(&terms, self.entries.len())?;
+        let mut owners = declaring(index, &named, [&mut sources, &mut tests]);
+        let about_tests = is_test_query(&terms);
+        owners.sort_by_key(|h| {
+            let id = h.subsystem_id.as_str();
+            let case_rank = named.get(id).map_or(1, |n| n.case_rank);
+            (case_rank, !about_tests && self.is_tests(id), h.score <= 0.0)
+        });
+        owners.truncate(top_k);
+        for owner in &mut owners {
+            let id = owner.subsystem_id.as_str();
+            let files = named.get(id).into_iter().flat_map(|n| &n.at);
+            let symbols = declared.get(id).into_iter().flat_map(|d| &d.at);
+            let mut seen = HashSet::new();
+            owner.declared_in = files
+                .chain(symbols)
+                .filter(|at| seen.insert(*at))
+                .take(MAX_DECLARATIONS)
+                .cloned()
+                .collect();
+            owner.names_file = true;
+        }
+        let mut rest = self.search_symbols(index, declared, plain_values, query, top_k)?;
+        rest.retain(|h| !named.contains_key(h.subsystem_id.as_str()));
+        owners.extend(rest);
+        owners.truncate(top_k);
+        Ok(owners)
+    }
+
+    /// [`Retriever::search`] with the subsystems that declare an identifier of `query` in
+    /// front: those with nothing but namesake values last, test subsystems after source ones,
+    /// `impl`-only ones after definitions, then in BM25 order with the unmatched last. Values
+    /// of a plain word only add their addresses, see [`Self::search_values`].
+    fn search_symbols(
+        &self,
+        index: &L0Index,
+        mut declared: HashMap<&str, Declared>,
+        plain_values: bool,
+        query: &str,
+        top_k: usize,
+    ) -> Result<Vec<SearchHit>> {
         if declared.is_empty() {
             return self.search(query, top_k);
         }
@@ -664,6 +777,7 @@ impl Bm25Retriever {
                 summary: entry.summary.clone(),
                 matched_symbols,
                 declared_in: Vec::new(),
+                names_file: false,
             };
             if below_sources {
                 tests.push(hit);
@@ -681,9 +795,9 @@ impl Bm25Retriever {
 
 /// Moves the declaring hits out of the ranking, in order, and adds the unmatched declaring
 /// subsystems after them.
-fn declaring(
+fn declaring<T>(
     index: &L0Index,
-    declared: &HashMap<&str, Declared>,
+    declared: &HashMap<&str, T>,
     ranking: [&mut Vec<SearchHit>; 2],
 ) -> Vec<SearchHit> {
     let mut first = Vec::new();
@@ -1591,6 +1705,123 @@ mod tests {
         let hits = declared(&root, &index, &query, 3);
         assert_eq!(hits[0].declared_in[0], "a/a.sh:1");
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An index whose subsystems have files that do not exist: names are compared, not read.
+    fn named_files(subsystems: &[(&str, &str, &[&str])]) -> L0Index {
+        L0Index {
+            subsystems: subsystems
+                .iter()
+                .map(|(id, summary, files)| {
+                    let mut s = with_files(sub(id, id, summary, &[]), files);
+                    if id.starts_with("t_") {
+                        s.tags = vec![TESTS_TAG.into()];
+                    }
+                    s
+                })
+                .collect(),
+            ..L0Index::default()
+        }
+    }
+
+    fn found(index: &L0Index, query: &str, top_k: usize) -> Vec<(String, Vec<String>)> {
+        declared(Path::new("/nonexistent"), index, query, top_k)
+            .into_iter()
+            .map(|h| (h.subsystem_id, h.declared_in))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_name_of_the_query_puts_its_owner_first() {
+        let index = named_files(&[
+            ("status", "get status status.nu", &["s/status.nu"]),
+            ("getter", "data", &["g/get-status.nu"]),
+            ("hooks", "data", &["cli/hook/guard.rs", "cli/hook/README"]),
+            ("other", "guard hook", &["other/guard.rs", "o/xguard.rs"]),
+            ("scripts", "data", &["bin/Run.sh", "bin/.editorconfig"]),
+            ("lower", "run sh", &["low/run.sh"]),
+        ]);
+        for (query, id, at) in [
+            ("get-status.nu", "getter", "g/get-status.nu:1"),
+            ("GET-STATUS.NU", "getter", "g/get-status.nu:1"),
+            (
+                "why does `get-status.nu` fail?",
+                "getter",
+                "g/get-status.nu:1",
+            ),
+            ("hook/guard.rs", "hooks", "cli/hook/guard.rs:1"),
+            ("fix ./cli/hook/guard.rs.", "hooks", "cli/hook/guard.rs:1"),
+            ("Run.sh", "scripts", "bin/Run.sh:1"),
+            ("run.sh", "lower", "low/run.sh:1"),
+            (".editorconfig", "scripts", "bin/.editorconfig:1"),
+            ("readme", "hooks", "cli/hook/README:1"),
+        ] {
+            let hits = found(&index, query, 1);
+            let expected = vec![(id.to_string(), vec![at.to_string()])];
+            assert_eq!(hits, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_query_that_names_no_file_is_left_as_it_was() {
+        let index = named_files(&[
+            (
+                "a",
+                "status readme guard",
+                &["a/status.nu", "a/README", "a/guard.rs"],
+            ),
+            ("b", "usage version foo bar", &["b/usage.md"]),
+        ]);
+        let retriever = Bm25Retriever::build(&index, Path::new("/nonexistent")).unwrap();
+        for query in [
+            "unknown.nu",
+            "e.g. usage of v0.10.1",
+            "call foo.bar()",
+            "uard.rs",
+            "read the readme",
+            "status",
+            "and/or",
+        ] {
+            assert_eq!(
+                declared(Path::new("/nonexistent"), &index, query, 3),
+                retriever.search(query, 3).unwrap(),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn several_owners_of_a_file_name_go_in_bm25_order_with_tests_last() {
+        let index = named_files(&[
+            ("noise", "mod rs mod rs", &["n/lib.rs"]),
+            ("t_mod", "mod rs mod rs mod rs parser", &["t/mod.rs"]),
+            ("weak", "data", &["w/mod.rs"]),
+            ("strong", "mod rs parser", &["s/mod.rs"]),
+        ]);
+        let ids = |query: &str| -> Vec<String> {
+            found(&index, query, 3).into_iter().map(|h| h.0).collect()
+        };
+        assert_eq!(ids("mod.rs"), ["strong", "weak", "t_mod"]);
+        // A query about tests does not demote them.
+        assert_eq!(ids("parser tests in mod.rs")[0], "t_mod");
+        // The owner of a file in a test subsystem still precedes everything else.
+        assert_eq!(found(&index, "t/mod.rs", 1)[0].0, "t_mod");
+    }
+
+    #[test]
+    fn a_file_owner_precedes_declarations_and_keeps_them() {
+        let root = declared_root(
+            "file_first",
+            &[("d/d.rs", "pub fn load_all() {}\n"), ("f/f.rs", "\n")],
+        );
+        let index = word_index(&[("d", "load_all f rs", "d/d.rs"), ("f", "data", "f/f.rs")]);
+        let hits = declared(&root, &index, "load_all in f.rs", 3);
+        let expected = vec![("f", vec!["f/f.rs:1"]), ("d", vec!["d/d.rs:1"])];
+        assert_eq!(addresses(&hits), expected, "{hits:?}");
+        assert!(hits[0].names_file && !hits[1].names_file, "{hits:?}");
+        let hits = declared(&root, &index, "load_all d.rs", 3);
+        assert_eq!(addresses(&hits)[0], ("d", vec!["d/d.rs:1"]), "{hits:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

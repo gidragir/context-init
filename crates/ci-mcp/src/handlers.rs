@@ -1148,10 +1148,13 @@ impl ContextHandler {
             && !paginate_content(&render(&hits), None, budget, false).truncated
         {
             if let Some(order) = rerank_with_llm(router, query, &hits) {
-                // Declaring subsystems stay in front of the model's order.
+                // Declaring subsystems stay in front of the model's order, and the owners of
+                // a file named in the query in front of those, in their own order.
                 hits.sort_by_key(|h| {
                     let position = order.iter().position(|id| *id == h.subsystem_id);
-                    (h.declared_in.is_empty(), position.unwrap_or(usize::MAX))
+                    let position = position.filter(|_| !h.names_file);
+                    let position = position.unwrap_or(usize::MAX);
+                    (!h.names_file, h.declared_in.is_empty(), position)
                 });
             }
         }
