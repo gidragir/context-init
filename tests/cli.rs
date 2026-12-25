@@ -3520,3 +3520,76 @@ fn cli_secret_and_binary_files_without_an_extension_stay_out() {
         assert!(!found.contains("tools/"), "{query}: {found}");
     }
 }
+
+/// Similar names across subsystems, so that word matching alone picks the wrong one.
+fn write_search_fixture(sb: &Sandbox) {
+    sb.write_fixture();
+    let files = [
+        ("status/status.nu", "def status [] { }\n"),
+        ("getter/get-status.nu", "def main [] { }\n"),
+        ("hooks/guard.sh", "get_status() {\n  :\n}\n"),
+        ("report/report.sh", "status_get() {\n  :\n}\n"),
+        (
+            "layout/layout.zsh",
+            "function switch-language-buffer {\n  :\n}\n",
+        ),
+        (
+            "release/publish",
+            "#!/usr/bin/env bash\npush_tag() {\n  :\n}\n",
+        ),
+        ("src/billing/mod.rs", "pub fn create_invoice() {}\n"),
+        ("src/billing/payment.rs", "pub fn charge_payment() {}\n"),
+        (
+            "src/costing/mod.rs",
+            "pub fn РассчитатьСебестоимость() {}\n",
+        ),
+    ];
+    for (rel, text) in files {
+        let path = sb.project().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+#[test]
+fn cli_search_finds_the_owner_of_every_exact_name_and_phrase() {
+    let sb = Sandbox::new("search_queries");
+    write_search_fixture(&sb);
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    // (query, subsystem, how high it has to be)
+    let table = [
+        ("status.nu", "status", 1),
+        ("get-status.nu", "getter", 1),
+        ("почему падает getter/get-status.nu", "getter", 1),
+        ("layout.zsh", "layout", 1),
+        ("publish", "release", 1),
+        ("billing/payment.rs", "src_billing", 1),
+        ("get_status", "hooks", 1),
+        ("status_get", "report", 1),
+        ("switch-language-buffer", "layout", 1),
+        ("push_tag", "release", 1),
+        ("charge_payment", "src_billing", 1),
+        ("run_engine", "src_engine", 1),
+        ("create an invoice", "src_billing", 3),
+        ("payment charge", "src_billing", 3),
+        ("расчёт себестоимости", "src_costing", 3),
+        ("language layout buffer", "layout", 3),
+    ];
+    let misses: Vec<String> = table
+        .iter()
+        .filter_map(|&(query, id, place)| {
+            let out = run_ok(&sb, &["search", query, ".", "--compact"]);
+            let found = compact_hits(&out)
+                .iter()
+                .position(|h| h[0] == id)
+                .map(|i| i + 1);
+            (!found.is_some_and(|p| p <= place)).then(|| format!("{query}: {found:?}\n{out}"))
+        })
+        .collect();
+    assert!(
+        misses.is_empty(),
+        "{} misses:\n{}",
+        misses.len(),
+        misses.join("")
+    );
+}
