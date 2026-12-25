@@ -155,12 +155,15 @@ impl Sandbox {
         }
         cmd.envs(env.iter().copied());
         let mut child = cmd.spawn().expect("spawn context-init");
-        child
+        // Some events never read stdin and may exit first: a broken pipe is not a failure.
+        let written = child
             .stdin
             .as_mut()
             .expect("piped stdin")
-            .write_all(stdin_data.as_bytes())
-            .expect("write stdin");
+            .write_all(stdin_data.as_bytes());
+        if let Err(e) = written {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+        }
         child.wait_with_output().expect("wait context-init")
     }
 }
