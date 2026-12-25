@@ -962,7 +962,7 @@ fn non_code_toc(content: &str, ext: &str) -> Vec<(usize, String)> {
 
 /// The part of [`non_code_toc`] that outlines code: SQL `CREATE`/`ALTER` statements and
 /// shell functions.
-fn script_toc(content: &str, ext: &str) -> Vec<(usize, String)> {
+pub(crate) fn script_toc(content: &str, ext: &str) -> Vec<(usize, String)> {
     let lines = content.lines().enumerate().map(|(i, l)| (i + 1, l));
     match ext.to_ascii_lowercase().as_str() {
         "sql" => lines

@@ -1081,12 +1081,21 @@ impl ContextHandler {
         let retriever = Bm25Retriever::build(&index, &project.knowledge_dir)?;
         let mut hits = retriever.search_declared(&project.root, &index, query, top_k)?;
         let budget = project.config.max_response_tokens;
+        // The empty answers of both forms: what was searched and what to do instead.
+        const NO_MATCHES: &str = "Search covers subsystem cards, file names and declarations, \
+            not the text of the code: use a text search for a word from the code.";
+        const NO_MATCHES_COMPACT: &str = "no matches: cards, file names and declarations are \
+            searched, not code text; use a text search for words from the code";
         let render = |hits: &[SearchHit]| -> String {
             let mut out = format!(
                 "# Search Results for '{}'\n\nFound {} matching subsystems:\n\n",
                 query.split_whitespace().collect::<Vec<_>>().join(" "),
                 hits.len()
             );
+            if hits.is_empty() {
+                out.push_str(NO_MATCHES);
+                out.push_str("\n\n");
+            }
             for h in hits {
                 let tags = index
                     .subsystems
@@ -1119,7 +1128,7 @@ impl ContextHandler {
         let llm_enabled = !(chain.len() == 1 && chain[0].trim().eq_ignore_ascii_case(ROLE_NONE));
         let render_compact = |hits: &[SearchHit]| -> String {
             if hits.is_empty() {
-                return "no matches".to_string();
+                return NO_MATCHES_COMPACT.to_string();
             }
             let lines: Vec<String> = hits
                 .iter()
@@ -1148,10 +1157,12 @@ impl ContextHandler {
             && !paginate_content(&render(&hits), None, budget, false).truncated
         {
             if let Some(order) = rerank_with_llm(router, query, &hits) {
-                // Declaring subsystems stay in front of the model's order.
+                // The model reorders only inside a group, and not the owners of a file named
+                // in the query: declaring subsystems stay in front of its order.
                 hits.sort_by_key(|h| {
                     let position = order.iter().position(|id| *id == h.subsystem_id);
-                    (h.declared_in.is_empty(), position.unwrap_or(usize::MAX))
+                    let position = position.filter(|_| h.file_group.is_none());
+                    (h.group(), position.unwrap_or(usize::MAX))
                 });
             }
         }

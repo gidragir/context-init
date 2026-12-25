@@ -3222,17 +3222,36 @@ fn cli_search_compact_marks_a_missing_score_and_address() {
 }
 
 #[test]
-fn cli_search_compact_empty_result_is_one_line() {
+fn cli_search_empty_result_says_what_was_searched() {
     let sb = Sandbox::new("search_compact_empty");
     sb.write_fixture();
     assert!(sb.run(&["init", ".", "--compact"]).status.success());
     let short = run_ok(&sb, &["search", "zzqxnomatch", ".", "--compact"]);
-    assert_eq!(short, "no matches\n");
+    assert_eq!(
+        short,
+        "no matches: cards, file names and declarations are searched, not code text; \
+         use a text search for words from the code\n"
+    );
     let full = run_ok(&sb, &["search", "zzqxnomatch", "."]);
     assert_eq!(
         full,
-        "# Search Results for 'zzqxnomatch'\n\nFound 0 matching subsystems:\n\n\n"
+        "# Search Results for 'zzqxnomatch'\n\nFound 0 matching subsystems:\n\n\
+         Search covers subsystem cards, file names and declarations, not the text of the code: \
+         use a text search for a word from the code.\n\n\n"
     );
+    // `context_search` of the MCP server answers with the same text.
+    let project =
+        ci_mcp::ResolvedProject::load_with(sb.project(), &Default::default(), None).unwrap();
+    let router = ci_llm::RoleRouter::new(project.config.clone(), None).unwrap();
+    let reply = ci_mcp::ContextHandler::search(
+        &project,
+        "zzqxnomatch",
+        None,
+        &router,
+        &ci_core::telemetry::TelemetryScope::disabled(),
+    )
+    .unwrap();
+    assert_eq!(full, format!("{reply}\n"));
 }
 
 #[test]
@@ -3500,4 +3519,77 @@ fn cli_secret_and_binary_files_without_an_extension_stay_out() {
         let found = run_ok(&sb, &["search", query, "."]);
         assert!(!found.contains("tools/"), "{query}: {found}");
     }
+}
+
+/// Similar names across subsystems, so that word matching alone picks the wrong one.
+fn write_search_fixture(sb: &Sandbox) {
+    sb.write_fixture();
+    let files = [
+        ("status/status.nu", "def status [] { }\n"),
+        ("getter/get-status.nu", "def main [] { }\n"),
+        ("hooks/guard.sh", "get_status() {\n  :\n}\n"),
+        ("report/report.sh", "status_get() {\n  :\n}\n"),
+        (
+            "layout/layout.zsh",
+            "function switch-language-buffer {\n  :\n}\n",
+        ),
+        (
+            "release/publish",
+            "#!/usr/bin/env bash\npush_tag() {\n  :\n}\n",
+        ),
+        ("src/billing/mod.rs", "pub fn create_invoice() {}\n"),
+        ("src/billing/payment.rs", "pub fn charge_payment() {}\n"),
+        (
+            "src/costing/mod.rs",
+            "pub fn РассчитатьСебестоимость() {}\n",
+        ),
+    ];
+    for (rel, text) in files {
+        let path = sb.project().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+#[test]
+fn cli_search_finds_the_owner_of_every_exact_name_and_phrase() {
+    let sb = Sandbox::new("search_queries");
+    write_search_fixture(&sb);
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    // (query, subsystem, how high it has to be)
+    let table = [
+        ("status.nu", "status", 1),
+        ("get-status.nu", "getter", 1),
+        ("почему падает getter/get-status.nu", "getter", 1),
+        ("layout.zsh", "layout", 1),
+        ("publish", "release", 1),
+        ("billing/payment.rs", "src_billing", 1),
+        ("get_status", "hooks", 1),
+        ("status_get", "report", 1),
+        ("switch-language-buffer", "layout", 1),
+        ("push_tag", "release", 1),
+        ("charge_payment", "src_billing", 1),
+        ("run_engine", "src_engine", 1),
+        ("create an invoice", "src_billing", 3),
+        ("payment charge", "src_billing", 3),
+        ("расчёт себестоимости", "src_costing", 3),
+        ("language layout buffer", "layout", 3),
+    ];
+    let misses: Vec<String> = table
+        .iter()
+        .filter_map(|&(query, id, place)| {
+            let out = run_ok(&sb, &["search", query, ".", "--compact"]);
+            let found = compact_hits(&out)
+                .iter()
+                .position(|h| h[0] == id)
+                .map(|i| i + 1);
+            (!found.is_some_and(|p| p <= place)).then(|| format!("{query}: {found:?}\n{out}"))
+        })
+        .collect();
+    assert!(
+        misses.is_empty(),
+        "{} misses:\n{}",
+        misses.len(),
+        misses.join("")
+    );
 }
