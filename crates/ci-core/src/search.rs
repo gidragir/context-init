@@ -151,7 +151,7 @@ fn shell_declarations<'n>(
     ext: &str,
     names: &[&'n str],
 ) -> Vec<(usize, Kind, &'n str)> {
-    let wanted: HashMap<&str, &'n str> = names.iter().map(|n| (*n, *n)).collect();
+    let wanted: HashSet<&'n str> = names.iter().copied().collect();
     script_toc(source, ext)
         .into_iter()
         .filter_map(|(line, label)| {
@@ -439,16 +439,16 @@ struct Named {
 
 /// Words of `query` that name a file: with `.` or `/`, or else the whole query, which then
 /// can only be a file without an extension.
-fn file_words(query: &str) -> HashMap<String, Vec<&str>> {
+fn file_words(query: &str) -> HashMap<String, HashSet<&str>> {
     let single = query.split_whitespace().count() == 1;
-    let mut out: HashMap<String, Vec<&str>> = HashMap::new();
+    let mut out: HashMap<String, HashSet<&str>> = HashMap::new();
     for word in query.split_whitespace() {
         let word = word
             .trim_start_matches(|c| "`'\"([{<«".contains(c))
             .trim_end_matches(|c| "`'\")]}>».,;:!?/".contains(c));
         let word = word.strip_prefix("./").unwrap_or(word);
         if !word.is_empty() && (single || word.contains(['.', '/'])) {
-            out.entry(word.to_lowercase()).or_default().push(word);
+            out.entry(word.to_lowercase()).or_default().insert(word);
         }
     }
     out
@@ -479,7 +479,7 @@ fn named_files<'a>(index: &'a L0Index, query: &str) -> HashMap<&'a str, Named> {
                         let written = words.get(folded)?;
                         // A bare word names a file only when it is all of the file name.
                         (folded.contains(['.', '/']) || !tail.contains('.'))
-                            .then(|| u8::from(!written.contains(&tail)))
+                            .then(|| u8::from(!written.contains(tail)))
                     })
                     .min()
                     .map(|rank| (rank, path))
@@ -644,7 +644,7 @@ impl Bm25Retriever {
         owners.sort_by_key(|h| {
             let id = h.subsystem_id.as_str();
             let case_rank = named.get(id).map_or(1, |n| n.case_rank);
-            (case_rank, !about_tests && self.is_tests(id), h.score <= 0.0)
+            (case_rank, !about_tests && self.is_tests(id))
         });
         owners.truncate(top_k);
         for owner in &mut owners {
@@ -660,10 +660,12 @@ impl Bm25Retriever {
                 .collect();
             owner.names_file = true;
         }
-        let mut rest = self.search_symbols(index, declared, plain_values, query, top_k)?;
-        rest.retain(|h| !named.contains_key(h.subsystem_id.as_str()));
-        owners.extend(rest);
-        owners.truncate(top_k);
+        if owners.len() < top_k {
+            let mut rest = self.search_symbols(index, declared, plain_values, query, top_k)?;
+            rest.retain(|h| !named.contains_key(h.subsystem_id.as_str()));
+            owners.extend(rest);
+            owners.truncate(top_k);
+        }
         Ok(owners)
     }
 
@@ -808,9 +810,9 @@ fn declaring<T>(
         first.extend(found);
         *hits = rest;
     }
+    let ranked: HashSet<String> = first.iter().map(|h| h.subsystem_id.clone()).collect();
     for sub in &index.subsystems {
-        if declared.contains_key(sub.id.as_str()) && !first.iter().any(|h| h.subsystem_id == sub.id)
-        {
+        if declared.contains_key(sub.id.as_str()) && !ranked.contains(&sub.id) {
             first.push(unranked(sub));
         }
     }
@@ -1709,7 +1711,7 @@ mod tests {
     }
 
     /// An index whose subsystems have files that do not exist: names are compared, not read.
-    fn named_files(subsystems: &[(&str, &str, &[&str])]) -> L0Index {
+    fn index_of_files(subsystems: &[(&str, &str, &[&str])]) -> L0Index {
         L0Index {
             subsystems: subsystems
                 .iter()
@@ -1734,7 +1736,7 @@ mod tests {
 
     #[test]
     fn a_file_name_of_the_query_puts_its_owner_first() {
-        let index = named_files(&[
+        let index = index_of_files(&[
             ("status", "get status status.nu", &["s/status.nu"]),
             ("getter", "data", &["g/get-status.nu"]),
             ("hooks", "data", &["cli/hook/guard.rs", "cli/hook/README"]),
@@ -1765,7 +1767,7 @@ mod tests {
 
     #[test]
     fn a_query_that_names_no_file_is_left_as_it_was() {
-        let index = named_files(&[
+        let index = index_of_files(&[
             (
                 "a",
                 "status readme guard",
@@ -1793,7 +1795,7 @@ mod tests {
 
     #[test]
     fn several_owners_of_a_file_name_go_in_bm25_order_with_tests_last() {
-        let index = named_files(&[
+        let index = index_of_files(&[
             ("noise", "mod rs mod rs", &["n/lib.rs"]),
             ("t_mod", "mod rs mod rs mod rs parser", &["t/mod.rs"]),
             ("weak", "data", &["w/mod.rs"]),
