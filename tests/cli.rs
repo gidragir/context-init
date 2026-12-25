@@ -3397,3 +3397,39 @@ fn cli_check_reports_a_public_symbol_change_in_a_script_without_extension() {
     assert!(again.status.success(), "{}", stderr(&again));
     assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn cli_scripts_without_an_extension_are_indexed_packed_and_found() {
+    let sb = Sandbox::new("shebang_scripts");
+    sb.write_fixture();
+    let bin = sb.project().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let body: String = (0..100)
+        .map(|i| format!("def task_{i}(a):\n    return a\n"))
+        .collect();
+    let script = format!("#!/usr/bin/env python3\n{body}");
+    fs::write(bin.join("tool"), &script).unwrap();
+    fs::write(bin.join("other.py"), "def other():\n    pass\n").unwrap();
+    fs::write(bin.join("LICENSE"), "MIT License\n").unwrap();
+    fs::write(bin.join("blob"), b"\x7fELF\0\0\0\x01").unwrap();
+    run_ok(&sb, &["init", ".", "--compact"]);
+
+    let index =
+        fs::read_to_string(sb.project().join(".context-init/knowledge/L0_index.json")).unwrap();
+    assert!(index.contains("\"bin/tool\""), "{index}");
+    assert!(
+        !index.contains("bin/LICENSE") && !index.contains("bin/blob"),
+        "{index}"
+    );
+
+    let toc = run_ok(&sb, &["pack", "bin", ".", "--toc"]);
+    assert!(
+        toc.contains("bin/tool (201L)") && toc.contains("task_0"),
+        "{toc}"
+    );
+    let one = run_ok(&sb, &["pack", "bin", ".", "--files", "bin/tool"]);
+    assert!(one.contains("task_99"), "{one}");
+    // Past the card's symbols: only reading the script itself finds it.
+    let found = run_ok(&sb, &["search", "task_99", "."]);
+    assert!(found.contains("`bin/tool:200`"), "{found}");
+}

@@ -1,6 +1,7 @@
 //! Full-text retrieval over the L0 index (D18): a BM25 index with Russian and English
 //! stemming. LLM reranking lives in `ci-mcp`; this module is deterministic.
 
+use crate::analysis::file_kind::lang_ext_of_content;
 use crate::analysis::lang::{adapter_for_ext, adapter_for_path, members, symbol_name};
 use crate::analysis::pack::is_safe_source;
 use crate::openviking::{extract_l0_abstract, OkfCard};
@@ -226,17 +227,17 @@ fn declarations_of<'n>(
     path: &str,
     names: &[&'n str],
 ) -> Vec<(usize, Kind, &'n str)> {
-    if adapter_for_path(Path::new(path)).is_none() || !is_safe_source(root, canonical_root, path) {
+    // A name with an extension answers alone; a script is known only after reading it.
+    let name = Path::new(path);
+    if name.extension().is_some() && adapter_for_path(name).is_none()
+        || !is_safe_source(root, canonical_root, path)
+    {
         return Vec::new();
     }
     let Ok(content) = std::fs::read_to_string(root.join(path)) else {
         return Vec::new();
     };
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    declarations_in(&content, ext, names)
+    declarations_in(&content, &lang_ext_of_content(name, &content), names)
 }
 
 /// Files of a subsystem, key files first; a path may repeat.

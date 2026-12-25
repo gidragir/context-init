@@ -1,5 +1,6 @@
 //! Built-in AST context packer (shared by CLI `pack` and MCP `context_pack`).
 
+use crate::analysis::file_kind::lang_ext_of_content;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -574,12 +575,7 @@ fn render_pack(
         }
         let full_p = root.join(file_rel);
         let content = std::fs::read_to_string(&full_p).ok()?;
-        let ext = full_p
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_string();
-        Some((ext, content))
+        Some((lang_ext_of_content(&full_p, &content), content))
     };
     let mut rendered = Rendered::default();
 

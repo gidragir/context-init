@@ -545,3 +545,29 @@ fn guard_is_silent_for_files_without_an_outline() {
     .unwrap();
     assert_eq!(run(&sb, "claude", &Call::Read("src/api/plain.sh")), None);
 }
+
+#[test]
+fn guard_answers_for_scripts_without_an_extension() {
+    let python = filled(
+        "#!/usr/bin/env python3\ndef run_all():\n    pass\n",
+        "# x\n",
+    );
+    let shell = filled("#!/bin/bash\nrun_all() {\n  :\n}\n", "# x\n");
+    let bare = filled("#!/bin/sh\n", "echo x\n");
+    let files = [("tool", python), ("run", shell), ("bare", bare)];
+    let sb = project_with("guard_shebang", "deny", &files);
+    for name in ["tool", "run"] {
+        assert!(toc(&sb, name).contains("run_all"), "{name}");
+        let path = format!("src/api/{name}");
+        let cat = format!("cat {path}");
+        for harness in ["claude", "agy"] {
+            for call in [Call::Read(&path), Call::Shell(&cat)] {
+                let got = run(&sb, harness, &call);
+                let (kind, text) = got.unwrap_or_else(|| panic!("{harness} {name}: silent"));
+                assert_eq!(kind, "deny", "{harness} {name}");
+                assert!(text.contains(&format!("--toc --files {path}")), "{text}");
+            }
+        }
+    }
+    assert_eq!(run(&sb, "claude", &Call::Read("src/api/bare")), None);
+}

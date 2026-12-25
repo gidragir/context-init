@@ -1,6 +1,7 @@
 //! `hook guard`: what to tell an agent about the files a tool call is about to read.
 //! It never grants permission, and whatever it cannot work out ends in silence.
 
+use ci_core::analysis::file_kind::lang_ext_of_content;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -326,8 +327,8 @@ fn count_lines(bytes: &[u8]) -> usize {
 }
 
 fn has_outline(path: &Path, content: Vec<u8>) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .zip(String::from_utf8(content).ok())
-        .is_some_and(|(ext, text)| has_code_outline(&text, ext))
+    String::from_utf8(content).ok().is_some_and(|text| {
+        let ext = lang_ext_of_content(path, &text);
+        !ext.is_empty() && has_code_outline(&text, &ext)
+    })
 }

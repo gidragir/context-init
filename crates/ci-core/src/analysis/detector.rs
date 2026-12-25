@@ -1123,12 +1123,11 @@ fn discover_subsystems(
         {
             let mut code_files = Vec::new();
             for path in ctx.scope.read_dir(&src_dir) {
-                if ctx.scope.is_file(&path) {
-                    if ctx.scope.allows_file(&path)
-                        && CODE_EXTENSIONS.contains(&ctx.cache.lang_ext(&ctx.rel(&path)).as_str())
-                    {
-                        code_files.push(path);
-                    }
+                if ctx.scope.is_file(&path)
+                    && ctx.scope.allows_file(&path)
+                    && CODE_EXTENSIONS.contains(&ctx.cache.lang_ext(&ctx.rel(&path)).as_str())
+                {
+                    code_files.push(path);
                 }
             }
             code_files.sort();
