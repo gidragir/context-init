@@ -3,12 +3,13 @@
 use anyhow::{bail, Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::{Mutex, PoisonError};
 
 /// Default language for generated knowledge base content.
 pub const DEFAULT_LANGUAGE: &str = "ru";
@@ -1010,6 +1011,15 @@ struct PartialConfig {
     unknown: BTreeMap<String, toml::Value>,
 }
 
+/// Warns about a skipped section once per process: one command loads the config several times.
+fn warn_unknown_section(name: &str) {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if warned.insert(name.to_string()) {
+        eprintln!("context-init: warning: unknown config section [{name}] is skipped");
+    }
+}
+
 impl Config {
     /// Loads the configuration using the full priority cascade (D11):
     /// `CliOverrides` > `ENV (CONTEXT_INIT_*)` > `<repo>/.context-init.toml` > global `config.toml` > built-in defaults.
@@ -1113,8 +1123,10 @@ impl Config {
             if !value.is_table() {
                 bail!("unknown field `{name}`");
             }
-            eprintln!("context-init: warning: unknown config section [{name}] is skipped");
-            self.unknown_sections.push(name);
+            warn_unknown_section(&name);
+            if !self.unknown_sections.contains(&name) {
+                self.unknown_sections.push(name);
+            }
         }
         self.apply_partial(partial, origin)
     }
