@@ -341,7 +341,10 @@ mod tests {
 
     #[test]
     fn released_skill_is_recognised_with_and_without_rtk() {
-        let released = include_str!("../../../tests/fixtures/setup/skill-v0.9.0.md");
+        // A Windows checkout may give the fixture CRLF endings.
+        let released =
+            include_str!("../../../tests/fixtures/setup/skill-v0.9.0.md").replace("\r\n", "\n");
+        let released = released.as_str();
         assert!(is_released_skill(released));
         assert!(is_released_skill(&released.replace("rtk ", "")));
         assert!(is_released_skill(&released.replace('\n', "\r\n")));

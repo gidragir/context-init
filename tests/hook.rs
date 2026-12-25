@@ -223,6 +223,7 @@ fn cli_hook_subagent_start_points_at_the_knowledge_base() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn cli_hook_subagent_start_names_the_root_when_the_agent_is_elsewhere() {
     let sb = Sandbox::new("hook_subagent_root");

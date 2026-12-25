@@ -1177,7 +1177,9 @@ fn setup_writes_subagent_section() {
     let out = sb.run(&["setup", "codex", "--write"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let config = fs::read_to_string(sb.home().join(".codex/config.toml")).unwrap();
-    assert!(config.contains(&*exe_path().to_string_lossy()), "{config}");
+    // Windows canonical paths carry a `\\?\` prefix that the config does not.
+    let exe = exe_path().to_string_lossy().replace(r"\\?\", "");
+    assert!(config.contains(&exe), "{config}");
     let rules = fs::read_to_string(sb.home().join(".codex/AGENTS.md")).unwrap();
     assert!(
         rules.contains("Subagents and scripts"),

@@ -3,7 +3,7 @@
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use support::{stderr, stdout, Sandbox};
 
 const CARD: &str = ".context-init/knowledge/L0_index.md";
@@ -230,6 +230,7 @@ fn guard_survives_a_broken_config() {
 }
 
 /// The command a refusal offers, run by a shell from `cwd`, must work as written.
+#[cfg(unix)]
 fn run_offered(sb: &Sandbox, cwd: &Path, text: &str) -> String {
     let rest = text
         .split_once("Outline with line numbers: ")
@@ -237,7 +238,7 @@ fn run_offered(sb: &Sandbox, cwd: &Path, text: &str) -> String {
         .unwrap_or_else(|| panic!("{text}"))
         .0;
     let command = rest.strip_prefix("rtk ").unwrap_or(rest);
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_context-init"));
+    let bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_context-init"));
     let out = std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .current_dir(cwd)
@@ -251,6 +252,7 @@ fn run_offered(sb: &Sandbox, cwd: &Path, text: &str) -> String {
     stdout(&out)
 }
 
+#[cfg(unix)]
 #[test]
 fn guard_command_runs_for_odd_paths() {
     let sb = Sandbox::new("guard_odd");
@@ -272,6 +274,7 @@ fn guard_command_runs_for_odd_paths() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn guard_command_names_the_right_root() {
     let sb = project("guard_root", "deny");
@@ -414,6 +417,7 @@ fn guard_never_repeats_an_id_that_could_run_a_command() {
     assert_eq!(run(&sb, "claude", &Call::Read("src/api/big.rs")), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn guard_command_runs_after_a_cd() {
     let sb = project("guard_cd", "deny");
