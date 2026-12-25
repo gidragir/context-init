@@ -78,9 +78,13 @@ pub const SHEBANG_HEAD_BYTES: usize = 256;
 
 /// The extension of the language named by the shebang line at the start of `head` (at most
 /// [`SHEBANG_HEAD_BYTES`] of it are looked at); `None` without one or for an interpreter
-/// that is not code here.
+/// that is not code here, or with a NUL byte among them (a binary behind a shebang, such as a
+/// zipapp).
 pub fn shebang_ext(head: &[u8]) -> Option<&'static str> {
     let head = &head[..head.len().min(SHEBANG_HEAD_BYTES)];
+    if head.contains(&0) {
+        return None;
+    }
     let line = head.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
     let mut words = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
     let base = |word: &str| word.rsplit('/').next().unwrap_or_default().to_string();
@@ -113,7 +117,7 @@ pub fn shebang_ext(head: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// [`shebang_ext`] of the file at `path`: an env file holds values, not code, so its shebang
+/// [`shebang_ext`] of the file at `path`: a secret file holds values, not code, so its shebang
 /// does not count.
 pub(crate) fn script_ext(path: &Path, head: &[u8]) -> Option<&'static str> {
     shebang_ext(head).filter(|_| !is_secret_path(&path.to_string_lossy()))
@@ -236,6 +240,7 @@ mod tests {
             b"#!/usr/bin/env\n",
             b"\x7fELF\x02\x01\x00\x00",
             b"#!/bin/\xff\xfe\n",
+            b"#!/usr/bin/env python3\nPK\x03\x04\x14\0",
         ] {
             assert_eq!(shebang_ext(head), None, "{head:?}");
         }

@@ -3433,3 +3433,71 @@ fn cli_scripts_without_an_extension_are_indexed_packed_and_found() {
     let found = run_ok(&sb, &["search", "task_99", "."]);
     assert!(found.contains("`bin/tool:200`"), "{found}");
 }
+
+#[test]
+fn cli_secret_and_binary_files_without_an_extension_stay_out() {
+    let sb = Sandbox::new("shebang_secrets");
+    sb.write_fixture();
+    let script = "#!/bin/bash\nleak_token() {\n  TOKEN=hunter2\n}\n";
+    let secrets = [
+        "secrets",
+        ".secrets",
+        ".env",
+        ".envrc",
+        ".env-prod",
+        ".env_local",
+        "credentials",
+        ".pgpass",
+        "env",
+    ];
+    let tools = sb.project().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    for name in secrets {
+        fs::write(tools.join(name), script).unwrap();
+    }
+    fs::write(tools.join("run"), "#!/bin/sh\nrun_tool() {\n  :\n}\n").unwrap();
+    // A zipapp: a shebang line followed by an archive.
+    fs::write(
+        tools.join("app"),
+        b"#!/usr/bin/env python3\nPK\x03\x04\x14\0\0\0def leak_archive():\n",
+    )
+    .unwrap();
+    // A directory named like a secret closes nothing inside.
+    for dir in ["secrets", "env"] {
+        let dir = tools.join("nested").join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("inner"), "#!/bin/sh\ninner_tool() {\n  :\n}\n").unwrap();
+    }
+    run_ok(&sb, &["init", ".", "--compact"]);
+
+    let index =
+        fs::read_to_string(sb.project().join(".context-init/knowledge/L0_index.json")).unwrap();
+    for name in secrets.iter().chain(&["app"]) {
+        assert!(
+            !index.contains(&format!("\"tools/{name}\"")),
+            "{name}: {index}"
+        );
+    }
+    assert!(!index.contains("leak_"), "{index}");
+    for kept in [
+        "tools/run",
+        "tools/nested/secrets/inner",
+        "tools/nested/env/inner",
+    ] {
+        assert!(index.contains(&format!("\"{kept}\"")), "{kept}: {index}");
+    }
+
+    let packed = run_ok(&sb, &["pack", "all", ".", "--no-compress"]);
+    assert!(
+        packed.contains("run_tool") && packed.contains("inner_tool"),
+        "{packed}"
+    );
+    assert!(
+        !packed.contains("hunter2") && !packed.contains("leak_"),
+        "{packed}"
+    );
+    for query in ["leak_token", "leak_archive"] {
+        let found = run_ok(&sb, &["search", query, "."]);
+        assert!(!found.contains("tools/"), "{query}: {found}");
+    }
+}

@@ -500,9 +500,15 @@ pub(crate) fn is_secret_path(path: &str) -> bool {
         .next()
         .unwrap_or(path)
         .to_ascii_lowercase();
-    name == ".env"
-        || name == ".envrc"
-        || name.starts_with(".env.")
+    // `.env`, `.env.local`, `.env-prod`, but not `.environment.ts`.
+    let dot_env = name
+        .strip_prefix(".env")
+        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+    dot_env
+        || matches!(
+            name.as_str(),
+            ".envrc" | "env" | "secrets" | ".secrets" | "credentials" | ".pgpass"
+        )
         || name == "mise.local.toml"
         || name == ".npmrc"
         || name == ".netrc"
@@ -1803,6 +1809,13 @@ mod pack_subsystem_tests {
             ".env",
             "cfg/.env.local",
             "tools/.envrc",
+            ".env-prod",
+            ".env_local",
+            "a/secrets",
+            ".secrets",
+            "credentials",
+            ".pgpass",
+            "env",
             "mise.local.toml",
             "a\\b\\id.KEY",
             "x/api.token",
@@ -1812,6 +1825,15 @@ mod pack_subsystem_tests {
             assert!(is_secret_path(p), "{p}");
         }
         for p in ["src/lib.rs", "environment.rs", "keys.rs", "README.md"] {
+            assert!(!is_secret_path(p), "{p}");
+        }
+        for p in [
+            ".environment.ts",
+            "src/secrets/tool",
+            "env/run",
+            "environment",
+            "secrets-manager",
+        ] {
             assert!(!is_secret_path(p), "{p}");
         }
     }
