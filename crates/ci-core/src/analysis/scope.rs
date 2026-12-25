@@ -61,6 +61,24 @@ fn explicitly_included(rel: &str, include: &GlobSet) -> bool {
     !include.is_empty() && include.is_match(rel)
 }
 
+/// Whether some `include` pattern names `rel_dir` literally: the pattern's leading segments
+/// without `*?[{` equal `rel_dir` or continue it. Hidden and [`IGNORED_DIRS`] directories
+/// open only this way; `**/*` does not open them. The walk goes top-down, so parents need no
+/// check of their own.
+fn include_names_dir(rel_dir: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pat| {
+        let mut rest = pat.trim().trim_start_matches("./");
+        for segment in rel_dir.split('/') {
+            let (head, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            if head != segment || head.contains(['*', '?', '[', '{']) {
+                return false;
+            }
+            rest = tail;
+        }
+        true
+    })
+}
+
 pub(crate) fn include_allows_dir_traversal(rel_dir: &str, patterns: &[String]) -> bool {
     let rel_dir = rel_dir.trim_matches('/');
     if rel_dir.is_empty() {
@@ -320,14 +338,14 @@ impl ScopeFilter {
                     {
                         return false;
                     }
-                    let explicitly_allowed = explicitly_included(&rel, &inc)
-                        || include_allows_dir_traversal(&rel, &scope_patterns);
                     if (name.starts_with('.') || IGNORED_DIRS.contains(&name.as_ref()))
-                        && !explicitly_allowed
+                        && !include_names_dir(&rel, &scope_patterns)
                         && !include_hidden
                     {
                         return false;
                     }
+                    let explicitly_allowed = explicitly_included(&rel, &inc)
+                        || include_allows_dir_traversal(&rel, &scope_patterns);
                     if entry.path().join(".git").exists() && !explicitly_allowed {
                         return false;
                     }
@@ -342,8 +360,7 @@ impl ScopeFilter {
         // below such a directory. The walk yields a directory before its contents.
         let hidden_only = |name: &str, rel: &str| {
             (name.starts_with('.') || IGNORED_DIRS.contains(&name))
-                && !(explicitly_included(rel, &include)
-                    || include_allows_dir_traversal(rel, &scope.include))
+                && !include_names_dir(rel, &scope.include)
         };
         let mut hidden_dirs: HashSet<String> = HashSet::new();
         let mut files = Vec::new();
@@ -651,6 +668,45 @@ mod tests {
             .contains(&".config/app/settings.toml".to_string()));
         assert!(!filter2.files().contains(&".agents/secret.md".to_string()));
         assert!(!filter2.files().contains(&".git/config".to_string()));
+    }
+
+    #[test]
+    fn hidden_and_service_dirs_open_only_when_named_literally() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for rel in [
+            "src/a.py",
+            ".agents/t/a.py",
+            ".agents/t/node_modules/m.js",
+            ".agents/.cache/c.py",
+            "vendor/lib/v.py",
+            "sub/.hidden/h.py",
+            ".tools/x.py",
+        ] {
+            write(root, rel, "x = 1\n");
+        }
+        let cases: [(&[&str], &[&str]); 6] = [
+            (&[], &["src/a.py"]),
+            (&["**/*"], &["src/a.py"]),
+            (&["**/*", ".agents/**"], &[".agents/t/a.py", "src/a.py"]),
+            (&["**/*", "vendor/**"], &["src/a.py", "vendor/lib/v.py"]),
+            (
+                &["**/*", "sub/.hidden/**"],
+                &["src/a.py", "sub/.hidden/h.py"],
+            ),
+            (
+                &["**/*", "./.agents/t/*.py"],
+                &[".agents/t/a.py", "src/a.py"],
+            ),
+        ];
+        for (include, expected) in cases {
+            let scope = ScopeConfig {
+                include: include.iter().map(|p| p.to_string()).collect(),
+                ..Default::default()
+            };
+            let filter = ScopeFilter::build(root, &scope).unwrap();
+            assert_eq!(filter.files(), expected, "include = {include:?}");
+        }
     }
 
     fn git(root: &Path, args: &[&str]) {
