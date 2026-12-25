@@ -2118,6 +2118,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rerank_keeps_the_owners_of_a_named_file_in_front_and_in_their_order() {
+        let tmp = TempDirGuard::new("search_rerank_named");
+        write_fixture(tmp.path());
+        let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
+        server
+            .init(Parameters(init_params(tmp.path())))
+            .await
+            .expect("init");
+        let project = server
+            .resolve_context(Some(&tmp.path().to_string_lossy()), None)
+            .await
+            .unwrap();
+        let ids = |project: &ResolvedProject, router: &ci_llm::RoleRouter, query: &str| {
+            let tel = TelemetryScope::disabled();
+            let out =
+                ContextHandler::search_top_k(project, query, None, router, 10, true, &tel).unwrap();
+            out.lines()
+                .filter_map(|l| l.split('\t').next())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let mut plain = project.clone();
+        plain.config.roles.search = vec!["none".to_string()];
+        let none = ci_llm::RoleRouter::new(plain.config.clone(), None).unwrap();
+        let mut scripted = project.clone();
+        scripted.config.roles.search = vec!["scripted".to_string()];
+        // `mod.rs` has several owners, `store/mod.rs` one next to the declarer of `run_engine`.
+        for query in ["mod.rs", "run_engine store/mod.rs"] {
+            let before = ids(&plain, &none, query);
+            let reversed: Vec<String> = before.iter().rev().map(|id| format!("\"{id}\"")).collect();
+            let reply = format!("{{\"ranked_ids\": [{}]}}", reversed.join(","));
+            let router = search_router(&project, Some(&reply));
+            let after = ids(&scripted, &router, query);
+            let owners = if query == "mod.rs" { 3 } else { 1 };
+            assert!(before.len() > 1, "{query}: {before:?}");
+            assert_eq!(
+                after[..owners.min(before.len())],
+                before[..owners.min(before.len())],
+                "{query}: {before:?} -> {after:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn search_with_llm_role_reranks_top_hits() {
         let tmp = TempDirGuard::new("search_rerank");
         write_fixture(tmp.path());
