@@ -200,7 +200,7 @@ fn plugin_hooks_call_events_the_binary_knows() {
     // `run.sh` answers "allow" for Antigravity: nothing but reads may reach it.
     assert_eq!(agy["context-init"].as_object().unwrap().len(), 2);
     assert_eq!(agy_reads.as_array().unwrap().len(), 1);
-    assert_eq!(agy_reads[0]["matcher"], "read_file|view_file");
+    assert_eq!(agy_reads[0]["matcher"], "^(read_file|view_file)$");
 
     let events = claude["hooks"].as_object().unwrap().values();
     for group in events

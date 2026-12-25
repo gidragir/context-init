@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use ci_core::analysis::lang::adapter_for_path;
 use ci_core::config::{is_rtk_available, CliOverrides, Config, GuardMode};
 use ci_core::guidance::{knowledge_deny_text, large_file_text, outline_command};
+use ci_core::storage::validate_subsystem_id;
 use ci_core::telemetry::navigation::{NavAction, NavDecision};
 
 use super::event::{parse_event, Agent, ToolAction, ToolEvent};
@@ -201,20 +202,25 @@ fn read(
         return;
     };
     outcome.root.get_or_insert_with(|| kb.root.clone());
+    // The id comes from a file of the repository and ends up in a shell command.
     let listed = target
         .rel
         .as_deref()
         .zip(kb.index.as_ref())
-        .and_then(|(rel, index)| exact_subsystem(index, rel));
+        .and_then(|(rel, index)| exact_subsystem(index, rel))
+        .filter(|id| validate_subsystem_id(id).is_ok());
     access.covered = listed.is_some();
-    if whole && !target.knowledge {
+    // An unlisted file gets no answer, so it is not read just to be counted.
+    if whole && !target.knowledge && listed.is_some() {
         access.lines = count_lines(&target.path);
         if let (Some(id), Some(rel), Some(lines)) = (listed, &target.rel, access.lines) {
             // A file no adapter reads has an empty outline: refusing it leads nowhere.
             let large = adapter_for_path(&target.path).is_some();
             if let Some((mode, min_lines)) = mode_for(event.agent, &kb.root).filter(|_| large) {
                 if lines > min_lines && mode != GuardMode::Off {
-                    let elsewhere = !same_dir(event.cwd.as_deref(), &kb.root);
+                    // After a `cd` the shell may stay where the file was read.
+                    let elsewhere =
+                        !same_dir(event.cwd.as_deref(), &kb.root) || !same_dir(cwd, &kb.root);
                     let root = elsewhere.then(|| kb.root.to_string_lossy().into_owned());
                     let command = outline_command(rtk, id, root.as_deref(), Some(rel));
                     let text = large_file_text(lines, id, &command);
@@ -300,9 +306,12 @@ fn same_dir(dir: Option<&Path>, root: &Path) -> bool {
     })
 }
 
+const MAX_COUNTED_BYTES: u64 = 8 * 1024 * 1024;
+
 fn count_lines(path: &Path) -> Option<usize> {
-    // Special files would block the hook or never end.
-    if !path.is_file() {
+    // Special files would block the hook or never end, huge ones outlast its timeout.
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_COUNTED_BYTES {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;

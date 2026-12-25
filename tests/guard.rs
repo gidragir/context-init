@@ -404,3 +404,26 @@ fn guard_p95_under_50ms_on_3000_files() {
         times[94]
     );
 }
+
+#[test]
+fn guard_never_repeats_an_id_that_could_run_a_command() {
+    let sb = project("guard_evil_id", "deny");
+    let index = sb.project().join(".context-init/knowledge/L0_index.json");
+    let text = fs::read_to_string(&index).unwrap();
+    fs::write(&index, text.replace("\"src_api\"", "\"a; touch PWNED #\"")).unwrap();
+    assert_eq!(run(&sb, "claude", &Call::Read("src/api/big.rs")), None);
+}
+
+#[test]
+fn guard_command_runs_after_a_cd() {
+    let sb = project("guard_cd", "deny");
+    let event = claude(
+        &sb.project(),
+        "Bash",
+        serde_json::json!({"command": "cd src/api && cat big.rs"}),
+    );
+    let (_, text) = said("claude", &guard(&sb, "claude", &event)).expect("refusal");
+    // The shell may have stayed in the directory the command moved to.
+    let elsewhere = sb.project().join("src/api");
+    assert!(run_offered(&sb, &elsewhere, &text).contains("big_symbol"));
+}

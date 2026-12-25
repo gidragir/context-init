@@ -1623,6 +1623,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "docs/superpowers/prompts/2026-12-25-ai-dotfiles-context-init-plugin-prompt.md",
+          "is_entrypoint": false
+        },
+        {
           "path": "docs/superpowers/specs/2026-10-23-v0.3-step5-cli-design.md",
           "is_entrypoint": false
         },
@@ -2336,6 +2340,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "a3d6e99-dirty"
+    "build": "5782572-dirty"
   }
 }

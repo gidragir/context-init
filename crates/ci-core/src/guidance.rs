@@ -192,7 +192,13 @@ pub fn outline_command(rtk: bool, id: &str, root: Option<&str>, file: Option<&st
         command = command.replace(" --toc", &format!(" {} --toc", shell_quote(root)));
     }
     if let Some(file) = file.filter(|f| !f.contains(',')) {
-        command = format!("{command} --files {}", shell_quote(file));
+        // `=` keeps a name that starts with `-` from reading as an option.
+        let flag = if file.starts_with('-') {
+            "--files="
+        } else {
+            "--files "
+        };
+        command = format!("{command} {flag}{}", shell_quote(file));
     }
     command
 }
@@ -214,6 +220,11 @@ fn shell_quote(text: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn outline_command_keeps_a_dashed_name_a_value() {
+        assert!(outline_command(false, "root", None, Some("-x.rs")).ends_with("--files=-x.rs"));
+    }
 
     #[test]
     fn large_file_text_names_size_subsystem_and_command() {
