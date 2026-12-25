@@ -1,23 +1,23 @@
 ---
-directory: docs
+directory: docs/adr
 source:
   kind: git
-  blob_sha: c331355fcfd5035c245013ee13f80b032bc32740edd339c72a2e30d7e04ff97e
-  commit_sha: 796ee6018b271d7d87e1f42eb9680449d1602147
+  blob_sha: 7a7b802e80baf7dc62a46192fdc488a4ed4620c0c98c7e9aaea794996620b450
+  commit_sha: 485fdc39d834a37ef32cac3b457457912bfbde5b
 generated_by:
   component: context-init
   role: llm
   model: local
 freshness:
-  total_entries: 32
-  sampled_entries: 15
-  unsampled_entries: 17
+  total_entries: 2
+  sampled_entries: 2
+  unsampled_entries: 0
   pending_child_changes: 0
 ---
 
 # Подсистема: Docs (L1)
 
-Документация и планы для проекта context-init, включая дизайн и стратегии внедрения.
+Архитектурные решения (ADR) проекта context-init.
 
 > **Идентификатор:** `docs`
 > **Теги:** Rust (Cargo), docs
@@ -26,35 +26,8 @@ freshness:
 
 | Файл | Статус |
 | :--- | :--- |
-| `docs/superpowers/plans/2026-10-23-v0.3-step5-cli.md` | Исходный код |
-| `docs/superpowers/plans/2026-10-28-complete-design-v0.3-v0.6.md` | Исходный код |
-| `docs/superpowers/plans/2026-10-29-context-init-adoption-and-integrity.md` | Исходный код |
-| `docs/superpowers/plans/2026-11-01-data-projects-production.md` | Исходный код |
-| `docs/superpowers/plans/2026-11-02-detector-robustness-and-kmp-support.md` | Исходный код |
-| `docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md` | Исходный код |
-| `docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md` | Исходный код |
-| `docs/superpowers/plans/2026-11-29-update-idempotency.md` | Исходный код |
-| `docs/superpowers/plans/2026-12-24-context-init-plugin.md` | Исходный код |
-| `docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md` | Исходный код |
-| `docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md` | Исходный код |
-| `docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md` | Исходный код |
-| `docs/superpowers/specs/2026-11-29-backlog-decomposition.md` | Исходный код |
-| `docs/superpowers/specs/2026-11-29-symbol-graph-design.md` | Исходный код |
-| `docs/superpowers/specs/2026-12-24-context-init-plugin-design.md` | Исходный код |
-
-Показаны ключевые файлы: 15 из 32. Полный список: `context-init pack docs --toc`.
-
-## 🔑 Ключевой контракт и экспорты
-```text
-pub enum EnrichOutcome
-pub fn enrich_subsystems(...) -> EnrichOutcome ``` It never returns `Err`, because enrichment must not break the pipeline. The facts are built from `analysis` the same way `src/ollama.rs:36-75` does. LLM content parsed by `parse_subsystem_summaries` is merged only into ids tha...
-pub struct FullDriftReport
-pub has_drift: bool, pub missing_in_fs: Vec<String>, pub untracked_in_knowledge: Vec<String>, pub up_to_date_count: usize, pub git_stale: bool, pub stale_subsystems: Vec<String>, } pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport>
-pub fn validate_model_override(config: &ci_core::config::Config, model_override: Option<&str>) -> Result<()>
-pub fn atomic_write_str(path: &Path, content: &str) -> Result<()>
-pub fn create_secure_temp_markdown(content: &str) -> Result<std::path::PathBuf>
-pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String
-```
+| `docs/adr/0001-working-tree-content-hash-for-card-freshness.md` | Исходный код |
+| `docs/adr/0002-content-defined-card-freshness.md` | Исходный код |
 
 ## 🧪 Запуск и тестирование
 ```bash
