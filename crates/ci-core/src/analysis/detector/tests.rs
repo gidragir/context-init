@@ -2204,3 +2204,114 @@ fn closed_src_subdir_keeps_src_from_being_split_into_files() {
     let dirs = module_dirs(&["src/a.py", "src/b.py", "src/c.py", "src/.gen/z.py"]);
     assert_eq!(dirs, ["src"]);
 }
+
+/// Scripts without an extension next to a `.py` twin, and files that are not code.
+fn write_scripts(root: &Path) -> String {
+    let body: String = (0..100)
+        .map(|i| format!("def task_{i}(a, b):\n    return a\n"))
+        .collect();
+    let script = format!("#!/usr/bin/env python3\n{body}");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("bin/tool"), &script).unwrap();
+    fs::write(root.join("bin/other.py"), &script).unwrap();
+    fs::write(root.join("bin/LICENSE"), "MIT License\n").unwrap();
+    fs::write(root.join("bin/blob"), b"\x7fELF\0\0\0\x01").unwrap();
+    fs::write(root.join("src/run"), "#!/bin/bash\nmain() {\n  echo\n}\n").unwrap();
+    script
+}
+
+fn paths(m: &DiscoveredModule) -> Vec<&str> {
+    m.files.iter().map(|f| f.path.as_str()).collect()
+}
+
+fn module<'a>(modules: &'a [DiscoveredModule], dir: &str) -> &'a DiscoveredModule {
+    modules
+        .iter()
+        .find(|m| m.dir_path == dir)
+        .unwrap_or_else(|| panic!("no module at {dir}: {modules:?}"))
+}
+
+#[test]
+fn scripts_without_an_extension_are_indexed_like_their_twins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = write_scripts(tmp.path());
+    let modules = discover_in(tmp.path(), &[], &ProjectType::Generic, true, false, 0);
+    assert_eq!(paths(module(&modules, "bin")), ["bin/other.py", "bin/tool"]);
+    // A directory with nothing but such a script is a module too.
+    assert_eq!(paths(module(&modules, "src")), ["src/run"]);
+    for deep in [false, true] {
+        let symbols = compute_symbols("bin/tool", &script, deep);
+        assert!(!symbols.is_empty());
+        assert_eq!(symbols, compute_symbols("bin/other.py", &script, deep));
+    }
+    let public = all_public_symbols("bin/tool", &script);
+    assert!(!public.is_empty());
+    assert_eq!(public, all_public_symbols("bin/other.py", &script));
+    assert!(all_public_symbols("bin/tool.txt", &script).is_empty());
+}
+
+#[test]
+fn a_flat_src_of_scripts_splits_like_one_of_named_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    for name in ["build", "deploy", "watch"] {
+        fs::write(src.join(name), "#!/bin/sh\nrun() {\n  :\n}\n").unwrap();
+    }
+    let modules = discover_in(tmp.path(), &[], &ProjectType::Generic, false, false, 0);
+    assert_eq!(paths(module(&modules, "src/deploy")), ["src/deploy"]);
+}
+
+#[test]
+fn a_script_next_to_the_subdirectories_of_src_belongs_to_src() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("src/api")).unwrap();
+    fs::write(tmp.path().join("src/api/mod.rs"), "pub fn a() {}\n").unwrap();
+    fs::write(tmp.path().join("src/run"), "#!/bin/sh\n").unwrap();
+    let modules = discover_in(tmp.path(), &[], &ProjectType::Generic, false, false, 0);
+    assert_eq!(paths(module(&modules, "src")), ["src/run"]);
+}
+
+#[test]
+fn an_oversized_module_promotes_a_large_script() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_scripts(tmp.path());
+    // Files of a flat collection are never promoted; an entrypoint makes `bin` a module.
+    fs::write(tmp.path().join("bin/main.py"), "def run():\n    pass\n").unwrap();
+    let modules = discover_in(tmp.path(), &[], &ProjectType::Generic, false, false, 100);
+    assert_eq!(paths(module(&modules, "bin/tool")), ["bin/tool"]);
+}
+
+#[test]
+fn files_outside_the_scope_are_not_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_scripts(tmp.path());
+    let config = ScopeConfig {
+        exclude: vec!["bin/tool".into()],
+        ..ScopeConfig::default()
+    };
+    let scope = ScopeFilter::build(tmp.path(), &config).unwrap();
+    let cache = AnalyzedFileCache::new(tmp.path());
+    let ctx = Ctx {
+        root: tmp.path(),
+        scope: &scope,
+        cache: &cache,
+    };
+    discover_subsystems(&ctx, &[], &ProjectType::Generic, false, false, 0);
+    let headed = cache.headed();
+    assert!(headed.contains(&"src/run".to_string()), "{headed:?}");
+    assert!(!headed.contains(&"bin/tool".to_string()), "{headed:?}");
+}
+
+#[test]
+fn env_files_with_a_shebang_stay_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = tmp.path().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    for name in [".env", ".envrc", "run"] {
+        fs::write(tools.join(name), "#!/usr/bin/env bash\nexport TOKEN=1\n").unwrap();
+    }
+    let modules = discover_in(tmp.path(), &[], &ProjectType::Generic, false, false, 0);
+    assert_eq!(paths(module(&modules, "tools")), ["tools/run"]);
+}

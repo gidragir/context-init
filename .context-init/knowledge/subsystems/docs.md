@@ -2,16 +2,16 @@
 directory: docs
 source:
   kind: git
-  blob_sha: 55b30440dc8b201a1f370876c18e5761772c11bc33ddf5d2786128ee13d7f3b0
-  commit_sha: 1f24d9b4f744c4895fb23e3f6a836b6c352baac3
+  blob_sha: f19a450135215ba97f093843221e2d674a67b715263165fe79dd1e258c925a10
+  commit_sha: 06e894db187c7bbb63e2516d8643c12458c50c54
 generated_by:
   component: context-init
   role: llm
   model: local
 freshness:
-  total_entries: 30
+  total_entries: 31
   sampled_entries: 15
-  unsampled_entries: 15
+  unsampled_entries: 16
   pending_child_changes: 0
 ---
 
@@ -42,7 +42,7 @@ freshness:
 | `docs/superpowers/specs/2026-11-29-symbol-graph-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-12-24-context-init-plugin-design.md` | Исходный код |
 
-Показаны ключевые файлы: 15 из 30. Полный список: `context-init pack docs --toc`.
+Показаны ключевые файлы: 15 из 31. Полный список: `context-init pack docs --toc`.
 
 ## 🔑 Ключевой контракт и экспорты
 ```text

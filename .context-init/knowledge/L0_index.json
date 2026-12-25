@@ -132,14 +132,14 @@
         "pub fn repo_knowledge_subpath(norm: &str) -> Option<&str>",
         "pub fn resolve_knowledge_dir(root: &Path, mode: StorageMode, central_kb: &Path) -> PathBuf",
         "pub fn canonical_file_ext(rel_path: &str) -> Option<String>",
-        "pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo>",
-        "pub fn prefetch_bpe_tokens(cache: &AnalyzedFileCache, paths: &[&str])",
-        "pub fn subsystem_tokens_cached(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> usize",
-        "pub(crate) const GENERATED_SUMMARY_PREFIXES: [&str; 6]",
-        "pub fn subsystem_tokens(root_dir: &Path, sub: &SubsystemInfo) -> usize",
-        "pub struct DiscoveredModule"
+        "pub const SHEBANG_HEAD_BYTES: usize",
+        "pub fn shebang_ext(head: &[u8]) -> Option<&'static str>",
+        "pub(crate) fn script_ext(path: &Path, head: &[u8]) -> Option<&'static str>",
+        "pub fn lang_ext_of_content(path: &Path, content: &str) -> String",
+        "pub fn lang_ext(full_path: &Path) -> Option<String>",
+        "pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo>"
       ],
-      "symbols_digest": "eb3ce02d54b271c0",
+      "symbols_digest": "ab1b7d2a77e38d09",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "llm",
@@ -173,7 +173,7 @@
         "pub struct DiskMetricsCache",
         "pub struct AnalyzedFileCache"
       ],
-      "symbols_digest": "e67c3340be72f371",
+      "symbols_digest": "a5a19ac5cf93ebc8",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -474,9 +474,9 @@
         "pub fn symbol_name(span: &SymbolSpan) -> String",
         "pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>",
         "pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>",
-        "pub struct BslAdapter"
+        "pub fn may_have_adapter(path: &Path) -> bool"
       ],
-      "symbols_digest": "515e46b9c6148327",
+      "symbols_digest": "ae44a53d2f3d3d07",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -688,7 +688,7 @@
         "pub(crate) fn names_path(literal: &str, path: &str) -> bool",
         "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>"
       ],
-      "symbols_digest": "d0070e9a10a6e349",
+      "symbols_digest": "f530ef11714e8043",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -786,7 +786,7 @@
         "pub struct TrackedFiles",
         "pub struct ScopeFilter"
       ],
-      "symbols_digest": "a6fcdedb82a4fba4",
+      "symbols_digest": "8493bba2abd0db66",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "llm",
@@ -1618,6 +1618,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "docs/superpowers/plans/2026-12-25-shebang-scripts.md",
+          "is_entrypoint": false
+        },
+        {
           "path": "docs/superpowers/prompts/2026-11-15-context-init-pack-and-sync-improvements-prompt.md",
           "is_entrypoint": false
         },
@@ -2343,6 +2347,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "4457051-dirty"
+    "build": "2c4cb35-dirty"
   }
 }

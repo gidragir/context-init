@@ -3,6 +3,7 @@
 //! L2 (`target`) is the diff hunk of one method or metadata object.
 
 use crate::analysis::detector::count_tokens;
+use crate::analysis::file_kind::lang_ext_of_content;
 use crate::analysis::lang::{self, mdo, mdo::MdoObject};
 use crate::analysis::repo_knowledge_subpath;
 use crate::git::GitBackend;
@@ -29,6 +30,12 @@ fn ext_of(path: &str) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+/// [`ext_of`], or for a script without an extension the language of its new version (of
+/// the old one once deleted).
+fn lang_of(path: &str, old: Option<&str>, new: Option<&str>) -> String {
+    lang_ext_of_content(Path::new(path), new.or(old).unwrap_or("")).to_ascii_lowercase()
 }
 
 fn subsystem_tag(index: Option<&L0Index>, path: &str) -> String {
@@ -209,8 +216,8 @@ pub fn build_task_digest(
         let wanted = target.trim().to_ascii_lowercase();
         let mut out = String::new();
         for path in &changed {
-            let ext = ext_of(path);
             let (old, new) = (show(&base, path), show(&head, path));
+            let ext = lang_of(path, old.as_deref(), new.as_deref());
             if ext == "mdo" {
                 let (o, n) = (parse_mdo(old.as_deref()), parse_mdo(new.as_deref()));
                 if let Some(obj) = n.as_ref().or(o.as_ref()) {
@@ -304,12 +311,10 @@ pub fn build_task_digest(
                     mdo_section.push_str(&format!("{l}\n"));
                 }
             }
-        } else if lang::adapter_for_ext(&ext).is_some() {
-            let names = changed_methods(
-                &ext,
-                show(&base, path).as_deref(),
-                show(&head, path).as_deref(),
-            );
+        } else if lang::may_have_adapter(Path::new(path)) {
+            let (old, new) = (show(&base, path), show(&head, path));
+            let ext = lang_of(path, old.as_deref(), new.as_deref());
+            let names = changed_methods(&ext, old.as_deref(), new.as_deref());
             if !names.is_empty() {
                 method_section.push_str(&format!("- `{path}`: {}\n", names.join(", ")));
             }
@@ -406,6 +411,36 @@ mod tests {
             &["commit", "-q", "-m", "feat: rework orders and spec"],
         );
         root
+    }
+
+    #[test]
+    fn task_digest_names_changed_methods_of_scripts_without_an_extension() {
+        let root = repo();
+        let script = |v: u8| format!("#!/usr/bin/env python3\ndef deploy(x):\n    return {v}\n");
+        write(&root, "bin/tool", &script(1));
+        write(&root, "bin/gone", &script(1));
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "scripts"]);
+        write(&root, "bin/tool", &script(2));
+        fs::remove_file(root.join("bin/gone")).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "change"]);
+        let digest = |target| {
+            let req = TaskDigestRequest {
+                paths: &[],
+                base_ref: None,
+                target,
+                max_tokens: 4000,
+            };
+            build_task_digest(&root, &SystemGitBackend::new(), None, &req).unwrap()
+        };
+        let all = digest(None);
+        assert!(all.contains("- `bin/tool`: deploy\n"), "{all}");
+        assert!(all.contains("- `bin/gone`: deploy (removed)\n"), "{all}");
+        let one = digest(Some("deploy"));
+        assert!(one.contains("+    return 2"), "{one}");
+        assert!(one.contains("## deploy (`bin/gone`)"), "{one}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! so nothing outside the project root can leak in.
 
 use crate::analysis::detector::IGNORED_DIRS;
-use crate::analysis::file_kind::canonical_file_ext;
+use crate::analysis::file_kind::{self, canonical_file_ext};
 use crate::config::ScopeConfig;
 
 pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str] = &[
@@ -21,7 +21,7 @@ pub const ALWAYS_IGNORED_RUNTIME_DIRS: &[&str] = &[
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -256,6 +256,7 @@ pub struct ScopeFilter {
     tracked: Option<TrackedFiles>,
     /// Files that passed the other filters but are not tracked (Git-scoped build only).
     skipped_untracked: Vec<String>,
+    shebangs: HashMap<String, String>,
 }
 
 impl ScopeFilter {
@@ -361,6 +362,7 @@ impl ScopeFilter {
         let mut dirs = HashSet::new();
         let mut diag_files = Vec::new();
         let mut diag_dirs = HashSet::new();
+        let mut shebangs = HashMap::new();
         for entry in walker.flatten() {
             if entry.depth() == 0 {
                 continue;
@@ -408,7 +410,13 @@ impl ScopeFilter {
                 let matches_canon = canon_ext.as_ref().is_some_and(|e| extensions.contains(e));
                 let matches_raw = raw_ext.as_ref().is_some_and(|e| extensions.contains(e));
                 if !matches_canon && !matches_raw {
-                    continue;
+                    // A script without an extension passes by the language of its shebang.
+                    match file_kind::lang_ext(entry.path()) {
+                        Some(lang) if extensions.contains(&lang) => {
+                            shebangs.insert(rel.clone(), lang);
+                        }
+                        _ => continue,
+                    }
                 }
             }
             if include_hidden {
@@ -430,7 +438,12 @@ impl ScopeFilter {
         standard.tracked = tracked;
         skipped_untracked.sort();
         standard.skipped_untracked = skipped_untracked;
-        let diagnostic = include_hidden.then(|| Self::from_parts(root, diag_files, diag_dirs));
+        let diagnostic = include_hidden.then(|| {
+            let mut diagnostic = Self::from_parts(root, diag_files, diag_dirs);
+            diagnostic.shebangs.clone_from(&shebangs);
+            diagnostic
+        });
+        standard.shebangs = shebangs;
         Ok((standard, diagnostic))
     }
 
@@ -444,6 +457,7 @@ impl ScopeFilter {
             dirs,
             tracked: None,
             skipped_untracked: Vec::new(),
+            shebangs: HashMap::new(),
         }
     }
 
@@ -451,6 +465,11 @@ impl ScopeFilter {
     /// with [`ScopeFilter::build_git_scoped`]).
     pub fn skipped_untracked(&self) -> &[String] {
         &self.skipped_untracked
+    }
+
+    /// Languages of the files without an extension that `scope.extensions` let through.
+    pub(crate) fn shebangs(&self) -> &HashMap<String, String> {
+        &self.shebangs
     }
 
     /// Whether `path` exists and, in a Git-scoped build, is tracked (a directory: holds a
@@ -553,6 +572,22 @@ impl ScopeFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_extensions_pass_a_script_by_its_language() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("tool"), "#!/usr/bin/env python3\n").unwrap();
+        std::fs::write(root.join("run"), "#!/bin/bash\n").unwrap();
+        std::fs::write(root.join("LICENSE"), "MIT\n").unwrap();
+        std::fs::write(root.join("a.txt"), "#!/usr/bin/python\n").unwrap();
+        let config = ScopeConfig {
+            extensions: vec!["py".into()],
+            ..ScopeConfig::default()
+        };
+        let scope = ScopeFilter::build(root, &config).unwrap();
+        assert_eq!(scope.files(), ["tool"]);
+    }
 
     #[test]
     fn scope_excludes_lockfiles_dot_dirs_and_nested_git_clones() {

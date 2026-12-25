@@ -1,4 +1,5 @@
 use crate::analysis::cache::{AnalyzedFileCache, DiskMetricsCache};
+use crate::analysis::file_kind::lang_ext_of_content;
 use crate::analysis::generator::sanitize_id;
 use crate::analysis::lang::mdo;
 use crate::analysis::scope::{is_ignored_filename, ScopeFilter};
@@ -180,6 +181,7 @@ pub fn analyze_project_with_cache(
         }
         None => AnalyzedFileCache::new(&canonical),
     };
+    file_cache.seed_langs(scope_filter.shebangs());
     let ctx = Ctx {
         root: &canonical,
         scope: &scope_filter,
@@ -325,6 +327,7 @@ pub fn analyze_module_in_place(
         }
         None => AnalyzedFileCache::new(&canonical),
     };
+    file_cache.seed_langs(scope_filter.shebangs());
     let ctx = Ctx {
         root: &canonical,
         scope: &scope_filter,
@@ -1120,11 +1123,11 @@ fn discover_subsystems(
         {
             let mut code_files = Vec::new();
             for path in ctx.scope.read_dir(&src_dir) {
-                if ctx.scope.is_file(&path) {
-                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    if CODE_EXTENSIONS.contains(&ext) && ctx.scope.allows_file(&path) {
-                        code_files.push(path);
-                    }
+                if ctx.scope.is_file(&path)
+                    && ctx.scope.allows_file(&path)
+                    && CODE_EXTENSIONS.contains(&ctx.cache.lang_ext(&ctx.rel(&path)).as_str())
+                {
+                    code_files.push(path);
                 }
             }
             code_files.sort();
@@ -1469,11 +1472,8 @@ fn contains_relevant_files_depth(
         if current_depth + segments.len() >= max_depth || is_ignored_filename(name) {
             return false;
         }
-        Path::new(name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .is_some_and(|ext| CODE_EXTENSIONS.contains(&ext.as_str()) || ext == "md")
+        let ext = ctx.cache.lang_ext(file).to_ascii_lowercase();
+        CODE_EXTENSIONS.contains(&ext.as_str()) || ext == "md"
     })
 }
 
@@ -1639,12 +1639,9 @@ fn module_entries(
                     .unwrap_or_else(|| name.clone())
             };
             let tokens = files_tokens(counts, &files);
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            let is_source = SOURCE_CODE_EXTENSIONS.contains(&ext.as_str());
+            let is_source = !is_dir
+                && SOURCE_CODE_EXTENSIONS
+                    .contains(&ctx.cache.lang_ext(&ctx.rel(&path)).to_lowercase().as_str());
             let pinned = !is_all_tests && !is_dir && (is_file_entrypoint(&name) || !is_source);
             let entry = by_stem.entry(stem.clone()).or_insert_with(|| ModuleEntry {
                 stem,
@@ -1764,11 +1761,8 @@ impl SplitContext<'_> {
         let is_pure_doc_dir = (id == "docs" || id == "reports" || id == "references")
             && entries.iter().all(|e| {
                 !e.files.iter().any(|f| {
-                    let ext = Path::new(&f.path)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("");
-                    SOURCE_CODE_EXTENSIONS.contains(&ext)
+                    let ext = self.ctx.cache.lang_ext(&f.path);
+                    SOURCE_CODE_EXTENSIONS.contains(&ext.as_str())
                 })
             });
         if is_pure_doc_dir {
@@ -1988,8 +1982,7 @@ fn subsystem_extension(ctx: &Ctx, path: &Path, name: &str) -> Option<String> {
     if is_ignored_filename(name) || !ctx.scope.allows_file(path) {
         return None;
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    Some(ext.to_lowercase())
+    Some(ctx.cache.lang_ext(&ctx.rel(path)).to_lowercase())
 }
 
 /// A code or markdown file in scope (project-relative `rel`, named `name`) as a subsystem
@@ -2083,14 +2076,10 @@ fn extract_symbols_from_files(
     symbols
 }
 
-/// Symbols of a file at `path` (any form: only its extension matters) with `content`.
+/// Symbols of a file at `path` (any form: only its name matters) with `content`.
 /// Memoized per file by [`AnalyzedFileCache`].
 pub(crate) fn compute_symbols(path: &str, content: &str, deep: bool) -> Vec<String> {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
+    let ext = lang_ext_of_content(Path::new(path), content).to_lowercase();
     if ext == "rs" {
         let syms = extract_rust_symbols(content, deep);
         if !syms.is_empty() {
@@ -2111,11 +2100,7 @@ pub(crate) fn compute_symbols(path: &str, content: &str, deep: bool) -> Vec<Stri
 /// SQL, ...) has no symbols here.
 pub(crate) fn all_public_symbols(path: &str, content: &str) -> Vec<String> {
     let content = content.replace("\r\n", "\n");
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
+    let ext = lang_ext_of_content(Path::new(path), &content).to_lowercase();
     crate::analysis::lang::adapter_for_ext(&ext).map_or_else(Vec::new, |adapter| {
         adapter.public_signatures(&content, &ext)
     })

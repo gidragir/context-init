@@ -3368,3 +3368,136 @@ fn cli_include_added_later_brings_a_hidden_directory_into_the_base() {
         stdout(&pack)
     );
 }
+
+#[test]
+fn cli_check_reports_a_public_symbol_change_in_a_script_without_extension() {
+    let sb = Sandbox::new("script_drift");
+    sb.write_fixture();
+    let tool = sb.project().join("bin/tool");
+    fs::create_dir_all(sb.project().join("bin")).unwrap();
+    // The card lists only the first symbols, so only the digest sees the last one.
+    let script = |last: &str| {
+        let body: String = (0..40)
+            .map(|i| format!("def task_{i}():\n    return {i}\n"))
+            .collect();
+        format!("#!/usr/bin/env python3\n{body}def {last}():\n    return 1\n")
+    };
+    fs::write(&tool, script("alpha")).unwrap();
+    init_committed(&sb);
+
+    fs::write(&tool, script("beta")).unwrap();
+    assert_drift_in(&sb, "bin");
+
+    let update = sb.run(&["update", ".", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert_clean_check(&sb);
+    sb.git_in(&sb.project(), &["add", "-A"]);
+    sb.git_in(&sb.project(), &["commit", "-q", "-m", "change"]);
+    let again = sb.run(&["update", ".", "--compact"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn cli_scripts_without_an_extension_are_indexed_packed_and_found() {
+    let sb = Sandbox::new("shebang_scripts");
+    sb.write_fixture();
+    let bin = sb.project().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let body: String = (0..100)
+        .map(|i| format!("def task_{i}(a):\n    return a\n"))
+        .collect();
+    let script = format!("#!/usr/bin/env python3\n{body}");
+    fs::write(bin.join("tool"), &script).unwrap();
+    fs::write(bin.join("other.py"), "def other():\n    pass\n").unwrap();
+    fs::write(bin.join("LICENSE"), "MIT License\n").unwrap();
+    fs::write(bin.join("blob"), b"\x7fELF\0\0\0\x01").unwrap();
+    run_ok(&sb, &["init", ".", "--compact"]);
+
+    let index =
+        fs::read_to_string(sb.project().join(".context-init/knowledge/L0_index.json")).unwrap();
+    assert!(index.contains("\"bin/tool\""), "{index}");
+    assert!(
+        !index.contains("bin/LICENSE") && !index.contains("bin/blob"),
+        "{index}"
+    );
+
+    let toc = run_ok(&sb, &["pack", "bin", ".", "--toc"]);
+    assert!(
+        toc.contains("bin/tool (201L)") && toc.contains("task_0"),
+        "{toc}"
+    );
+    let one = run_ok(&sb, &["pack", "bin", ".", "--files", "bin/tool"]);
+    assert!(one.contains("task_99"), "{one}");
+    // Past the card's symbols: only reading the script itself finds it.
+    let found = run_ok(&sb, &["search", "task_99", "."]);
+    assert!(found.contains("`bin/tool:200`"), "{found}");
+}
+
+#[test]
+fn cli_secret_and_binary_files_without_an_extension_stay_out() {
+    let sb = Sandbox::new("shebang_secrets");
+    sb.write_fixture();
+    let script = "#!/bin/bash\nleak_token() {\n  TOKEN=hunter2\n}\n";
+    let secrets = [
+        "secrets",
+        ".secrets",
+        ".env",
+        ".envrc",
+        ".env-prod",
+        ".env_local",
+        "credentials",
+        ".pgpass",
+        "env",
+    ];
+    let tools = sb.project().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    for name in secrets {
+        fs::write(tools.join(name), script).unwrap();
+    }
+    fs::write(tools.join("run"), "#!/bin/sh\nrun_tool() {\n  :\n}\n").unwrap();
+    // A zipapp: a shebang line followed by an archive.
+    fs::write(
+        tools.join("app"),
+        b"#!/usr/bin/env python3\nPK\x03\x04\x14\0\0\0def leak_archive():\n",
+    )
+    .unwrap();
+    // A directory named like a secret closes nothing inside.
+    for dir in ["secrets", "env"] {
+        let dir = tools.join("nested").join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("inner"), "#!/bin/sh\ninner_tool() {\n  :\n}\n").unwrap();
+    }
+    run_ok(&sb, &["init", ".", "--compact"]);
+
+    let index =
+        fs::read_to_string(sb.project().join(".context-init/knowledge/L0_index.json")).unwrap();
+    for name in secrets.iter().chain(&["app"]) {
+        assert!(
+            !index.contains(&format!("\"tools/{name}\"")),
+            "{name}: {index}"
+        );
+    }
+    assert!(!index.contains("leak_"), "{index}");
+    for kept in [
+        "tools/run",
+        "tools/nested/secrets/inner",
+        "tools/nested/env/inner",
+    ] {
+        assert!(index.contains(&format!("\"{kept}\"")), "{kept}: {index}");
+    }
+
+    let packed = run_ok(&sb, &["pack", "all", ".", "--no-compress"]);
+    assert!(
+        packed.contains("run_tool") && packed.contains("inner_tool"),
+        "{packed}"
+    );
+    assert!(
+        !packed.contains("hunter2") && !packed.contains("leak_"),
+        "{packed}"
+    );
+    for query in ["leak_token", "leak_archive"] {
+        let found = run_ok(&sb, &["search", query, "."]);
+        assert!(!found.contains("tools/"), "{query}: {found}");
+    }
+}

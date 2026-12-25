@@ -187,6 +187,12 @@ pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter> {
     adapter_for_ext(path.extension()?.to_str()?)
 }
 
+/// Whether the file at `path` is worth reading for an adapter: its name picks one, or has no
+/// extension and only the content can tell.
+pub fn may_have_adapter(path: &Path) -> bool {
+    path.extension().is_none() || adapter_for_path(path).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,8 +2,8 @@
 directory: crates/ci-core/src/analysis/lang
 source:
   kind: git
-  blob_sha: 4bb124345f3ce2b3900d7cab580181b0e0f7684fed4c40114c02f1811cb11b21
-  commit_sha: a7e9273a6dff85bf0e4b5da83ce3fbfee65bee17
+  blob_sha: f16a8ce5358f65a83189aa04a8b9357190d4df6f67b20f1ec2f042967694891e
+  commit_sha: 06e894db187c7bbb63e2516d8643c12458c50c54
 generated_by:
   component: context-init
   role: llm
@@ -42,7 +42,7 @@ pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String>
 pub fn symbol_name(span: &SymbolSpan) -> String
 pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>
 pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>
-pub struct BslAdapter
+pub fn may_have_adapter(path: &Path) -> bool
 ```
 
 ## 🧪 Запуск и тестирование

@@ -100,8 +100,10 @@ pub fn build_deterministic(analysis: &ProjectAnalysis) -> Vec<SubsystemInfo> {
         // through the same cache, which also persists them for the next run.
         Some(cache) => {
             let paths: BTreeSet<&str> = subsystems.iter().flat_map(|s| token_paths(s)).collect();
-            let digested: BTreeSet<&str> =
-                subsystems.iter().flat_map(|s| digest_paths(s)).collect();
+            let digested: BTreeSet<&str> = subsystems
+                .iter()
+                .flat_map(|s| digest_paths(cache, s))
+                .collect();
             prefetch(cache, &paths.into_iter().collect::<Vec<_>>(), &digested);
             for sub in &mut subsystems {
                 sub.tokens = subsystem_tokens_cached(cache, sub);
@@ -131,15 +133,14 @@ fn token_paths(sub: &SubsystemInfo) -> Vec<&str> {
 }
 
 /// Non-test source files of a subsystem, whose public symbols make up its digest.
-fn digest_paths(sub: &SubsystemInfo) -> BTreeSet<&str> {
+fn digest_paths<'a>(cache: &AnalyzedFileCache, sub: &'a SubsystemInfo) -> BTreeSet<&'a str> {
     sub.files
         .iter()
         .map(|f| f.path.as_str())
         .filter(|p| {
-            let ext = Path::new(p).extension().and_then(|e| e.to_str());
-            ext.is_some_and(|e| {
-                detector::SOURCE_CODE_EXTENSIONS.contains(&e.to_lowercase().as_str())
-            }) && !detector::is_test_path(p)
+            !detector::is_test_path(p)
+                && detector::SOURCE_CODE_EXTENSIONS
+                    .contains(&cache.lang_ext(p).to_lowercase().as_str())
         })
         .collect()
 }
@@ -147,7 +148,7 @@ fn digest_paths(sub: &SubsystemInfo) -> BTreeSet<&str> {
 /// Short hash over the per-file symbol digests; `None` when no file has public symbols.
 fn subsystem_digest(cache: &AnalyzedFileCache, sub: &SubsystemInfo) -> Option<String> {
     let mut lines = String::new();
-    for path in digest_paths(sub) {
+    for path in digest_paths(cache, sub) {
         let digest = cache.symbols_digest(path);
         if !digest.is_empty() {
             lines.push_str(&format!("{path}\0{digest}\n"));
