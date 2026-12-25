@@ -1331,7 +1331,7 @@
         "pub struct ContextHandler",
         "pub struct PackHandlerParams<'a>"
       ],
-      "symbols_digest": "98450a5213123517",
+      "symbols_digest": "0d7341987dc31da9",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1428,9 +1428,9 @@
         "pub struct ContextInitServer",
         "pub fn find_project_root_upward(start: &Path) -> Option<PathBuf>",
         "pub fn roots_to_paths(roots: &[Root]) -> Vec<PathBuf>",
-        "pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()>"
+        "pub async fn run_mcp_server(default_root: Option<&Path>, require_path: bool) -> Result<()>"
       ],
-      "symbols_digest": "d844979099503dab",
+      "symbols_digest": "511c9f20bbd30b0b",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1899,6 +1899,7 @@
         "src/cli/output.rs",
         "src/cli/scan.rs",
         "src/cli/search.rs",
+        "src/cli/subsystems.rs",
         "src/cli/task.rs",
         "src/cli/telemetry.rs",
         "src/cli/workspace.rs"
@@ -1949,6 +1950,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "src/cli/subsystems.rs",
+          "is_entrypoint": false
+        },
+        {
           "path": "src/cli/task.rs",
           "is_entrypoint": false
         },
@@ -1973,7 +1978,7 @@
         "pub fn run(global: &GlobalArgs, args: &ConfigArgs) -> Result<ExitCode>",
         "pub struct FeedbackArgs"
       ],
-      "symbols_digest": "12135bca06181b08",
+      "symbols_digest": "42265af05bc89e82",
       "summary_source": "heuristic"
     },
     {
@@ -2186,6 +2191,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "f7b8c1d-dirty"
+    "build": "86460d9-dirty"
   }
 }

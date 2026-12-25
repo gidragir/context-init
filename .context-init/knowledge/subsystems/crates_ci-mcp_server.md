@@ -2,11 +2,11 @@
 directory: crates/ci-mcp/src/server.rs
 source:
   kind: git
-  blob_sha: e25f8837e7eec2f2b20897502d33168a95f61e06
-  commit_sha: 8edfd693b819f9b4b54f664fed4f61310c0300c2
+  blob_sha: 8a11d6925db3b1abcee04b7ac0848954706e1143
+  commit_sha: 86460d97c7dbe224a9cce24252a3907c62adb391
 generated_by:
   component: context-init
-  role: init
+  role: update
   model: none
 freshness:
   total_entries: 1
@@ -33,7 +33,7 @@ freshness:
 pub struct ContextInitServer
 pub fn find_project_root_upward(start: &Path) -> Option<PathBuf>
 pub fn roots_to_paths(roots: &[Root]) -> Vec<PathBuf>
-pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()>
+pub async fn run_mcp_server(default_root: Option<&Path>, require_path: bool) -> Result<()>
 ```
 
 ## 🧪 Запуск и тестирование

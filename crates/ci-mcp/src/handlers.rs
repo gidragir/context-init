@@ -339,12 +339,10 @@ impl ContextHandler {
         Ok(paginated.rendered)
     }
 
-    /// Handler for `context_get_subsystems`.
-    pub fn get_subsystems(
+    /// The L0 entries with live token counts, and whether any of them is stale.
+    pub fn subsystem_summaries(
         project: &ResolvedProject,
-        cursor: Option<&str>,
-        tel: &TelemetryScope,
-    ) -> Result<String> {
+    ) -> Result<(Vec<L0SubsystemSummary>, bool)> {
         let index = project.load_l0_index()?;
         let stale_ids = project.stale_ids();
         let cache = project.metrics_cache();
@@ -370,6 +368,16 @@ impl ContextHandler {
         }
         // Best effort: an unwritable cache dir only costs the next call its warm start.
         let _ = cache.save();
+        Ok((summaries, any_stale))
+    }
+
+    /// Handler for `context_get_subsystems`.
+    pub fn get_subsystems(
+        project: &ResolvedProject,
+        cursor: Option<&str>,
+        tel: &TelemetryScope,
+    ) -> Result<String> {
+        let (summaries, any_stale) = Self::subsystem_summaries(project)?;
 
         let json_text = if summaries.is_empty() {
             "[]".to_string()

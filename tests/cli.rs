@@ -2906,3 +2906,49 @@ fn cli_graph_refuses_a_file_and_says_when_it_searched_a_part() {
     let plain = stdout(&sb.run(&["graph", "leaf", "src"]));
     assert!(!plain.contains("searched only"), "{plain}");
 }
+
+#[test]
+fn cli_subsystems_lists_every_subsystem() {
+    let sb = Sandbox::new("cli_subsystems");
+    sb.write_fixture();
+
+    let out = sb.run(&["subsystems"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let search = sb.run(&["search", "api"]);
+    assert_eq!(out.status.code(), search.status.code());
+    assert_eq!(stderr(&out), stderr(&search));
+
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let out = sb.run(&["subsystems"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("src_api ("))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.starts_with("src_api (1 files, "), "{line}");
+    assert!(line.contains(" tokens): "), "{line}");
+
+    let out = sb.run(&["subsystems", ".", "--compact"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let json = stdout(&out);
+    assert_eq!(json.trim_end().lines().count(), 1, "{json}");
+    let v: serde_json::Value = serde_json::from_str(&json).expect("json array");
+    let entries = v.as_array().expect("array");
+    assert_eq!(entries.len(), text.lines().count());
+    for field in ["id", "name", "summary", "file_count", "tokens"] {
+        assert!(entries[0].get(field).is_some(), "{field}: {v}");
+    }
+}
+
+#[test]
+fn cli_mcp_require_path_conflicts_with_a_default_root() {
+    let sb = Sandbox::new("cli_require_path");
+    let out = sb.run(&["mcp", ".", "--require-path"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("cannot be used with"),
+        "{}",
+        stderr(&out)
+    );
+}

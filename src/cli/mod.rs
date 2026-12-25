@@ -13,6 +13,7 @@ mod pack;
 mod scan;
 mod search;
 mod setup;
+mod subsystems;
 mod task;
 mod telemetry;
 mod workspace;
@@ -131,6 +132,8 @@ enum Commands {
     Workspace(workspace::WorkspaceArgs),
     /// Search the knowledge base (BM25, optional LLM rerank)
     Search(search::SearchArgs),
+    /// List the subsystems of the knowledge base
+    Subsystems(subsystems::SubsystemsArgs),
     /// Pack a subsystem's files into compressed AI context
     Pack(pack::PackArgs),
     /// Who calls a Rust function, what it calls, what a change can reach
@@ -165,6 +168,7 @@ fn command_tool_name(cmd: &Commands) -> Option<&'static str> {
         Commands::Task(_) => Some("task"),
         Commands::Workspace(_) => Some("workspace"),
         Commands::Search(_) => Some("search"),
+        Commands::Subsystems(_) => Some("subsystems"),
         Commands::Pack(_) => Some("pack"),
         Commands::Graph(_) => Some("graph"),
         Commands::Config(_) => Some("config"),
@@ -185,6 +189,7 @@ fn command_path(cmd: &Commands) -> PathBuf {
         Commands::Task(a) => a.path.clone(),
         Commands::Workspace(a) => a.path.clone(),
         Commands::Search(a) => a.path.clone(),
+        Commands::Subsystems(a) => a.path.clone(),
         Commands::Pack(a) => a.path.clone(),
         Commands::Graph(a) => a.path.clone(),
         Commands::Migrate(a) => a.path.clone(),
@@ -267,6 +272,7 @@ fn dispatch(global: &GlobalArgs, command: Option<Commands>) -> Result<ExitCode> 
         Some(Commands::Task(args)) => task::run(global, &args),
         Some(Commands::Workspace(args)) => workspace::run(global, &args),
         Some(Commands::Search(args)) => search::run(global, &args),
+        Some(Commands::Subsystems(args)) => subsystems::run(global, &args),
         Some(Commands::Pack(args)) => pack::run(global, &args),
         Some(Commands::Graph(args)) => graph::run(global, &args),
         Some(Commands::Mcp(args)) => mcp::run(&args),

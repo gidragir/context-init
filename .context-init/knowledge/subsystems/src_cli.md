@@ -2,15 +2,15 @@
 directory: src/cli
 source:
   kind: git
-  blob_sha: 0c5faff1d0664624c9136a1ed9012845ec50d54641356c58f8aae398fee58d1e
-  commit_sha: 8ab457a23b0d7ed143ced99c8077196345b1dcde
+  blob_sha: 1ebab04fb707b475fee582be6a61554e5c6f8c5fbe642175575bbb2f7de541ea
+  commit_sha: 86460d97c7dbe224a9cce24252a3907c62adb391
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 14
-  sampled_entries: 14
+  total_entries: 15
+  sampled_entries: 15
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -37,6 +37,7 @@ freshness:
 | `src/cli/output.rs` | Исходный код |
 | `src/cli/scan.rs` | Исходный код |
 | `src/cli/search.rs` | Исходный код |
+| `src/cli/subsystems.rs` | Исходный код |
 | `src/cli/task.rs` | Исходный код |
 | `src/cli/telemetry.rs` | Исходный код |
 | `src/cli/workspace.rs` | Исходный код |

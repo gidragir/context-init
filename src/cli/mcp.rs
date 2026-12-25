@@ -10,6 +10,10 @@ pub struct McpArgs {
     /// Fallback project root when a tool call names none and the client sends no roots
     #[arg(default_value = ".")]
     pub path: PathBuf,
+    /// Refuse a call that names no project and has no client root, for agents
+    /// that start the server outside the project
+    #[arg(long, conflicts_with = "path")]
+    pub require_path: bool,
 }
 
 pub fn run(args: &McpArgs) -> Result<ExitCode> {
@@ -17,6 +21,7 @@ pub fn run(args: &McpArgs) -> Result<ExitCode> {
         .enable_all()
         .build()
         .context("Failed to start the Tokio runtime")?;
-    rt.block_on(ci_mcp::run_mcp_server(Some(&args.path)))?;
+    let default_root = (!args.require_path).then_some(args.path.as_path());
+    rt.block_on(ci_mcp::run_mcp_server(default_root, args.require_path))?;
     Ok(ExitCode::SUCCESS)
 }
