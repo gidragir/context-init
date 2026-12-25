@@ -413,6 +413,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn require_path_keeps_context_workspace_off_the_working_directory() {
+        // `src` exists both under the client root and under the test's cwd.
+        let tmp = TempDirGuard::new("require_path_ws");
+        let marker = tmp.path().join("src/marker-repo");
+        fs::create_dir_all(&marker).unwrap();
+        git(&marker, &["init", "-q"]);
+        let server = ContextInitServer::new(None).with_require_path(true);
+        server.add_root(tmp.path().to_path_buf()).await;
+
+        let out = server
+            .workspace(Parameters(McpWorkspaceParams {
+                path: Some("src".into()),
+                paths: None,
+                cursor: None,
+            }))
+            .await
+            .unwrap();
+        assert!(out.contains("marker-repo"), "{out}");
+    }
+
+    #[tokio::test]
     async fn removed_default_root_is_an_error() {
         let tmp = TempDirGuard::new("gone_default_root");
         let (repo, gone) = repo_with_removed_worktree(&tmp);

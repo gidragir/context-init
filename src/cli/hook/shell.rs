@@ -144,10 +144,15 @@ fn tokenize(command: &str) -> Option<Vec<Token>> {
                     }
                 };
                 chars.next_if_eq(&'>');
-                if chars.next_if_eq(&'&').is_some() {
+                let duplicate = chars.next_if_eq(&'&').is_some()
+                    && chars
+                        .peek()
+                        .is_some_and(|c| c.is_ascii_digit() || *c == '-');
+                if duplicate {
                     // `2>&1`, `>&2`: both streams still reach the agent.
-                    while chars.next_if(|c| c.is_ascii_digit()).is_some() {}
+                    while chars.next_if(|c| c.is_ascii_digit() || *c == '-').is_some() {}
                 } else {
+                    // `>file`, and `>&file`, which redirects both streams.
                     if matches!(fd.as_deref(), None | Some("1")) {
                         tokens.push(Token::StdoutRedirect);
                     }
@@ -260,7 +265,10 @@ fn change_dir(current: Option<&str>, args: &[&Word]) -> Option<String> {
 
 fn classify(name: &str, args: &[&Word], cwd: Option<&str>, ops: &mut Vec<ShellOp>) -> Option<()> {
     match name {
-        "for" | "while" | "until" | "if" | "case" | "do" | "then" | "function" => return None,
+        // Groups and the directory stack change what later words mean.
+        "for" | "while" | "until" | "if" | "case" | "do" | "then" | "function" | "{" | "}"
+        | "pushd" | "popd" | "builtin" => return None,
+        "command" if args.first().is_some_and(|a| a.text == "cd") => return None,
         "cat" => push_reads(args, &[], |_| false, true, cwd, ops)?,
         "bat" | "batcat" => push_reads(
             args,
@@ -280,7 +288,10 @@ fn classify(name: &str, args: &[&Word], cwd: Option<&str>, ops: &mut Vec<ShellOp
                 "-r",
                 "--line-range",
             ],
-            |flag| flag.starts_with("-r") || flag.starts_with("--line-range"),
+            // `r` anywhere in a cluster of short flags: `-r1:5`, `-pr`.
+            |flag| {
+                flag.starts_with("--line-range") || (!flag.starts_with("--") && flag.contains('r'))
+            },
             true,
             cwd,
             ops,
@@ -354,7 +365,12 @@ fn operands<'a>(args: &[&'a Word], valued: &[&str]) -> (Vec<&'a Word>, Vec<&'a s
             only_files = true;
         } else {
             flags.push(text);
-            if valued.contains(&text) {
+            // In a cluster like `-pr` the last letter is the one taking a value.
+            let last_short = (text.is_ascii() && !text.starts_with("--") && text.len() > 2)
+                .then(|| format!("-{}", &text[text.len() - 1..]));
+            let takes_value = valued.contains(&text)
+                || last_short.is_some_and(|f| f == "-r" && valued.contains(&f.as_str()));
+            if takes_value {
                 rest.next();
             }
         }
@@ -510,6 +526,29 @@ mod tests {
             ("cat a.rs >> b.rs", nothing()),
             ("cat a.rs | head > b.rs", nothing()),
             ("", nothing()),
+        ]);
+    }
+
+    #[test]
+    fn shell_reads_that_never_reach_the_agent_are_not_whole() {
+        for command in [
+            "{ echo hi; cat a.rs; } | head -20",
+            "{ echo hi; cat a.rs; } > out.txt",
+            "{ cd src; cat a.rs; }",
+            "pushd src && cat a.rs",
+            "popd && cat a.rs",
+            "builtin cd src && cat a.rs",
+            "command cd src && cat a.rs",
+        ] {
+            assert_eq!(parse_shell(command), None, "{command}");
+        }
+        let part = || Some(vec![read("a.rs", None, false)]);
+        check(&[
+            ("bat -pr 1:50 a.rs", part()),
+            ("bat -nr 10:20 a.rs", part()),
+            ("cat a.rs >&out.txt", Some(Vec::new())),
+            ("cat a.rs >& out.txt", Some(Vec::new())),
+            ("cat a.rs >&2", Some(vec![read("a.rs", None, true)])),
         ]);
     }
 
