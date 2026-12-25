@@ -688,7 +688,7 @@
         "pub(crate) fn names_path(literal: &str, path: &str) -> bool",
         "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>"
       ],
-      "symbols_digest": "f530ef11714e8043",
+      "symbols_digest": "6320a5bb29ed12a7",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"
@@ -984,7 +984,7 @@
         "pub(crate) fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str>",
         "pub struct Bm25Retriever"
       ],
-      "symbols_digest": "04602eb2db25d7b1",
+      "symbols_digest": "46c2ba1da4adaa4e",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2351,6 +2351,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "796ee60"
+    "build": "1c2c518"
   }
 }
