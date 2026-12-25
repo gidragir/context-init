@@ -494,13 +494,14 @@ pub fn pack_subsystem_with(
 }
 
 /// Files that must never reach a pack: env files, keys, tokens, local secrets, databases.
-fn is_secret_path(path: &str) -> bool {
+pub(crate) fn is_secret_path(path: &str) -> bool {
     let name = path
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(path)
         .to_ascii_lowercase();
     name == ".env"
+        || name == ".envrc"
         || name.starts_with(".env.")
         || name == "mise.local.toml"
         || name == ".npmrc"
@@ -1801,6 +1802,7 @@ mod pack_subsystem_tests {
         for p in [
             ".env",
             "cfg/.env.local",
+            "tools/.envrc",
             "mise.local.toml",
             "a\\b\\id.KEY",
             "x/api.token",

@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::analysis::detector::CODE_EXTENSIONS;
+use crate::analysis::pack::is_secret_path;
 
 const TEMPLATE_WRAPPERS: &[&str] = &["tmpl", "j2", "jinja", "jinja2", "gotmpl", "in", "example"];
 
@@ -112,12 +113,18 @@ pub fn shebang_ext(head: &[u8]) -> Option<&'static str> {
     })
 }
 
+/// [`shebang_ext`] of the file at `path`: an env file holds values, not code, so its shebang
+/// does not count.
+pub(crate) fn script_ext(path: &Path, head: &[u8]) -> Option<&'static str> {
+    shebang_ext(head).filter(|_| !is_secret_path(&path.to_string_lossy()))
+}
+
 /// The extension that names the language of a file whose `content` is at hand: the one in
 /// `path` as written, else the one its shebang stands for, else empty.
 pub fn lang_ext_of_content(path: &Path, content: &str) -> String {
     match path.extension() {
         Some(ext) => ext.to_str().unwrap_or_default().to_string(),
-        None => shebang_ext(content.as_bytes())
+        None => script_ext(path, content.as_bytes())
             .unwrap_or_default()
             .to_string(),
     }
@@ -139,7 +146,7 @@ pub fn lang_ext(full_path: &Path) -> Option<String> {
         .take(SHEBANG_HEAD_BYTES as u64)
         .read_to_end(&mut head)
         .ok()?;
-    shebang_ext(&head).map(str::to_string)
+    script_ext(full_path, &head).map(str::to_string)
 }
 
 #[cfg(test)]

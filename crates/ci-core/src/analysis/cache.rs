@@ -12,7 +12,7 @@
 //! Disk entries also carry [`CACHE_VERSION`]; any mismatch, a missing or corrupted file is a
 //! plain cache miss.
 
-use crate::analysis::file_kind::{lang_ext, shebang_ext};
+use crate::analysis::file_kind::{lang_ext, script_ext};
 use crate::analysis::scan::{has_binary_extension, header_is_binary};
 use crate::config::StoragePaths;
 use crate::tokens::count_tokens;
@@ -414,7 +414,7 @@ impl AnalyzedFileCache {
         }
         let held = self.contents.lock().ok().and_then(|c| c.get(rel).cloned());
         let ext = match held {
-            Some(content) => shebang_ext(&content.bytes).map(str::to_string),
+            Some(content) => script_ext(path, &content.bytes).map(str::to_string),
             None => lang_ext(&self.root.join(rel)),
         }
         .unwrap_or_default();

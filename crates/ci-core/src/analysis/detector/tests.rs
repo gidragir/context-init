@@ -2303,3 +2303,15 @@ fn files_outside_the_scope_are_not_opened() {
     assert!(headed.contains(&"src/run".to_string()), "{headed:?}");
     assert!(!headed.contains(&"bin/tool".to_string()), "{headed:?}");
 }
+
+#[test]
+fn env_files_with_a_shebang_stay_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = tmp.path().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    for name in [".env", ".envrc", "run"] {
+        fs::write(tools.join(name), "#!/usr/bin/env bash\nexport TOKEN=1\n").unwrap();
+    }
+    let modules = discover_in(tmp.path(), &[], &ProjectType::Generic, false, false, 0);
+    assert_eq!(paths(module(&modules, "tools")), ["tools/run"]);
+}
