@@ -96,12 +96,33 @@ pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> Strin
     )
 }
 
-pub fn subagent_start_text(rtk: bool) -> String {
+/// `root` is given when the agent is not in the project root: the CLI does not
+/// look upwards, so the commands then have to name it.
+pub fn subagent_start_text(rtk: bool, root: Option<&str>) -> String {
+    let search = cli_line("search", rtk);
+    let mut outline = cli_line("pack-toc", rtk);
+    let mut search_tail = String::new();
+    if let Some(root) = root {
+        let root = shell_quote(root);
+        outline = outline.replace(" --toc", &format!(" {root} --toc"));
+        search_tail = format!(" {root}");
+    }
     format!(
-        "This project has a context-init knowledge base of its subsystems.\nFind the subsystem for a symbol or topic: {}\nOutline a file with line numbers, then read only the range you need: {} --files <file>",
-        cli_line("search", rtk),
-        cli_line("pack-toc", rtk)
+        "This project has a context-init knowledge base of its subsystems.\nFind the subsystem for a symbol or topic: {search}{search_tail}\nOutline a file with line numbers, then read only the range you need: {outline} --files <file>"
     )
+}
+
+/// A word a POSIX shell reads back as `text`.
+fn shell_quote(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-./".contains(c));
+    if plain {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 #[cfg(test)]
@@ -165,11 +186,11 @@ mod tests {
 
     #[test]
     fn subagent_start_text_is_three_lines() {
-        let text = subagent_start_text(false);
+        let text = subagent_start_text(false, None);
         assert_eq!(text.lines().count(), 3);
         assert!(text.contains(&cli_line("search", false)));
         assert!(text.contains(&cli_line("pack-toc", false)));
         assert!(!text.contains("rtk"));
-        assert!(subagent_start_text(true).contains("rtk context-init search"));
+        assert!(subagent_start_text(true, None).contains("rtk context-init search"));
     }
 }
