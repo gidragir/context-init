@@ -837,7 +837,7 @@ pub struct Config {
     /// Sections this version does not know, skipped by `load` (not serialized).
     #[serde(skip)]
     #[schemars(skip)]
-    pub unknown_sections: Vec<String>,
+    pub unknown_sections: BTreeSet<String>,
 }
 
 /// `[scope]`: which files `init`, `update`, `pack` and `scan` look at, on top of `.gitignore` (D9).
@@ -881,7 +881,7 @@ impl Default for Config {
             hooks: HooksConfig::default(),
             loaded_sources: Vec::new(),
             origins: BTreeMap::new(),
-            unknown_sections: Vec::new(),
+            unknown_sections: BTreeSet::new(),
         }
     }
 }
@@ -1118,17 +1118,15 @@ impl Config {
     }
 
     fn apply_toml_layer(&mut self, toml_content: &str, origin: ConfigOrigin) -> Result<()> {
-        let mut partial: PartialConfig = toml::from_str(toml_content)?;
+        let partial: PartialConfig = toml::from_str(toml_content)?;
         // Projects may pin different versions while sharing one global config, so a section
         // of a newer version must not stop an older one. A lone key is most likely a typo.
-        for (name, value) in std::mem::take(&mut partial.unknown) {
+        for (name, value) in &partial.unknown {
             if !value.is_table() {
                 bail!("unknown field `{name}`");
             }
-            warn_unknown_section(&name);
-            if !self.unknown_sections.contains(&name) {
-                self.unknown_sections.push(name);
-            }
+            warn_unknown_section(name);
+            self.unknown_sections.insert(name.clone());
         }
         self.apply_partial(partial, origin)
     }

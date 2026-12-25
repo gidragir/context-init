@@ -851,7 +851,7 @@
         "pub fn is_binary_available(bin_name: &str) -> bool",
         "pub fn is_binary_available_in_path(bin_name: &str, path_var: Option<&OsStr>) -> bool"
       ],
-      "symbols_digest": "b300c1af35432ced",
+      "symbols_digest": "0ddf2487316fc04c",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -1618,6 +1618,10 @@
           "is_entrypoint": false
         },
         {
+          "path": "docs/superpowers/plans/2026-12-25-search-exact-names.md",
+          "is_entrypoint": false
+        },
+        {
           "path": "docs/superpowers/plans/2026-12-25-shebang-scripts.md",
           "is_entrypoint": false
         },
@@ -2347,6 +2351,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "2c4cb35-dirty"
+    "build": "796ee60"
   }
 }
