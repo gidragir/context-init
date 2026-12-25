@@ -3368,3 +3368,32 @@ fn cli_include_added_later_brings_a_hidden_directory_into_the_base() {
         stdout(&pack)
     );
 }
+
+#[test]
+fn cli_check_reports_a_public_symbol_change_in_a_script_without_extension() {
+    let sb = Sandbox::new("script_drift");
+    sb.write_fixture();
+    let tool = sb.project().join("bin/tool");
+    fs::create_dir_all(sb.project().join("bin")).unwrap();
+    // The card lists only the first symbols, so only the digest sees the last one.
+    let script = |last: &str| {
+        let body: String = (0..40)
+            .map(|i| format!("def task_{i}():\n    return {i}\n"))
+            .collect();
+        format!("#!/usr/bin/env python3\n{body}def {last}():\n    return 1\n")
+    };
+    fs::write(&tool, script("alpha")).unwrap();
+    init_committed(&sb);
+
+    fs::write(&tool, script("beta")).unwrap();
+    assert_drift_in(&sb, "bin");
+
+    let update = sb.run(&["update", ".", "--compact"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert_clean_check(&sb);
+    sb.git_in(&sb.project(), &["add", "-A"]);
+    sb.git_in(&sb.project(), &["commit", "-q", "-m", "change"]);
+    let again = sb.run(&["update", ".", "--compact"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(sb.git_in(&sb.project(), &["status", "--porcelain"]), "");
+}

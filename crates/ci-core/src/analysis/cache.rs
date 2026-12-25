@@ -12,6 +12,7 @@
 //! Disk entries also carry [`CACHE_VERSION`]; any mismatch, a missing or corrupted file is a
 //! plain cache miss.
 
+use crate::analysis::file_kind::{lang_ext, shebang_ext};
 use crate::analysis::scan::{has_binary_extension, header_is_binary};
 use crate::config::StoragePaths;
 use crate::tokens::count_tokens;
@@ -367,6 +368,8 @@ pub struct AnalyzedFileCache {
     run: Mutex<HashMap<String, CachedFileEntry>>,
     contents: Mutex<HashMap<String, Content>>,
     read_counts: Mutex<BTreeMap<String, usize>>,
+    /// Language of each file without an extension, so its header is read once a run.
+    langs: Mutex<HashMap<String, String>>,
     disk: Option<Mutex<DiskMetricsCache>>,
 }
 
@@ -394,8 +397,46 @@ impl AnalyzedFileCache {
             run: Mutex::new(HashMap::new()),
             contents: Mutex::new(HashMap::new()),
             read_counts: Mutex::new(BTreeMap::new()),
+            langs: Mutex::new(HashMap::new()),
             disk: None,
         }
+    }
+
+    /// The extension naming the language of `rel` as [`lang_ext`] has it, empty without one.
+    /// The file system is touched only for a name without an extension, once per file.
+    pub fn lang_ext(&self, rel: &str) -> String {
+        let path = Path::new(rel);
+        if path.extension().is_some() {
+            return lang_ext(path).unwrap_or_default();
+        }
+        if let Some(known) = self.langs.lock().ok().and_then(|l| l.get(rel).cloned()) {
+            return known;
+        }
+        let held = self.contents.lock().ok().and_then(|c| c.get(rel).cloned());
+        let ext = match held {
+            Some(content) => shebang_ext(&content.bytes).map(str::to_string),
+            None => lang_ext(&self.root.join(rel)),
+        }
+        .unwrap_or_default();
+        if let Ok(mut langs) = self.langs.lock() {
+            langs.insert(rel.to_string(), ext.clone());
+        }
+        ext
+    }
+
+    /// Takes over the languages the scope walk already read.
+    pub(crate) fn seed_langs(&self, known: &HashMap<String, String>) {
+        if let Ok(mut langs) = self.langs.lock() {
+            langs.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+    }
+
+    /// Files whose language came from their header, sorted.
+    #[cfg(test)]
+    pub(crate) fn headed(&self) -> Vec<String> {
+        let mut files: Vec<String> = self.langs.lock().unwrap().keys().cloned().collect();
+        files.sort();
+        files
     }
 
     /// Drops the file contents held for the run (the metrics stay).
@@ -634,6 +675,18 @@ mod tests {
     use super::*;
     use crate::tokens::count_tokens;
     use std::fs;
+
+    #[test]
+    fn the_shebang_of_a_file_is_read_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("tool"), "#!/bin/sh\n").unwrap();
+        let cache = AnalyzedFileCache::new(tmp.path());
+        assert_eq!(cache.lang_ext("tool"), "sh");
+        fs::remove_file(tmp.path().join("tool")).unwrap();
+        assert_eq!(cache.lang_ext("tool"), "sh");
+        assert_eq!(cache.lang_ext("gone.rs"), "rs");
+        assert_eq!(cache.headed(), ["tool"]);
+    }
 
     #[test]
     fn disk_metrics_cache_lives_outside_repo_and_invalidates_on_content_change() {

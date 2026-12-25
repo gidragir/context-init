@@ -203,6 +203,7 @@ pub fn scan_project_with(
 
     let mut scanned_files: Vec<ScannedFile> = Vec::new();
     let cache = crate::analysis::cache::AnalyzedFileCache::new(root);
+    cache.seed_langs(filter.shebangs());
     let file_sizes: Vec<usize> = filter
         .files()
         .iter()
@@ -232,7 +233,9 @@ pub fn scan_project_with(
             }
         };
 
-        let ext = canonical_file_ext(rel).unwrap_or_else(|| "none".to_string());
+        let ext = canonical_file_ext(rel)
+            .or_else(|| Some(cache.lang_ext(rel)).filter(|e| !e.is_empty()))
+            .unwrap_or_else(|| "none".to_string());
         let top_dir = rel.split_once('/').map_or(".", |(d, _)| d).to_string();
 
         let t_top = dirs_depth1.entry(top_dir).or_default();
@@ -578,6 +581,22 @@ mod tests {
         assert_eq!(inst.tokens, 0);
         let src = report.directories.iter().find(|d| d.name == "src").unwrap();
         assert!(src.tokens > 500);
+    }
+
+    #[test]
+    fn scan_counts_a_script_in_the_row_of_its_language() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("tool"), "#!/usr/bin/env python3\nx = 1\n").unwrap();
+        std::fs::write(root.join("LICENSE"), "MIT\n").unwrap();
+        let report = scan_project(root, &ScopeConfig::default()).unwrap();
+        let rows: Vec<(&str, usize)> = report
+            .extensions
+            .iter()
+            .map(|s| (s.name.as_str(), s.files))
+            .collect();
+        assert_eq!(rows, [("py", 1), ("none", 1)]);
+        assert_eq!(report.suggested_scope.extensions, ["py"]);
     }
 
     #[test]
