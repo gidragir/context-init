@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1](https://github.com/gidragir/context-init/compare/v0.10.0...v0.10.1) - 2026-12-25
+
+### Fixed
+
+- *(hook)* stop granting permission from pre-tool-use ([#109](https://github.com/gidragir/context-init/pull/109))
+
 ## [0.10.0](https://github.com/gidragir/context-init/compare/v0.9.0...v0.10.0) - 2026-12-25
 
 ### Added
