@@ -40,7 +40,7 @@ use crate::pipeline::{self, PipelineOptions};
 
 use crate::pagination::{
     compute_query_hash, count_tokens, decode_cursor, paginate_content, paginate_content_with,
-    PaginatedOutput, PaginationMeta,
+    paginate_lines, PaginatedOutput, PaginationMeta,
 };
 use crate::tools::*;
 
@@ -1055,16 +1055,26 @@ impl ContextHandler {
         router: &RoleRouter,
         tel: &TelemetryScope,
     ) -> Result<String> {
-        Self::search_top_k(project, query, cursor, router, DEFAULT_SEARCH_TOP_K, tel)
+        Self::search_top_k(
+            project,
+            query,
+            cursor,
+            router,
+            DEFAULT_SEARCH_TOP_K,
+            false,
+            tel,
+        )
     }
 
-    /// [`ContextHandler::search`] with an explicit result count.
+    /// [`ContextHandler::search`] with an explicit result count. `compact` changes the rendering
+    /// only: one `id<TAB>score<TAB>path:line,...` line per hit, `-` for a missing value.
     pub fn search_top_k(
         project: &ResolvedProject,
         query: &str,
         cursor: Option<&str>,
         router: &RoleRouter,
         top_k: usize,
+        compact: bool,
         tel: &TelemetryScope,
     ) -> Result<String> {
         let index = project.load_l0_index()?;
@@ -1107,6 +1117,29 @@ impl ContextHandler {
         };
         let chain = &project.config.roles.search;
         let llm_enabled = !(chain.len() == 1 && chain[0].trim().eq_ignore_ascii_case(ROLE_NONE));
+        let render_compact = |hits: &[SearchHit]| -> String {
+            if hits.is_empty() {
+                return "no matches".to_string();
+            }
+            let lines: Vec<String> = hits
+                .iter()
+                .map(|h| {
+                    // A hit known from its declarations alone has no BM25 score.
+                    let score = if h.score > 0.0 {
+                        format!("{:.2}", h.score)
+                    } else {
+                        "-".to_string()
+                    };
+                    let at = if h.declared_in.is_empty() {
+                        "-".to_string()
+                    } else {
+                        h.declared_in.join(",")
+                    };
+                    format!("{}\t{score}\t{at}", h.subsystem_id)
+                })
+                .collect();
+            lines.join("\n")
+        };
         // Rerank only when the whole result is a single page: a model may order differently
         // per call, which would duplicate or skip results across pages.
         if llm_enabled
@@ -1122,8 +1155,12 @@ impl ContextHandler {
                 });
             }
         }
-        let out = render(&hits);
-        let paginated = paginate_content(&out, cursor, budget, false);
+        // The rerank above is decided on the Markdown in both forms, so their order agrees.
+        let paginated = if compact {
+            paginate_lines(&render_compact(&hits), cursor, budget)
+        } else {
+            paginate_content(&render(&hits), cursor, budget, false)
+        };
         if tel.is_active() {
             let ids: Vec<&str> = hits.iter().map(|h| h.subsystem_id.as_str()).collect();
             let source = project_source_tokens(project, &index, &ids);

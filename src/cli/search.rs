@@ -36,6 +36,7 @@ pub fn run(global: &GlobalArgs, args: &SearchArgs) -> Result<ExitCode> {
             args.cursor.as_deref(),
             &router,
             args.top_k,
+            global.compact,
             &telemetry_scope(&project)
         )?
     );

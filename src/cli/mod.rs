@@ -79,7 +79,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
-    /// One-line machine-readable output (no banners or colors)
+    /// Short machine-readable output for `init`, `update`, `check`, `subsystems`, `search` and `migrate`; other commands print as usual, without colors
     #[arg(long, global = true)]
     pub compact: bool,
 }
