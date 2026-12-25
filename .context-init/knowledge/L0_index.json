@@ -46,7 +46,6 @@
         "crates/ci-core/Cargo.toml",
         "crates/ci-core/build.rs",
         "crates/ci-core/fingerprint.rs",
-        "crates/ci-core/src/guidance.rs",
         "crates/ci-core/src/lib.rs",
         "crates/ci-core/src/tokens.rs"
       ],
@@ -64,10 +63,6 @@
           "is_entrypoint": false
         },
         {
-          "path": "crates/ci-core/src/guidance.rs",
-          "is_entrypoint": false
-        },
-        {
           "path": "crates/ci-core/src/lib.rs",
           "is_entrypoint": true
         },
@@ -81,14 +76,9 @@
         "pub const BUILD: &str",
         "pub fn crate_info() -> &'static str",
         "pub(crate) fn sources_fingerprint(dir: &Path) -> io :: Result<String>",
-        "pub struct CommandDoc",
-        "pub const COMMANDS: &[CommandDoc]",
-        "pub fn command(name: &str) -> &'static CommandDoc",
-        "pub fn cli_line(name: &str, rtk: bool) -> String",
-        "pub fn knowledge_deny_text(rtk: bool) -> String",
-        "pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> String"
+        "pub fn count_tokens(text: &str) -> usize"
       ],
-      "symbols_digest": "437a683447cb8f1d",
+      "symbols_digest": "8290d66954d9af5d",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -898,6 +888,41 @@
         "pub fn main_checkout_dir_name(repo_root: &Path) -> Option<String>"
       ],
       "symbols_digest": "5192d75a6af8fd36",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core",
+      "summary_source": "heuristic"
+    },
+    {
+      "id": "crates_ci-core_guidance",
+      "name": "Ci Core Guidance",
+      "summary": "Модуль-файл `crates/ci-core/src/guidance.rs`",
+      "l1_path": "subsystems/crates_ci-core_guidance.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_guidance"
+      ],
+      "key_files": [
+        "crates/ci-core/src/guidance.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/guidance.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct CommandDoc",
+        "pub const COMMANDS: &[CommandDoc]",
+        "pub fn command(name: &str) -> &'static CommandDoc",
+        "pub fn cli_line(name: &str, rtk: bool) -> String",
+        "pub fn knowledge_deny_text(rtk: bool) -> String",
+        "pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> String",
+        "pub fn subagent_start_text(rtk: bool) -> String",
+        "pub fn render_rule(rtk: bool) -> String",
+        "pub fn server_instructions() -> String",
+        "pub fn agents_section(map_pointer: &str) -> String"
+      ],
+      "symbols_digest": "838b988f77b0df17",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2079,7 +2104,6 @@
         "src/cli/setup/merge.rs",
         "src/cli/setup/mod.rs",
         "src/cli/setup/remove.rs",
-        "src/cli/setup/rule_template.md",
         "src/cli/setup/rules.rs"
       ],
       "files": [
@@ -2100,10 +2124,6 @@
           "is_entrypoint": false
         },
         {
-          "path": "src/cli/setup/rule_template.md",
-          "is_entrypoint": false
-        },
-        {
           "path": "src/cli/setup/rules.rs",
           "is_entrypoint": false
         }
@@ -2120,7 +2140,7 @@
         "pub enum ConfigFormat",
         "pub enum RuleTarget"
       ],
-      "symbols_digest": "5cfc4da71ae8699a",
+      "symbols_digest": "05f0d9cc41e2b844",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -2218,6 +2238,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "f1d088b-dirty"
+    "build": "26c647d-dirty"
   }
 }

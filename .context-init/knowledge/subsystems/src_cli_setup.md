@@ -2,15 +2,15 @@
 directory: src/cli/setup
 source:
   kind: git
-  blob_sha: baa4629f692a1cfdbd097c79560e801aa0c5e2baf716349045da09597a867333
-  commit_sha: f1d088be8080d5668aeefc80e5de0f4c991458b3
+  blob_sha: 694484cca2b96302de46e6ca4c717b3bbcf01a43629b39c32b2eda3a6f6c9631
+  commit_sha: 26c647dec014fc4b9858920bccd8b965162d092c
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 6
-  sampled_entries: 6
+  total_entries: 5
+  sampled_entries: 5
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -30,7 +30,6 @@ freshness:
 | `src/cli/setup/merge.rs` | Исходный код |
 | `src/cli/setup/mod.rs` | ⭐ Точка входа |
 | `src/cli/setup/remove.rs` | Исходный код |
-| `src/cli/setup/rule_template.md` | Исходный код |
 | `src/cli/setup/rules.rs` | Исходный код |
 
 ## 🔑 Ключевой контракт и экспорты

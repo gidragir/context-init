@@ -104,6 +104,83 @@ pub fn subagent_start_text(rtk: bool) -> String {
     )
 }
 
+/// The block `setup` writes into the rules file of an agent without a plugin.
+pub fn render_rule(rtk: bool) -> String {
+    let mcp: String = COMMANDS
+        .iter()
+        .filter_map(|doc| Some((doc.mcp?, doc.purpose_en)))
+        .map(|(call, purpose)| format!("- `{call}` — {purpose}.\n"))
+        .collect();
+    let cli: String = [
+        "search",
+        "pack-toc",
+        "pack-files",
+        "pack-compress",
+        "graph",
+        "check",
+    ]
+    .into_iter()
+    .map(|name| {
+        format!(
+            "- `{}` — {}.\n",
+            cli_line(name, rtk),
+            command(name).purpose_en
+        )
+    })
+    .collect();
+    format!(
+        "## context-init knowledge base\n\n\
+This project is indexed by context-init (L0-L2). Use it before reading source files broadly.\n\
+Always pass `\"path\": \"<repo_root>\"`.\n\n\
+### Main session (MCP)\n\n\
+{mcp}\n\
+Reply ends with `truncated: true`? Repeat with `\"cursor\":\"<next_cursor>\"` or narrow `files`. On drift run `context_update`.\n\n\
+### Subagents and scripts (CLI)\n\n\
+{cli}\
+For a known string, `rg` is faster.\n"
+    )
+}
+
+/// The usage protocol the MCP server advertises.
+pub fn server_instructions() -> String {
+    let call = |name: &str| command(name).mcp.unwrap_or_default();
+    format!(
+        "context-init: navigate the project via its L0-L2 knowledge base instead of reading files broadly. \
+Always pass \"path\": \"<repo_root>\". \
+Route: {} -> {} -> {}. \
+To find a symbol: {}. Compressed code: {}. style=\"compact\" (default) is the densest. \
+If a reply ends with truncated: true, repeat the same call with \"cursor\": \"<next_cursor>\" or narrow it with files=[...]. \
+Before finishing run {}; on drift run context_update.",
+        call("subsystems"),
+        call("pack-toc"),
+        call("pack-files"),
+        call("search"),
+        call("pack-compress"),
+        call("check"),
+    )
+}
+
+/// The protocol part of the generated `AGENTS.md` section. The file is
+/// committed, so nothing in it may depend on the machine that wrote it.
+pub fn agents_section(map_pointer: &str) -> String {
+    let pack = command("pack-compress").cli;
+    let check = command("check").cli;
+    let graph = command("graph").cli;
+    format!(
+        "### ⚡ MCP-First Protocol (context-init)\n\n\
+Во все вызовы передавайте `\"path\": \"<repo_root>\"`.\n\n\
+1. `context_get_subsystems` — карта подсистем проекта (L0).\n\
+2. `context_get_subsystem(subsystem_id)` — компактная L1-карточка подсистемы.\n\
+3. `context_pack(subsystem_id, mode=\"toc\")` — символы со строками; `context_pack(subsystem_id, compress=true)` — AST-сжатый код (`style=\"compact\"` по умолчанию).\n\
+4. `context_pack(subsystem_id, files=[\"<file>\"], compress=false)` — точный код нужных файлов.\n\
+5. `context_check` — проверка архитектурного дрейфа перед сдачей задачи.\n\n\
+Ответ с `truncated: true` — повторите вызов с `cursor` из футера или сузьте `files`.\n\n\
+Без доступа к MCP (субагенты, скрипты): `{pack}` (`--toc`, `--files <f> --no-compress`, `--cursor \"cur_...\"`) и `{check}`. Кто вызывает функцию Rust и что затронет её правка: `{graph}` (`--mode impact`), а не `rg`.\n\n\
+### 📦 Подсистемы\n\n\
+Перечень подсистем здесь не дублируется: {map_pointer}.\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +248,50 @@ mod tests {
         assert!(text.contains(&cli_line("pack-toc", false)));
         assert!(!text.contains("rtk"));
         assert!(subagent_start_text(true).contains("rtk context-init search"));
+    }
+
+    #[test]
+    fn rule_block_is_short_and_lists_the_commands() {
+        for rtk in [false, true] {
+            let rule = render_rule(rtk);
+            assert!(
+                rule.lines().count() <= 25,
+                "{}:\n{rule}",
+                rule.lines().count()
+            );
+            for name in ["search", "pack-toc", "pack-files", "graph"] {
+                assert!(rule.contains(&cli_line(name, rtk)), "{name}:\n{rule}");
+            }
+            for doc in COMMANDS {
+                assert!(rule.contains(doc.mcp.unwrap_or(doc.cli)), "{}", doc.name);
+            }
+            assert_eq!(rule.contains("rtk "), rtk, "{rule}");
+            assert!(rule.contains("Subagents and scripts"), "{rule}");
+        }
+    }
+
+    #[test]
+    fn server_instructions_carry_every_mcp_call() {
+        let text = server_instructions();
+        for call in COMMANDS.iter().filter_map(|doc| doc.mcp) {
+            assert!(text.contains(call), "missing {call}: {text}");
+        }
+        assert!(!text.contains("rtk"), "{text}");
+        assert!(text.len() <= 4096, "{}", text.len());
+        assert!(text.contains("cursor") && text.contains("context_update"));
+    }
+
+    #[test]
+    fn agents_md_protocol_never_names_a_host_tool() {
+        let text = agents_section("`context_get_subsystems` (MCP)");
+        assert!(!text.contains("rtk"), "{text}");
+        assert!(text.starts_with("### ⚡ MCP-First Protocol (context-init)\n"));
+        assert!(
+            text.ends_with("`context_get_subsystems` (MCP).\n"),
+            "{text}"
+        );
+        for name in ["pack-compress", "check", "graph"] {
+            assert!(text.contains(command(name).cli), "{name}: {text}");
+        }
     }
 }

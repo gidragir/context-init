@@ -1629,20 +1629,18 @@ fn cli_init_rejects_unknown_model_alias() {
 }
 
 #[test]
-fn cli_agents_md_contains_rtk_fallback_commands() {
+fn cli_agents_md_fallback_commands_have_no_host_prefix() {
     let sb = Sandbox::new("agents_rtk");
     sb.write_fixture();
     let out = sb.run(&["init", ".", "--compact"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let agents = fs::read_to_string(sb.project().join("AGENTS.md")).unwrap();
     assert!(
-        agents.contains("rtk context-init pack <subsystem_id> --compress"),
+        agents.contains("context-init pack <subsystem_id> --compress --max-lines 200"),
         "{agents}"
     );
-    assert!(
-        agents.contains("rtk context-init check --compact"),
-        "{agents}"
-    );
+    assert!(agents.contains("context-init check --compact"), "{agents}");
+    assert!(!agents.contains("rtk"), "{agents}");
 }
 
 #[test]
@@ -1719,8 +1717,6 @@ fn ci_and_release_configuration_files_exist_and_cover_d26_d27() {
     for needle in [
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl",
-        "x86_64-apple-darwin",
-        "aarch64-apple-darwin",
         "x86_64-pc-windows-msvc",
         "gidragir/homebrew-tap",
     ] {

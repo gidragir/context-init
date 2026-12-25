@@ -11,12 +11,13 @@ use colored::Colorize;
 use std::path::Path;
 use std::process::ExitCode;
 
+use ci_core::guidance::render_rule;
 use ci_core::storage::now_rfc3339;
 
 use harness::{is_installed, server_entry, spec, ConfigFormat, Harness, HomeDirs, RuleTarget};
 use merge::{merge_json, merge_toml, PlannedWrite};
 use remove::{plan_remove, RemovePlan};
-use rules::{render_rule, upsert_marked_block};
+use rules::upsert_marked_block;
 
 #[derive(Args, Debug, Clone)]
 pub struct SetupArgs {
