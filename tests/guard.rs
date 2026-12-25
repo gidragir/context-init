@@ -431,3 +431,117 @@ fn guard_command_runs_after_a_cd() {
     let elsewhere = sb.project().join("src/api");
     assert!(run_offered(&sb, &elsewhere, &text).contains("big_symbol"));
 }
+
+fn filled(head: &str, filler: &str) -> String {
+    format!("{head}{}", filler.repeat(250))
+}
+
+/// A project whose subsystem `src_api` lists every one of `files`.
+fn project_with(tag: &str, guard: &str, files: &[(&str, String)]) -> Sandbox {
+    let sb = project(tag, guard);
+    for (name, content) in files {
+        fs::write(sb.project().join("src/api").join(name), content).unwrap();
+    }
+    let init = sb.run(&["init", ".", "--compact", "--force"]);
+    assert!(init.status.success(), "{}{}", stdout(&init), stderr(&init));
+    sb
+}
+
+/// What `pack --toc` prints for one file of `src_api`; it fails for an unlisted one.
+fn toc(sb: &Sandbox, file: &str) -> String {
+    let path = format!("src/api/{file}");
+    let out = sb.run(&["pack", "src_api", "--toc", "--files", &path]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    stdout(&out)
+}
+
+#[test]
+fn guard_answers_for_shell_and_sql_files_with_an_outline() {
+    let shell = filled("#!/bin/sh\nrun_all() {\n  :\n}\n", "# x\n");
+    let sql = filled("CREATE TABLE users (id int);\n", "-- x\n");
+    let files = [
+        ("run.sh", shell.clone(), "run_all"),
+        ("run.bash", shell.clone(), "run_all"),
+        ("run.zsh", shell, "run_all"),
+        ("schema.sql", sql, "CREATE TABLE users"),
+    ];
+    let written: Vec<(&str, String)> = files.iter().map(|f| (f.0, f.1.clone())).collect();
+    for mode in ["deny", "hint"] {
+        let sb = project_with(&format!("guard_script_{mode}"), mode, &written);
+        for (name, _, symbol) in &files {
+            assert!(toc(&sb, name).contains(symbol), "{name}");
+            let path = format!("src/api/{name}");
+            let cat = format!("cat {path}");
+            for harness in ["claude", "agy"] {
+                let expected = match (mode, harness) {
+                    ("deny", _) => Some("deny"),
+                    (_, "claude") => Some("hint"),
+                    _ => None,
+                };
+                for call in [Call::Read(&path), Call::Shell(&cat)] {
+                    let got = run(&sb, harness, &call);
+                    assert_eq!(
+                        got.as_ref().map(|g| g.0),
+                        expected,
+                        "{mode} {harness} {name} {got:?}"
+                    );
+                    if let Some((_, text)) = got {
+                        assert!(text.contains(&format!("--toc --files {path}")), "{text}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn guard_is_silent_for_documentation_and_data_files() {
+    let files = [
+        ("doc.md", filled("# Title\n", "text\n"), "# Title"),
+        ("data.toml", filled("[table]\n", "a = 1\n"), "[table]"),
+        ("data.yaml", filled("key: 1\n", "# x\n"), "key:"),
+        ("data.yml", filled("key: 1\n", "# x\n"), "key:"),
+        ("data.json", filled("{\n  \"key\": 1\n}\n", "\n"), "\"key\""),
+    ];
+    let written: Vec<(&str, String)> = files.iter().map(|f| (f.0, f.1.clone())).collect();
+    let sb = project_with("guard_data", "deny", &written);
+    for (name, _, heading) in &files {
+        assert!(toc(&sb, name).contains(heading), "{name}");
+        let path = format!("src/api/{name}");
+        let cat = format!("cat {path}");
+        for harness in ["claude", "agy"] {
+            for call in [Call::Read(&path), Call::Shell(&cat)] {
+                assert_eq!(run(&sb, harness, &call), None, "{harness} {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn guard_is_silent_for_files_without_an_outline() {
+    let files = [
+        ("plain.sh", filled("#!/bin/sh\n", "echo x\n")),
+        ("plain.sql", filled("SELECT 1;\n", "SELECT 2;\n")),
+        ("empty.rs", filled("", "// x\n")),
+        ("notes.txt", filled("run() {\n", "text\n")),
+    ];
+    let sb = project_with("guard_no_outline", "deny", &files);
+    // Latin-1: there are functions, but the file cannot be read as text.
+    let mut latin = b"run() {\n}\n# \xe9\n".to_vec();
+    latin.extend(b"# x\n".repeat(250));
+    fs::write(sb.project().join("src/api/plain.sh"), latin).unwrap();
+    for name in ["plain.sh", "plain.sql", "empty.rs", "notes.txt"] {
+        let path = format!("src/api/{name}");
+        for harness in ["claude", "agy"] {
+            let call = Call::Read(&path);
+            assert_eq!(run(&sb, harness, &call), None, "{harness} {name}");
+        }
+    }
+    // Valid text this time, but no functions: still silent.
+    fs::write(
+        sb.project().join("src/api/plain.sh"),
+        filled("#!/bin/sh\n", "echo x\n"),
+    )
+    .unwrap();
+    assert_eq!(run(&sb, "claude", &Call::Read("src/api/plain.sh")), None);
+}

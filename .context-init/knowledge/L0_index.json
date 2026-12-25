@@ -688,7 +688,7 @@
         "pub(crate) fn names_path(literal: &str, path: &str) -> bool",
         "pub fn validate_file_patterns(patterns: &[String]) -> Result<()>"
       ],
-      "symbols_digest": "3456d9b0009d6d8f",
+      "symbols_digest": "d0070e9a10a6e349",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_analysis",
       "summary_source": "heuristic"

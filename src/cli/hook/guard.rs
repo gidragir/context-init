@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ci_core::analysis::lang::adapter_for_path;
+use ci_core::analysis::pack::has_code_outline;
 use ci_core::config::{is_rtk_available, CliOverrides, Config, GuardMode};
 use ci_core::guidance::{knowledge_deny_text, large_file_text, outline_command};
 use ci_core::storage::validate_subsystem_id;
@@ -212,12 +212,15 @@ fn read(
     access.covered = listed.is_some();
     // An unlisted file gets no answer, so it is not read just to be counted.
     if whole && !target.knowledge && listed.is_some() {
-        access.lines = count_lines(&target.path);
-        if let (Some(id), Some(rel), Some(lines)) = (listed, &target.rel, access.lines) {
-            // A file no adapter reads has an empty outline: refusing it leads nowhere.
-            let large = adapter_for_path(&target.path).is_some();
-            if let Some((mode, min_lines)) = mode_for(event.agent, &kb.root).filter(|_| large) {
-                if lines > min_lines && mode != GuardMode::Off {
+        let content = read_bounded(&target.path);
+        access.lines = content.as_deref().map(count_lines);
+        if let (Some(id), Some(rel), Some(content), Some(lines)) =
+            (listed, &target.rel, content, access.lines)
+        {
+            if let Some((mode, min_lines)) = mode_for(event.agent, &kb.root) {
+                // Refusing a file with an empty outline leads nowhere.
+                if lines > min_lines && mode != GuardMode::Off && has_outline(&target.path, content)
+                {
                     // After a `cd` the shell may stay where the file was read.
                     let elsewhere =
                         !same_dir(event.cwd.as_deref(), &kb.root) || !same_dir(cwd, &kb.root);
@@ -306,15 +309,25 @@ fn same_dir(dir: Option<&Path>, root: &Path) -> bool {
     })
 }
 
-const MAX_COUNTED_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 
-fn count_lines(path: &Path) -> Option<usize> {
+fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     // Special files would block the hook or never end, huge ones outlast its timeout.
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_COUNTED_BYTES {
+    if !meta.is_file() || meta.len() > MAX_READ_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    std::fs::read(path).ok()
+}
+
+fn count_lines(bytes: &[u8]) -> usize {
     let newlines = bytes.iter().filter(|b| **b == b'\n').count();
-    Some(newlines + usize::from(bytes.last().is_some_and(|b| *b != b'\n')))
+    newlines + usize::from(bytes.last().is_some_and(|b| *b != b'\n'))
+}
+
+fn has_outline(path: &Path, content: Vec<u8>) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .zip(String::from_utf8(content).ok())
+        .is_some_and(|(ext, text)| has_code_outline(&text, ext))
 }
