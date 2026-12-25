@@ -75,8 +75,6 @@ pub enum ConfigFormat {
 /// Where the short usage rule for agents goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleTarget {
-    /// A whole skill file owned by context-init.
-    SkillFile(PathBuf),
     /// A marker-delimited block inside a shared rules file.
     MarkedBlock(PathBuf),
     /// No rules file: print the text for the user to paste (Cursor keeps rules in its UI).
@@ -100,7 +98,7 @@ pub fn spec(h: Harness, dirs: &HomeDirs) -> HarnessSpec {
         Harness::ClaudeCode => (
             home.join(".claude.json"),
             ConfigFormat::Json,
-            RuleTarget::SkillFile(home.join(".claude/skills/context-init/SKILL.md")),
+            RuleTarget::None,
         ),
         Harness::ClaudeDesktop => {
             let base = if cfg!(target_os = "macos") {
@@ -204,7 +202,7 @@ mod tests {
         ));
         assert!(matches!(
             spec(Harness::ClaudeCode, &d).rule,
-            RuleTarget::SkillFile(ref p) if p == Path::new("/h/.claude/skills/context-init/SKILL.md")
+            RuleTarget::None
         ));
         assert!(matches!(
             spec(Harness::Cursor, &d).rule,

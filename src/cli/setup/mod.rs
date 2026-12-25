@@ -2,6 +2,7 @@
 
 pub mod harness;
 pub mod merge;
+pub mod remove;
 pub mod rules;
 
 use anyhow::{Context, Result};
@@ -14,7 +15,8 @@ use ci_core::storage::now_rfc3339;
 
 use harness::{is_installed, server_entry, spec, ConfigFormat, Harness, HomeDirs, RuleTarget};
 use merge::{merge_json, merge_toml, PlannedWrite};
-use rules::{render_rule, skill_file, upsert_marked_block};
+use remove::{plan_remove, RemovePlan};
+use rules::{render_rule, upsert_marked_block};
 
 #[derive(Args, Debug, Clone)]
 pub struct SetupArgs {
@@ -25,6 +27,9 @@ pub struct SetupArgs {
     /// Apply the changes (default: print the planned diff only)
     #[arg(long)]
     pub write: bool,
+    /// Remove what an earlier `setup` wrote, instead of registering
+    #[arg(long)]
+    pub remove: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +57,8 @@ fn parse_target(s: &str) -> Result<SetupTarget, String> {
 pub struct SetupPlan {
     pub harness: Harness,
     pub writes: Vec<PlannedWrite>,
+    /// Commands that install the plugin, for a harness that has one.
+    pub plugin_commands: &'static [&'static str],
     /// Rule text to show the user when the harness keeps rules outside files.
     pub print_rule: Option<String>,
 }
@@ -71,6 +78,15 @@ pub fn plan_setup_with_rtk(
     exe: &Path,
     rtk: bool,
 ) -> Result<SetupPlan> {
+    let plugin_commands = plugin_commands(h);
+    if !plugin_commands.is_empty() {
+        return Ok(SetupPlan {
+            harness: h,
+            writes: Vec::new(),
+            plugin_commands,
+            print_rule: None,
+        });
+    }
     let spec = spec(h, dirs);
     let existing = std::fs::read_to_string(&spec.mcp_file).ok();
     let merged = match spec.format {
@@ -82,7 +98,6 @@ pub fn plan_setup_with_rtk(
     let mut print_rule = None;
     let rule_text = render_rule(rtk);
     match spec.rule {
-        RuleTarget::SkillFile(path) => writes.push(PlannedWrite::new(path, skill_file(rtk))?),
         RuleTarget::MarkedBlock(path) => {
             let current = std::fs::read_to_string(&path).ok();
             let updated = upsert_marked_block(current.as_deref(), &rule_text);
@@ -94,8 +109,23 @@ pub fn plan_setup_with_rtk(
     Ok(SetupPlan {
         harness: h,
         writes,
+        plugin_commands,
         print_rule,
     })
+}
+
+/// How to install the plugin, which replaces `setup` for these two agents.
+fn plugin_commands(h: Harness) -> &'static [&'static str] {
+    match h {
+        Harness::ClaudeCode => &[
+            "claude plugin marketplace add gidragir/context-init",
+            "claude plugin install context-init@context-init",
+        ],
+        Harness::Antigravity => &[
+            "git clone https://github.com/gidragir/context-init ~/.gemini/config/plugins/context-init",
+        ],
+        _ => &[],
+    }
 }
 
 /// `YYYYMMDD-HHMMSS` (UTC) for backup names.
@@ -127,6 +157,10 @@ pub fn run(args: &SetupArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if args.remove {
+        return run_remove(harnesses, &dirs, args.write);
+    }
+
     // Plan every harness in memory first: an invalid config aborts before any write (M4).
     let plans: Vec<SetupPlan> = harnesses
         .into_iter()
@@ -154,6 +188,22 @@ pub fn run(args: &SetupArgs) -> Result<ExitCode> {
                 print!("{}", w.unified_diff());
             }
         }
+        if !plan.plugin_commands.is_empty() {
+            println!("   Install the plugin instead; `setup` writes nothing for it:");
+            for command in plan.plugin_commands {
+                println!("      {command}");
+            }
+            println!(
+                "   To remove an earlier installation: context-init setup {} --remove --write",
+                plan.harness.name()
+            );
+        }
+        if plan.harness == Harness::GeminiCli {
+            println!(
+                "   {} ~/.gemini/GEMINI.md is also read by Antigravity.",
+                "warning:".yellow()
+            );
+        }
         if let Some(rule) = &plan.print_rule {
             println!(
                 "   Paste into {} → Settings → Rules → User Rules:\n{rule}",
@@ -162,6 +212,50 @@ pub fn run(args: &SetupArgs) -> Result<ExitCode> {
         }
     }
     if !args.write {
+        println!("\nDry run: nothing was written. Re-run with --write to apply (originals are backed up).");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_remove(harnesses: Vec<Harness>, dirs: &HomeDirs, write: bool) -> Result<ExitCode> {
+    // As with setup, everything is planned before anything is written.
+    let plans: Vec<RemovePlan> = harnesses
+        .into_iter()
+        .map(|h| plan_remove(h, dirs))
+        .collect::<Result<_>>()?;
+
+    let stamp = backup_stamp();
+    for plan in plans {
+        println!("{} {}", "==>".cyan().bold(), plan.harness.name().bold());
+        if plan.writes.is_empty() && plan.deletes.is_empty() && plan.skipped.is_empty() {
+            println!("   nothing to remove");
+        }
+        for w in &plan.writes {
+            if !write {
+                print!("{}", w.unified_diff());
+            } else if let Some(backup) = w.apply(&stamp)? {
+                println!(
+                    "   updated: {} (backup: {})",
+                    w.path.display(),
+                    backup.display()
+                );
+            }
+        }
+        for path in &plan.deletes {
+            if write {
+                let backup = format!("{}.bak.{stamp}", path.display());
+                std::fs::rename(path, &backup)
+                    .with_context(|| format!("Failed to move {path:?} to {backup}"))?;
+                println!("   delete: {} (backup: {backup})", path.display());
+            } else {
+                println!("   delete: {}", path.display());
+            }
+        }
+        for (path, why) in &plan.skipped {
+            println!("   kept: {} ({why})", path.display());
+        }
+    }
+    if !write {
         println!("\nDry run: nothing was written. Re-run with --write to apply (originals are backed up).");
     }
     Ok(ExitCode::SUCCESS)

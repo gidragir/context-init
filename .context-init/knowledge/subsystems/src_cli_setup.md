@@ -2,15 +2,15 @@
 directory: src/cli/setup
 source:
   kind: git
-  blob_sha: 4c308dfeb0ce9d20f6be8fb274f77a2bba9d04740e4beb1e546a392e3517e4e9
-  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
+  blob_sha: baa4629f692a1cfdbd097c79560e801aa0c5e2baf716349045da09597a867333
+  commit_sha: f1d088be8080d5668aeefc80e5de0f4c991458b3
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 5
-  sampled_entries: 5
+  total_entries: 6
+  sampled_entries: 6
   unsampled_entries: 0
   pending_child_changes: 0
 ---
@@ -29,6 +29,7 @@ freshness:
 | `src/cli/setup/harness.rs` | Исходный код |
 | `src/cli/setup/merge.rs` | Исходный код |
 | `src/cli/setup/mod.rs` | ⭐ Точка входа |
+| `src/cli/setup/remove.rs` | Исходный код |
 | `src/cli/setup/rule_template.md` | Исходный код |
 | `src/cli/setup/rules.rs` | Исходный код |
 

@@ -25,14 +25,6 @@ pub fn upsert_marked_block(existing: Option<&str>, body: &str) -> String {
     }
 }
 
-/// Claude Code skill wrapping the rule.
-pub fn skill_file(rtk: bool) -> String {
-    format!(
-        "---\nname: context-init\ndescription: Navigate this project through the context-init knowledge base (subsystem map, cards, compressed code) instead of reading source files broadly.\n---\n\n{}",
-        render_rule(rtk)
-    )
-}
-
 /// Renders the rule template, replacing `{rtk}` with `"rtk "` when `rtk` is true, or `""` when false.
 pub fn render_rule(rtk: bool) -> String {
     let prefix = if rtk { "rtk " } else { "" };

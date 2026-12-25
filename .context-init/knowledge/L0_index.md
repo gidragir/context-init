@@ -80,6 +80,7 @@ rtk cargo run
 | **Cli Pack** | Модуль-файл `src/cli/pack.rs` | `-` | [subsystems/src_cli_pack.md](subsystems/src_cli_pack.md) |
 | **Cli Setup** | Подсистема `src/cli/setup` с ключевыми точками входа: src/cli/setup/mod.rs | `src/cli/setup/mod.rs` | [subsystems/src_cli_setup.md](subsystems/src_cli_setup.md) |
 | **Тесты** | Модуль тестирования для CLI-утилиты на Rust, включающий файлы tests/cli.rs, tests/kb_stability.rs и tests/regression_benchmark.rs. Эти тесты обеспечивают проверку функциональности и стабильности утилиты. | `-` | [subsystems/tests.md](subsystems/tests.md) |
+| **Tests Fixtures** | Тесты для `tests` | `-` | [subsystems/tests_fixtures.md](subsystems/tests_fixtures.md) |
 | **Tests Support** | Тесты для `tests` | `tests/support/mod.rs` | [subsystems/tests_support.md](subsystems/tests_support.md) |
 
 ## 📋 Инварианты и правила проекта

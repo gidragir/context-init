@@ -2078,6 +2078,7 @@
         "src/cli/setup/harness.rs",
         "src/cli/setup/merge.rs",
         "src/cli/setup/mod.rs",
+        "src/cli/setup/remove.rs",
         "src/cli/setup/rule_template.md",
         "src/cli/setup/rules.rs"
       ],
@@ -2093,6 +2094,10 @@
         {
           "path": "src/cli/setup/mod.rs",
           "is_entrypoint": true
+        },
+        {
+          "path": "src/cli/setup/remove.rs",
+          "is_entrypoint": false
         },
         {
           "path": "src/cli/setup/rule_template.md",
@@ -2115,7 +2120,7 @@
         "pub enum ConfigFormat",
         "pub enum RuleTarget"
       ],
-      "symbols_digest": "12dcd62a90d0cb22",
+      "symbols_digest": "5cfc4da71ae8699a",
       "parent": "src_cli",
       "summary_source": "heuristic"
     },
@@ -2158,6 +2163,28 @@
       "needs_review": true
     },
     {
+      "id": "tests_fixtures",
+      "name": "Tests Fixtures",
+      "summary": "Тесты для `tests`",
+      "l1_path": "subsystems/tests_fixtures.md",
+      "tags": [
+        "Rust (Cargo)",
+        "tests",
+        "tests_fixtures"
+      ],
+      "key_files": [
+        "tests/fixtures/setup/skill-v0.9.0.md"
+      ],
+      "files": [
+        {
+          "path": "tests/fixtures/setup/skill-v0.9.0.md",
+          "is_entrypoint": false
+        }
+      ],
+      "parent": "tests",
+      "summary_source": "heuristic"
+    },
+    {
       "id": "tests_support",
       "name": "Tests Support",
       "summary": "Тесты для `tests`",
@@ -2191,6 +2218,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "86460d9-dirty"
+    "build": "f1d088b-dirty"
   }
 }

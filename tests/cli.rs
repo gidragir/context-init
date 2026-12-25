@@ -1125,46 +1125,63 @@ fn exe_path() -> PathBuf {
 #[test]
 fn cli_setup_dry_run_prints_diff_and_writes_nothing() {
     let sb = Sandbox::new("setup_dry");
-    let out = sb.run(&["setup", "claude-code"]);
+    let out = sb.run(&["setup", "codex"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let text = stdout(&out);
-    assert!(
-        text.contains(".claude.json") && text.contains("+"),
-        "{text}"
-    );
+    assert!(text.contains("config.toml") && text.contains("+"), "{text}");
     assert!(text.contains("--write"), "{text}");
-    assert!(!sb.home().join(".claude.json").exists());
+    assert!(!sb.home().join(".codex").exists());
 }
 
 #[test]
-fn cli_setup_write_claude_code() {
-    let sb = Sandbox::new("setup_cc");
+fn cli_setup_claude_code_and_antigravity_point_to_the_plugin() {
+    let sb = Sandbox::new("setup_plugin");
     fs::write(sb.home().join(".claude.json"), "{\"numStartups\": 3}\n").unwrap();
-    let out = sb.run(&["setup", "claude-code", "--write"]);
-    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let cfg: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(sb.home().join(".claude.json")).unwrap()).unwrap();
-    assert_eq!(cfg["numStartups"], 3);
-    let cmd = cfg["mcpServers"]["context-init"]["command"]
-        .as_str()
-        .unwrap();
-    assert_eq!(fs::canonicalize(cmd).unwrap(), exe_path());
-    assert!(sb
-        .home()
-        .join(".claude/skills/context-init/SKILL.md")
-        .is_file());
+    for write in [false, true] {
+        for (harness, commands) in [
+            (
+                "claude-code",
+                &[
+                    "claude plugin marketplace add gidragir/context-init",
+                    "claude plugin install context-init@context-init",
+                ][..],
+            ),
+            (
+                "antigravity",
+                &["git clone https://github.com/gidragir/context-init ~/.gemini/config/plugins/context-init"][..],
+            ),
+        ] {
+            let mut args = vec!["setup", harness];
+            if write {
+                args.push("--write");
+            }
+            let out = sb.run(&args);
+            assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+            let text = stdout(&out);
+            for command in commands {
+                assert!(text.lines().any(|l| l.trim() == *command), "{text}");
+            }
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(sb.home().join(".claude.json")).unwrap(),
+        "{\"numStartups\": 3}\n"
+    );
+    assert!(!sb.home().join(".claude").exists());
+    assert!(!sb.home().join(".gemini").exists());
 }
 
 #[test]
 fn setup_writes_subagent_section() {
     let sb = Sandbox::new("setup_subagents");
-    fs::write(sb.home().join(".claude.json"), "{\"numStartups\": 1}\n").unwrap();
-    let out = sb.run(&["setup", "claude-code", "--write"]);
+    let out = sb.run(&["setup", "codex", "--write"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let skill = fs::read_to_string(sb.home().join(".claude/skills/context-init/SKILL.md")).unwrap();
+    let config = fs::read_to_string(sb.home().join(".codex/config.toml")).unwrap();
+    assert!(config.contains(&*exe_path().to_string_lossy()), "{config}");
+    let rules = fs::read_to_string(sb.home().join(".codex/AGENTS.md")).unwrap();
     assert!(
-        skill.contains("Subagents and scripts"),
-        "expected 'Subagents and scripts' in SKILL.md, got:\n{skill}"
+        rules.contains("Subagents and scripts"),
+        "expected 'Subagents and scripts' in AGENTS.md, got:\n{rules}"
     );
 }
 
@@ -1186,9 +1203,16 @@ fn cli_setup_all_skips_absent_harnesses() {
 fn cli_setup_all_detects_claude_code_by_its_dir() {
     let sb = Sandbox::new("setup_all_claude");
     fs::create_dir_all(sb.home().join(".claude")).unwrap();
+    fs::create_dir_all(sb.home().join(".codex")).unwrap();
     let out = sb.run(&["setup", "all", "--write"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    assert!(sb.home().join(".claude.json").is_file());
+    assert!(
+        stdout(&out).contains("claude plugin install context-init@context-init"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(sb.home().join(".codex/config.toml").is_file());
+    assert!(!sb.home().join(".claude.json").exists());
 }
 
 #[test]
@@ -2950,5 +2974,163 @@ fn cli_mcp_require_path_conflicts_with_a_default_root() {
         stderr(&out).contains("cannot be used with"),
         "{}",
         stderr(&out)
+    );
+}
+
+#[test]
+fn cli_setup_gemini_cli_warns_about_the_shared_rules_file() {
+    let sb = Sandbox::new("setup_gemini_warning");
+    let out = sb.run(&["setup", "gemini-cli"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("~/.gemini/GEMINI.md is also read by Antigravity"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// What `setup claude-code --write` of 0.9.0 left behind, next to the user's own.
+fn old_claude_install(sb: &Sandbox, skill: &str) -> (PathBuf, PathBuf) {
+    let config = sb.home().join(".claude.json");
+    fs::write(
+        &config,
+        "{\"numStartups\": 3, \"mcpServers\": {\"a\": {\"command\": \"a\"}, \"context-init\": {\"command\": \"c\"}, \"z\": {\"command\": \"z\"}}}\n",
+    )
+    .unwrap();
+    let dir = sb.home().join(".claude/skills/context-init");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill).unwrap();
+    (config, dir.join("SKILL.md"))
+}
+
+const RELEASED_SKILL: &str = include_str!("fixtures/setup/skill-v0.9.0.md");
+
+#[test]
+fn cli_setup_remove_shows_the_plan_and_then_applies_it() {
+    for skill in [
+        RELEASED_SKILL.to_string(),
+        RELEASED_SKILL.replace("rtk ", ""),
+    ] {
+        let sb = Sandbox::new("setup_remove");
+        let (config, skill_path) = old_claude_install(&sb, &skill);
+        let before = fs::read_to_string(&config).unwrap();
+
+        let out = sb.run(&["setup", "claude-code", "--remove"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        let text = stdout(&out);
+        assert!(
+            text.contains("context-init") && text.contains("delete:"),
+            "{text}"
+        );
+        assert!(text.contains("--write"), "{text}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), before);
+        assert!(skill_path.is_file());
+
+        let out = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        let cfg: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(cfg["numStartups"], 3);
+        let servers: Vec<&String> = cfg["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(servers, ["a", "z"]);
+        assert!(!skill_path.exists());
+        for dir in [sb.home(), skill_path.parent().unwrap().to_path_buf()] {
+            assert!(
+                fs::read_dir(&dir)
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().contains(".bak.")),
+                "no backup in {}",
+                dir.display()
+            );
+        }
+
+        let after = fs::read_to_string(&config).unwrap();
+        let again = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+        assert!(
+            again.status.success(),
+            "{}{}",
+            stdout(&again),
+            stderr(&again)
+        );
+        assert!(
+            stdout(&again).contains("nothing to remove"),
+            "{}",
+            stdout(&again)
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), after);
+    }
+}
+
+#[test]
+fn cli_setup_remove_leaves_a_modified_skill_and_names_it() {
+    let sb = Sandbox::new("setup_remove_modified");
+    let skill = format!("{RELEASED_SKILL}\nmy note\n");
+    let (_, skill_path) = old_claude_install(&sb, &skill);
+    let out = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("kept:") && stdout(&out).contains("SKILL.md"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(fs::read_to_string(&skill_path).unwrap(), skill);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_setup_remove_does_not_follow_symlinks() {
+    for link_the_directory in [false, true] {
+        let sb = Sandbox::new("setup_remove_symlink");
+        let (_, skill_path) = old_claude_install(&sb, RELEASED_SKILL);
+        let elsewhere = sb.dir.join("dotfiles");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("SKILL.md"), RELEASED_SKILL).unwrap();
+        let dir = skill_path.parent().unwrap();
+        if link_the_directory {
+            fs::remove_dir_all(dir).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir).unwrap();
+        } else {
+            fs::remove_file(&skill_path).unwrap();
+            std::os::unix::fs::symlink(elsewhere.join("SKILL.md"), &skill_path).unwrap();
+        }
+        let out = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        assert!(stdout(&out).contains("symbolic link"), "{}", stdout(&out));
+        assert!(skill_path.is_file());
+        assert_eq!(
+            fs::read_to_string(elsewhere.join("SKILL.md")).unwrap(),
+            RELEASED_SKILL
+        );
+    }
+}
+
+const BLOCK: &str = "<!-- context-init:begin -->\nrule\n<!-- context-init:end -->";
+
+#[test]
+fn antigravity_remove_keeps_block_used_by_gemini_cli() {
+    let sb = Sandbox::new("setup_remove_shared_block");
+    let gemini = sb.home().join(".gemini");
+    fs::create_dir_all(gemini.join("config")).unwrap();
+    let entry = "{\"mcpServers\": {\"context-init\": {\"command\": \"c\"}}}\n";
+    fs::write(gemini.join("config/mcp_config.json"), entry).unwrap();
+    fs::write(gemini.join("settings.json"), entry).unwrap();
+    let rules = format!("before\n\n{BLOCK}\nafter\n");
+    fs::write(gemini.join("GEMINI.md"), &rules).unwrap();
+
+    let out = sb.run(&["setup", "antigravity", "--remove", "--write"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("Gemini CLI"), "{}", stdout(&out));
+    assert_eq!(fs::read_to_string(gemini.join("GEMINI.md")).unwrap(), rules);
+    assert!(!fs::read_to_string(gemini.join("config/mcp_config.json"))
+        .unwrap()
+        .contains("context-init"));
+
+    // Removing Gemini CLI too takes the block, and only the block.
+    let out = sb.run(&["setup", "all", "--remove", "--write"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        fs::read_to_string(gemini.join("GEMINI.md")).unwrap(),
+        "before\n\nafter\n"
     );
 }
