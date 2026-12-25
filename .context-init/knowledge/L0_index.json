@@ -88,7 +88,7 @@
         "pub fn knowledge_deny_text(rtk: bool) -> String",
         "pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> String"
       ],
-      "symbols_digest": "437a683447cb8f1d",
+      "symbols_digest": "661c36e645b9f094",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -1067,7 +1067,7 @@
         "pub struct NavigationLog",
         "pub fn render_navigation_report(events: &[NavigationEvent], full_agent_types: bool) -> String"
       ],
-      "symbols_digest": "3a55e6db9a36617e",
+      "symbols_digest": "2ddf9dee1782246e",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core_telemetry",
       "summary_source": "heuristic"
@@ -2218,6 +2218,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "86460d9-dirty"
+    "build": "8b03ab8-dirty"
   }
 }

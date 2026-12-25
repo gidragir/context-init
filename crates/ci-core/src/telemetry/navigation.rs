@@ -61,6 +61,8 @@ pub struct NavigationEvent {
     pub harness: String,
     /// `short_hash` of the session and subagent ids.
     pub session: String,
+    /// `short_hash` of the tool call id: one command can read several files.
+    pub call: String,
     /// `main`, `subagent` or `unknown`.
     pub agent_role: String,
     pub agent_type: Option<String>,
@@ -187,59 +189,64 @@ impl Group {
         let mut cascaded = false;
         let mut denied: BTreeSet<&str> = BTreeSet::new();
         let mut edited_after_denial: BTreeSet<&str> = BTreeSet::new();
-        for (i, event) in events.iter().enumerate() {
-            let target = event.target.as_deref();
-            // A refused read gave the agent nothing.
-            let content = matches!(event.action, NavAction::WholeRead | NavAction::RangedRead)
-                && event.decision != NavDecision::Deny;
-            if content && !had_content {
-                had_content = true;
-                self.read_code += 1;
-                self.navigated_first += usize::from(navigated);
-            }
-            if content
-                && event.action == NavAction::WholeRead
-                && event.covered
-                && event.lines.is_some_and(|n| n > LARGE_FILE_LINES)
-            {
-                if navigated {
-                    self.large_after += 1;
-                } else {
-                    self.large_before += 1;
+        let calls: Vec<&[&NavigationEvent]> = events.chunk_by(|a, b| a.call == b.call).collect();
+        for (i, call) in calls.iter().enumerate() {
+            // A refused command runs none of its reads.
+            let refused = call.iter().any(|e| e.decision == NavDecision::Deny);
+            for event in call.iter() {
+                let content = !refused
+                    && event.covered
+                    && matches!(event.action, NavAction::WholeRead | NavAction::RangedRead);
+                if content && !had_content {
+                    had_content = true;
+                    self.read_code += 1;
+                    self.navigated_first += usize::from(navigated);
                 }
-            }
-
-            match event.action {
-                NavAction::Navigation => {
-                    navigated = true;
-                    run = 0;
-                }
-                NavAction::RangedRead | NavAction::CodeSearch => {
-                    run += 1;
-                    cascaded |= run >= CASCADE_LENGTH && !navigated;
-                }
-                _ => run = 0,
-            }
-
-            if event.decision != NavDecision::None {
-                match events.get(i + 1) {
-                    None => self.then_nothing += 1,
-                    Some(next) if next.action == NavAction::Navigation => self.then_navigation += 1,
-                    Some(next)
-                        if next.action == NavAction::RangedRead
-                            && target.is_some()
-                            && next.target.as_deref() == target =>
-                    {
-                        self.then_same_range += 1;
+                if content
+                    && event.action == NavAction::WholeRead
+                    && event.lines.is_some_and(|n| n > LARGE_FILE_LINES)
+                {
+                    if navigated {
+                        self.large_after += 1;
+                    } else {
+                        self.large_before += 1;
                     }
-                    Some(_) => self.then_other += 1,
+                }
+
+                match event.action {
+                    NavAction::Navigation => {
+                        navigated = true;
+                        run = 0;
+                    }
+                    NavAction::RangedRead | NavAction::CodeSearch => {
+                        run += 1;
+                        cascaded |= run >= CASCADE_LENGTH && !navigated;
+                    }
+                    _ => run = 0,
+                }
+
+                if let Some(file) = event.target.as_deref() {
+                    if event.decision == NavDecision::Deny && event.action == NavAction::WholeRead {
+                        denied.insert(file);
+                    } else if event.action == NavAction::Edit && denied.contains(file) {
+                        edited_after_denial.insert(file);
+                    }
                 }
             }
-            if let Some(file) = target {
-                if event.decision == NavDecision::Deny && event.action == NavAction::WholeRead {
-                    denied.insert(file);
-                } else if event.action == NavAction::Edit && denied.contains(file) {
-                    edited_after_denial.insert(file);
+
+            if call.iter().any(|e| e.decision != NavDecision::None) {
+                let same_range = |next: &&NavigationEvent| {
+                    next.action == NavAction::RangedRead
+                        && next.target.is_some()
+                        && call.iter().any(|e| e.target == next.target)
+                };
+                match calls.get(i + 1) {
+                    None => self.then_nothing += 1,
+                    Some(next) if next.iter().any(|e| e.action == NavAction::Navigation) => {
+                        self.then_navigation += 1;
+                    }
+                    Some(next) if next.iter().any(same_range) => self.then_same_range += 1,
+                    Some(_) => self.then_other += 1,
                 }
             }
         }
@@ -318,6 +325,9 @@ pub fn render_navigation_report(events: &[NavigationEvent], full_agent_types: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
 
     fn event(
         session: &str,
@@ -332,6 +342,7 @@ mod tests {
             project_id_hash: "p".to_string(),
             harness: "claude-code".to_string(),
             session: session.to_string(),
+            call: CALLS.fetch_add(1, Ordering::Relaxed).to_string(),
             agent_role: "subagent".to_string(),
             agent_type: None,
             action,
@@ -406,6 +417,36 @@ mod tests {
         assert_line(&r, "- После отказа или подсказки: навигация 0, диапазон того же файла 0, другое 0, ничего 1");
         let r = report(&[(WholeRead, Deny, "a"), (CodeSearch, Allow, "")]);
         assert_line(&r, "- После отказа или подсказки: навигация 0, диапазон того же файла 0, другое 1, ничего 0");
+    }
+
+    #[test]
+    fn navigation_report_counts_only_reads_of_covered_code() {
+        let mut notes = event("s", WholeRead, Allow, "README.md");
+        notes.covered = false;
+        assert_line(
+            &render_navigation_report(&[notes], false),
+            "- Читали код: 0; из них с попыткой навигации до первого содержимого: 0",
+        );
+    }
+
+    #[test]
+    fn navigation_report_takes_a_command_over_several_files_as_one_call() {
+        // `cat a b` with `a` refused: nothing was delivered, and what followed
+        // is the next command, not the second file.
+        let denied = event("s", WholeRead, Deny, "a");
+        let mut alongside = event("s", WholeRead, Allow, "b");
+        alongside.call = denied.call.clone();
+        let next = event("s", RangedRead, Allow, "b");
+        let r = render_navigation_report(&[denied, alongside, next], false);
+        assert_line(
+            &r,
+            "- Читали код: 1; из них с попыткой навигации до первого содержимого: 0",
+        );
+        assert_line(
+            &r,
+            "- Полные чтения больших файлов: до навигации 0, после 0",
+        );
+        assert_line(&r, "- После отказа или подсказки: навигация 0, диапазон того же файла 1, другое 0, ничего 0");
     }
 
     #[test]

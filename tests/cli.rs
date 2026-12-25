@@ -2914,7 +2914,7 @@ fn cli_telemetry_report_shows_navigation_when_nothing_else_was_recorded() {
     fs::create_dir_all(&dir).unwrap();
     let line = |month: &str, harness: &str| {
         format!(
-            "{{\"schema_version\":1,\"timestamp\":\"{month}-01T00:00:00Z\",\"project_id_hash\":\"p\",\"harness\":\"{harness}\",\"session\":\"s\",\"agent_role\":\"subagent\",\"agent_type\":\"my-agent\",\"action\":\"navigation\",\"decision\":\"none\",\"target\":null,\"lines\":null,\"covered\":false,\"binary_version\":\"0\"}}\n"
+            "{{\"schema_version\":1,\"timestamp\":\"{month}-01T00:00:00Z\",\"project_id_hash\":\"p\",\"harness\":\"{harness}\",\"session\":\"s\",\"call\":\"c\",\"agent_role\":\"subagent\",\"agent_type\":\"my-agent\",\"action\":\"navigation\",\"decision\":\"none\",\"target\":null,\"lines\":null,\"covered\":false,\"binary_version\":\"0\"}}\n"
         )
     };
     fs::write(dir.join("2026-11.jsonl"), line("2026-11", "antigravity")).unwrap();
