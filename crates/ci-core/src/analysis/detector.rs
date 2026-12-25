@@ -1072,7 +1072,10 @@ fn discover_subsystems(
                         }
                     } else if ctx.scope.is_file(&path) {
                         let name = file_name_of(&path);
-                        if !name.starts_with('.') && !is_ignored_filename(&name) {
+                        if !name.starts_with('.')
+                            && !IGNORED_DIRS.contains(&name.as_str())
+                            && !is_ignored_filename(&name)
+                        {
                             has_direct_files = true;
                         }
                     }

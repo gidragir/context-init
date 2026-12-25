@@ -2171,3 +2171,36 @@ fn closed_workspace_member_still_keeps_its_parent_out() {
         assert_eq!(dirs, ["src"], "workspaces = {member}");
     }
 }
+
+/// Module directories of the default analysis of a project holding `files`.
+fn module_dirs(files: &[&str]) -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    for rel in files {
+        let path = tmp.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "def f():\n    return 1\n").unwrap();
+    }
+    analyze_project_with(tmp.path(), &AnalyzeOptions::default())
+        .unwrap()
+        .detected_modules
+        .iter()
+        .map(|m| m.dir_path.clone())
+        .collect()
+}
+
+#[test]
+fn file_named_like_a_service_dir_does_not_make_its_parent_a_module() {
+    let dirs = module_dirs(&[
+        "src/a.py",
+        "infra/x/y.py",
+        "infra/a/1/2/3/4/5/6/7/8/d.py",
+        "infra/build",
+    ]);
+    assert_eq!(dirs, ["infra/x", "src"]);
+}
+
+#[test]
+fn closed_src_subdir_keeps_src_from_being_split_into_files() {
+    let dirs = module_dirs(&["src/a.py", "src/b.py", "src/c.py", "src/.gen/z.py"]);
+    assert_eq!(dirs, ["src"]);
+}
