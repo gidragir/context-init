@@ -27,9 +27,29 @@ pub struct SearchHit {
     /// `path:line` of the declarations of identifiers from the query.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_in: Vec<String>,
-    /// The query names a file of this subsystem: it stays in front of any other order.
+    /// Set for a subsystem with a file that the query names: its group in the order (see
+    /// [`SearchHit::group`]), inside which no other order applies.
     #[serde(skip)]
-    pub names_file: bool,
+    pub file_group: Option<u8>,
+}
+
+/// Groups of hits, in their order.
+const SOLE_OWNERS: u8 = 0;
+const DECLARING_OWNERS: u8 = 1;
+const DECLARING: u8 = 2;
+const OTHER_OWNERS: u8 = 3;
+const OTHERS: u8 = 4;
+
+impl SearchHit {
+    /// The group of the hit: a reranking may only reorder hits without a `file_group` inside
+    /// their group.
+    pub fn group(&self) -> u8 {
+        match self.file_group {
+            Some(group) => group,
+            None if self.declared_in.is_empty() => OTHERS,
+            None => DECLARING,
+        }
+    }
 }
 
 pub trait Retriever: Send + Sync {
@@ -425,7 +445,7 @@ fn unranked(sub: &SubsystemInfo) -> SearchHit {
         summary: sub.summary.clone(),
         matched_symbols: Vec::new(),
         declared_in: Vec::new(),
-        names_file: false,
+        file_group: None,
     }
 }
 
@@ -435,6 +455,8 @@ struct Named {
     case_rank: u8,
     /// `path:1`, the matches in letter case first.
     at: Vec<String>,
+    /// No other subsystem has a file of one of the words that name a file of this one.
+    sole: bool,
 }
 
 /// Words of `query` that name a file: with `.` or `/`, or else the whole query, which then
@@ -464,6 +486,8 @@ fn tails(path: &str) -> impl Iterator<Item = &str> {
 fn named_files<'a>(index: &'a L0Index, query: &str) -> HashMap<&'a str, Named> {
     let words = file_words(query);
     let mut out = HashMap::new();
+    // Word -> the subsystems with a file it names.
+    let mut owners: HashMap<&str, Vec<&str>> = HashMap::new();
     if words.is_empty() {
         return out;
     }
@@ -476,10 +500,12 @@ fn named_files<'a>(index: &'a L0Index, query: &str) -> HashMap<&'a str, Named> {
                 tails(path)
                     .zip(tails(&lower))
                     .filter_map(|(tail, folded)| {
-                        let written = words.get(folded)?;
-                        // A bare word names a file only when it is all of the file name.
-                        (folded.contains(['.', '/']) || !tail.contains('.'))
-                            .then(|| u8::from(!written.contains(tail)))
+                        let (word, written) = words.get_key_value(folded)?;
+                        let of_word = owners.entry(word).or_default();
+                        if of_word.last() != Some(&sub.id.as_str()) {
+                            of_word.push(&sub.id);
+                        }
+                        Some(u8::from(!written.contains(tail)))
                     })
                     .min()
                     .map(|rank| (rank, path))
@@ -489,10 +515,41 @@ fn named_files<'a>(index: &'a L0Index, query: &str) -> HashMap<&'a str, Named> {
         if let Some(&(case_rank, _)) = all.first() {
             let at = all.iter().take(MAX_DECLARATIONS);
             let at = at.map(|(_, path)| format!("{path}:1")).collect();
-            out.insert(sub.id.as_str(), Named { case_rank, at });
+            let sole = false;
+            out.insert(
+                sub.id.as_str(),
+                Named {
+                    case_rank,
+                    at,
+                    sole,
+                },
+            );
+        }
+    }
+    for of_word in owners.values() {
+        if let [only] = of_word[..] {
+            if let Some(named) = out.get_mut(only) {
+                named.sole = true;
+            }
         }
     }
     out
+}
+
+/// The addresses of an owner of a named file: the files, then its declarations, with a place
+/// left for a declaration when the files would fill them all.
+fn addresses(files: &[String], declarations: &[String]) -> Vec<String> {
+    let shown = |at: &String| files.iter().take(MAX_DECLARATIONS).any(|f| f == at);
+    let reserved = usize::from(!declarations.iter().all(shown));
+    let mut seen = HashSet::new();
+    files
+        .iter()
+        .take(MAX_DECLARATIONS - reserved)
+        .chain(declarations)
+        .filter(|at| seen.insert(*at))
+        .take(MAX_DECLARATIONS)
+        .cloned()
+        .collect()
 }
 
 /// Moves the addresses of `declared` to their hits.
@@ -611,6 +668,9 @@ impl Bm25Retriever {
     /// [`Self::search_symbols`] behind the subsystems with a file that `query` names: exact
     /// letter case first, then test subsystems after source ones, then in BM25 order with the
     /// unmatched last. Their addresses are those files and then their declarations.
+    ///
+    /// When declarations raise subsystems, a file name that several subsystems have no longer
+    /// puts them all first: see the groups of [`SearchHit::group`].
     pub fn search_declared(
         &self,
         root: &Path,
@@ -646,24 +706,35 @@ impl Bm25Retriever {
             let case_rank = named.get(id).map_or(1, |n| n.case_rank);
             (case_rank, !about_tests && self.is_tests(id))
         });
-        owners.truncate(top_k);
+        // The subsystems that `search_symbols` puts in front for a declaration.
+        let raised: HashSet<String> = if plain_values {
+            HashSet::new()
+        } else {
+            declared.keys().map(|id| id.to_string()).collect()
+        };
         for owner in &mut owners {
             let id = owner.subsystem_id.as_str();
-            let files = named.get(id).into_iter().flat_map(|n| &n.at);
-            let symbols = declared.get(id).into_iter().flat_map(|d| &d.at);
-            let mut seen = HashSet::new();
-            owner.declared_in = files
-                .chain(symbols)
-                .filter(|at| seen.insert(*at))
-                .take(MAX_DECLARATIONS)
-                .cloned()
-                .collect();
-            owner.names_file = true;
+            let files = named.get(id).map_or(&[][..], |n| &n.at);
+            let symbols = declared.get(id).map_or(&[][..], |d| &d.at);
+            owner.declared_in = addresses(files, symbols);
+            owner.file_group = Some(match named.get(id) {
+                _ if raised.is_empty() => SOLE_OWNERS,
+                Some(n) if n.sole => SOLE_OWNERS,
+                _ if raised.contains(id) => DECLARING_OWNERS,
+                _ => OTHER_OWNERS,
+            });
         }
-        if owners.len() < top_k {
+        if raised.is_empty() {
+            owners.truncate(top_k);
+        }
+        if owners.len() < top_k || !raised.is_empty() {
             let mut rest = self.search_symbols(index, declared, plain_values, query, top_k)?;
             rest.retain(|h| !named.contains_key(h.subsystem_id.as_str()));
             owners.extend(rest);
+            // Stable: every group keeps the order it came in.
+            if !raised.is_empty() {
+                owners.sort_by_key(SearchHit::group);
+            }
             owners.truncate(top_k);
         }
         Ok(owners)
@@ -779,7 +850,7 @@ impl Bm25Retriever {
                 summary: entry.summary.clone(),
                 matched_symbols,
                 declared_in: Vec::new(),
-                names_file: false,
+                file_group: None,
             };
             if below_sources {
                 tests.push(hit);
@@ -1711,7 +1782,7 @@ mod tests {
     }
 
     /// An index whose subsystems have files that do not exist: names are compared, not read.
-    fn index_of_files(subsystems: &[(&str, &str, &[&str])]) -> L0Index {
+    fn named_index(subsystems: &[(&str, &str, &[&str])]) -> L0Index {
         L0Index {
             subsystems: subsystems
                 .iter()
@@ -1736,7 +1807,7 @@ mod tests {
 
     #[test]
     fn a_file_name_of_the_query_puts_its_owner_first() {
-        let index = index_of_files(&[
+        let index = named_index(&[
             ("status", "get status status.nu", &["s/status.nu"]),
             ("getter", "data", &["g/get-status.nu"]),
             ("hooks", "data", &["cli/hook/guard.rs", "cli/hook/README"]),
@@ -1767,7 +1838,7 @@ mod tests {
 
     #[test]
     fn a_query_that_names_no_file_is_left_as_it_was() {
-        let index = index_of_files(&[
+        let index = named_index(&[
             (
                 "a",
                 "status readme guard",
@@ -1795,7 +1866,7 @@ mod tests {
 
     #[test]
     fn several_owners_of_a_file_name_go_in_bm25_order_with_tests_last() {
-        let index = index_of_files(&[
+        let index = named_index(&[
             ("noise", "mod rs mod rs", &["n/lib.rs"]),
             ("t_mod", "mod rs mod rs mod rs parser", &["t/mod.rs"]),
             ("weak", "data", &["w/mod.rs"]),
@@ -1821,9 +1892,79 @@ mod tests {
         let hits = declared(&root, &index, "load_all in f.rs", 3);
         let expected = vec![("f", vec!["f/f.rs:1"]), ("d", vec!["d/d.rs:1"])];
         assert_eq!(addresses(&hits), expected, "{hits:?}");
-        assert!(hits[0].names_file && !hits[1].names_file, "{hits:?}");
+        assert!(
+            hits[0].file_group.is_some() && hits[1].file_group.is_none(),
+            "{hits:?}"
+        );
         let hits = declared(&root, &index, "load_all d.rs", 3);
         assert_eq!(addresses(&hits)[0], ("d", vec!["d/d.rs:1"]), "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Three owners of `mod.rs`, one of `only.rs`, and `decl` that declares `parse_it`;
+    /// the owner `m2` declares `own_it`.
+    fn common_name(tag: &str) -> (std::path::PathBuf, L0Index) {
+        let root = declared_root(
+            tag,
+            &[
+                ("m2/mod.rs", "\nfn own_it() {}\n"),
+                ("d/run.rs", "\nfn parse_it() {}\n"),
+            ],
+        );
+        let index = named_index(&[
+            ("m1", "mod rs mod rs mod rs", &["m1/mod.rs"]),
+            ("m2", "mod rs mod rs", &["m2/mod.rs"]),
+            ("m3", "mod rs", &["m3/mod.rs"]),
+            ("solo", "data", &["s/only.rs"]),
+            ("decl", "data", &["d/run.rs"]),
+        ]);
+        (root, index)
+    }
+
+    #[test]
+    fn a_common_file_name_does_not_push_out_a_declaration() {
+        let (root, index) = common_name("common");
+        let ids = |query: &str, top_k: usize| -> Vec<String> {
+            let hits = declared(&root, &index, query, top_k);
+            hits.into_iter().map(|h| h.subsystem_id).collect()
+        };
+        assert_eq!(ids("mod.rs", 3), ["m1", "m2", "m3"]);
+        // As many owners as places: the declaring subsystem still leads them.
+        assert_eq!(ids("parse_it mod.rs", 3), ["decl", "m1", "m2"]);
+        assert_eq!(ids("parse_it mod.rs", 1), ["decl"]);
+        // An owner that declares goes before the other declaring subsystems.
+        assert_eq!(ids("parse_it own_it mod.rs", 4), ["m2", "decl", "m1", "m3"]);
+        // The only owner of a file name stays first.
+        assert_eq!(ids("parse_it only.rs", 2), ["solo", "decl"]);
+        assert_eq!(ids("parse_it mod.rs only.rs", 3), ["solo", "decl", "m1"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn many_files_of_one_name_leave_a_place_for_a_declaration() {
+        let mods: Vec<String> = (0..6).map(|i| format!("e/{i}/mod.rs")).collect();
+        let root = declared_root("crowded", &[("e/run.rs", "\nfn run_engine() {}\n")]);
+        let mut files: Vec<&str> = mods.iter().map(String::as_str).collect();
+        files.push("e/run.rs");
+        let index = named_index(&[("e", "data", &files)]);
+        let hits = declared(&root, &index, "run_engine mod.rs", 3);
+        let expected = [
+            "e/0/mod.rs:1",
+            "e/1/mod.rs:1",
+            "e/2/mod.rs:1",
+            "e/3/mod.rs:1",
+            "e/run.rs:2",
+        ];
+        assert_eq!(hits[0].declared_in, expected, "{hits:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_function_of_a_secret_script_is_not_found() {
+        let root = declared_root("secret_sh", &[(".env.sh", "load_key() {\n}\n")]);
+        let index = one_subsystem(&[".env.sh"]);
+        let hits = declared(&root, &index, "load_key", 3);
+        assert!(hits.iter().all(|h| h.declared_in.is_empty()), "{hits:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

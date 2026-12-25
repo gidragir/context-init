@@ -984,7 +984,7 @@
         "pub(crate) fn listed_paths(sub: &SubsystemInfo) -> impl Iterator<Item = &str>",
         "pub struct Bm25Retriever"
       ],
-      "symbols_digest": "46c2ba1da4adaa4e",
+      "symbols_digest": "b044c9a9b232041e",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2351,6 +2351,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "1c2c518"
+    "build": "a44f7ad-dirty"
   }
 }

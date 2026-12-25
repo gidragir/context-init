@@ -2121,6 +2121,13 @@ mod tests {
     async fn rerank_keeps_the_owners_of_a_named_file_in_front_and_in_their_order() {
         let tmp = TempDirGuard::new("search_rerank_named");
         write_fixture(tmp.path());
+        // A declaring subsystem that owns no `mod.rs`.
+        fs::create_dir_all(tmp.path().join("src/extra")).unwrap();
+        fs::write(
+            tmp.path().join("src/extra/run.rs"),
+            "pub fn zz_extra() {}\n",
+        )
+        .unwrap();
         let server = ContextInitServer::new(Some(tmp.path().to_path_buf()));
         server
             .init(Parameters(init_params(tmp.path())))
@@ -2144,18 +2151,23 @@ mod tests {
         let none = ci_llm::RoleRouter::new(plain.config.clone(), None).unwrap();
         let mut scripted = project.clone();
         scripted.config.roles.search = vec!["scripted".to_string()];
-        // `mod.rs` has several owners, `store/mod.rs` one next to the declarer of `run_engine`.
-        for query in ["mod.rs", "run_engine store/mod.rs"] {
+        // Queries with the number of places the model may not touch: owners of `mod.rs`, then
+        // a declaring subsystem in front of them, then a declaring owner in front of both.
+        for (query, kept) in [
+            ("mod.rs", 3),
+            ("run_engine store/mod.rs", 1),
+            ("zz_extra mod.rs", 4),
+            ("run_engine zz_extra mod.rs", 4),
+        ] {
             let before = ids(&plain, &none, query);
             let reversed: Vec<String> = before.iter().rev().map(|id| format!("\"{id}\"")).collect();
             let reply = format!("{{\"ranked_ids\": [{}]}}", reversed.join(","));
             let router = search_router(&project, Some(&reply));
             let after = ids(&scripted, &router, query);
-            let owners = if query == "mod.rs" { 3 } else { 1 };
             assert!(before.len() > 1, "{query}: {before:?}");
             assert_eq!(
-                after[..owners.min(before.len())],
-                before[..owners.min(before.len())],
+                after[..kept],
+                before[..kept],
                 "{query}: {before:?} -> {after:?}"
             );
         }

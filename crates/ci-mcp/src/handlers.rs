@@ -1157,12 +1157,12 @@ impl ContextHandler {
             && !paginate_content(&render(&hits), None, budget, false).truncated
         {
             if let Some(order) = rerank_with_llm(router, query, &hits) {
-                // Declaring subsystems stay in front of the model's order. The owners of a file
-                // named in the query already lead the list and keep their own order.
-                let owners = hits.iter().take_while(|h| h.names_file).count();
-                hits[owners..].sort_by_key(|h| {
+                // The model reorders only inside a group, and not the owners of a file named
+                // in the query: declaring subsystems stay in front of its order.
+                hits.sort_by_key(|h| {
                     let position = order.iter().position(|id| *id == h.subsystem_id);
-                    (h.declared_in.is_empty(), position.unwrap_or(usize::MAX))
+                    let position = position.filter(|_| h.file_group.is_none());
+                    (h.group(), position.unwrap_or(usize::MAX))
                 });
             }
         }
