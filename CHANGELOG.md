@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.10.0](https://github.com/gidragir/context-init/compare/v0.9.0...v0.10.0) - 2026-12-25
+
+### Added
+
+- *(plugin)* ship context-init as a plugin for claude code and antigravity ([#107](https://github.com/gidragir/context-init/pull/107))
+- *(graph)* build rust symbol graph with graph cli ([#104](https://github.com/gidragir/context-init/pull/104))
+
+### Fixed
+
+- *(lang)* read Rust declarations that do not start a line ([#105](https://github.com/gidragir/context-init/pull/105))
+- *(search)* show public fields next to functions of the same name ([#103](https://github.com/gidragir/context-init/pull/103))
+- *(lang)* show public members and constants to agents ([#101](https://github.com/gidragir/context-init/pull/101))
+
+### Other
+
+- *(context-init)* spec and plan for #20
+- *(agents)* add lessons on comparing scanners and restoring descriptions ([#106](https://github.com/gidragir/context-init/pull/106))
+
 ## [0.9.0](https://github.com/gidragir/context-init/compare/v0.8.0...v0.9.0) - 2026-12-24
 
 ### Added
