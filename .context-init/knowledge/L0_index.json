@@ -922,7 +922,7 @@
         "pub fn server_instructions() -> String",
         "pub fn agents_section(map_pointer: &str) -> String"
       ],
-      "symbols_digest": "a2d1aa2faf7e613b",
+      "symbols_digest": "f4abdf288b1cac48",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2072,8 +2072,9 @@
       ],
       "key_files": [
         "src/cli/hook/event.rs",
+        "src/cli/hook/guard.rs",
         "src/cli/hook/mod.rs",
-        "src/cli/hook/shell.rs",
+        "src/cli/hook/record.rs",
         "src/cli/hook/target.rs"
       ],
       "files": [
@@ -2082,11 +2083,15 @@
           "is_entrypoint": false
         },
         {
+          "path": "src/cli/hook/guard.rs",
+          "is_entrypoint": false
+        },
+        {
           "path": "src/cli/hook/mod.rs",
           "is_entrypoint": true
         },
         {
-          "path": "src/cli/hook/shell.rs",
+          "path": "src/cli/hook/record.rs",
           "is_entrypoint": false
         },
         {
@@ -2101,13 +2106,39 @@
         "pub struct PreToolUseArgs",
         "pub enum HookHarness",
         "pub fn run(args: &HookArgs) -> Result<ExitCode>",
-        "pub(super) fn extract_target_path(v: &Value) -> Option<String>",
-        "pub(super) fn extract_cwd_hint(v: &Value) -> Option<PathBuf>",
+        "pub(super) enum Agent",
+        "pub(super) enum AgentRole",
+        "pub(super) enum ToolAction",
+        "pub(super) struct ToolEvent"
+      ],
+      "symbols_digest": "72fba283986396ee",
+      "parent": "src_cli",
+      "summary_source": "heuristic"
+    },
+    {
+      "id": "src_cli_hook_shell",
+      "name": "Cli Hook Shell",
+      "summary": "Модуль-файл `src/cli/hook/shell.rs`",
+      "l1_path": "subsystems/src_cli_hook_shell.md",
+      "tags": [
+        "Rust (Cargo)",
+        "src_cli_hook_shell"
+      ],
+      "key_files": [
+        "src/cli/hook/shell.rs"
+      ],
+      "files": [
+        {
+          "path": "src/cli/hook/shell.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
         "pub(super) enum ShellOp",
         "pub(super) fn parse_shell(command: &str) -> Option<Vec<ShellOp>>"
       ],
-      "symbols_digest": "ee7558f00bdbc0d4",
-      "parent": "src_cli",
+      "symbols_digest": "b9bc00c149f9c1fe",
+      "parent": "src_cli_hook",
       "summary_source": "heuristic"
     },
     {
@@ -2208,6 +2239,7 @@
       ],
       "key_files": [
         "tests/cli.rs",
+        "tests/guard.rs",
         "tests/hook.rs",
         "tests/kb_stability.rs",
         "tests/plugin_files.rs",
@@ -2216,6 +2248,10 @@
       "files": [
         {
           "path": "tests/cli.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "tests/guard.rs",
           "is_entrypoint": false
         },
         {
@@ -2295,6 +2331,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "adb1f01-dirty"
+    "build": "bc1c649-dirty"
   }
 }

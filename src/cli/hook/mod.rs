@@ -1,8 +1,8 @@
 //! `hook <event>`: low-latency lifecycle hooks for Claude Code and Antigravity.
 
 mod event;
-// Used by `guard`, which waits for the recorded hook payloads.
-#[allow(dead_code)]
+mod guard;
+mod record;
 mod shell;
 mod target;
 
@@ -39,6 +39,8 @@ pub enum HookEvent {
     /// Alias for `pre-tool-use --harness agy`
     #[command(hide = true)]
     AgyPreRead(PreToolUseArgs),
+    /// Before a tool call: refuse or hint at reads the knowledge base replaces
+    Guard(EventArgs),
     /// Session start: adds no text to the context
     SessionStart(EventArgs),
     /// Subagent start: point the subagent at the knowledge base
@@ -118,6 +120,7 @@ pub fn run(args: &HookArgs) -> Result<ExitCode> {
         HookEvent::AgyPreRead(a) => (a, HookHarness::Agy),
         HookEvent::SessionStart(_) => return Ok(ExitCode::SUCCESS),
         HookEvent::SubagentStart(_) => return Ok(subagent_start()),
+        HookEvent::Guard(args) => return Ok(guard::run(args.harness, &read_stdin_if_piped())),
     };
     let effective_harness = match pre_args.harness {
         HookHarness::Auto => default_harness,

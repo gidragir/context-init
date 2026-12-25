@@ -80,6 +80,7 @@ rtk cargo run
 | **Исходный код** | Исходный код CLI-утилиты на Rust для автоматической инициализации и поддержания трехуровневой базы знаний OpenViking L0-L2 для автономных ИИ-ассистентов. | `src/main.rs` | [subsystems/src.md](subsystems/src.md) |
 | **Cli** | Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs | `src/cli/mod.rs` | [subsystems/src_cli.md](subsystems/src_cli.md) |
 | **Cli Hook** | Подсистема `src/cli/hook` с ключевыми точками входа: src/cli/hook/mod.rs | `src/cli/hook/mod.rs` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
+| **Cli Hook Shell** | Модуль-файл `src/cli/hook/shell.rs` | `-` | [subsystems/src_cli_hook_shell.md](subsystems/src_cli_hook_shell.md) |
 | **Cli Pack** | Модуль-файл `src/cli/pack.rs` | `-` | [subsystems/src_cli_pack.md](subsystems/src_cli_pack.md) |
 | **Cli Setup** | Подсистема `src/cli/setup` с ключевыми точками входа: src/cli/setup/mod.rs | `src/cli/setup/mod.rs` | [subsystems/src_cli_setup.md](subsystems/src_cli_setup.md) |
 | **Тесты** | Модуль тестирования для CLI-утилиты на Rust, включающий файлы tests/cli.rs, tests/kb_stability.rs и tests/regression_benchmark.rs. Эти тесты обеспечивают проверку функциональности и стабильности утилиты. | `-` | [subsystems/tests.md](subsystems/tests.md) |

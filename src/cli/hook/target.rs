@@ -261,7 +261,7 @@ pub(super) fn resolve_subsystem_for_target(
     resolve_subsystem_for_rel_path(index, &rel)
 }
 
-fn relative_to_project(
+pub(super) fn relative_to_project(
     project_root: &Path,
     resolved_target: &Path,
     target_canon: Option<&Path>,
@@ -284,6 +284,22 @@ fn relative_to_project(
     None
 }
 
+/// The subsystem that lists exactly this file, without the directory fallback.
+pub(super) fn exact_subsystem<'a>(index: &'a L0Index, rel: &str) -> Option<&'a str> {
+    index
+        .subsystems
+        .iter()
+        .find(|sub| {
+            sub.files.iter().any(|f| normalize_path_str(&f.path) == rel)
+                || sub
+                    .entrypoints
+                    .iter()
+                    .chain(&sub.key_files)
+                    .any(|p| normalize_path_str(p) == rel)
+        })
+        .map(|sub| sub.id.as_str())
+}
+
 fn resolve_subsystem_for_rel_path(index: &L0Index, rel_path: &str) -> Option<String> {
     let target = normalize_path_str(rel_path);
     if target.is_empty() {
@@ -291,22 +307,8 @@ fn resolve_subsystem_for_rel_path(index: &L0Index, rel_path: &str) -> Option<Str
     }
 
     // 1. Exact file match in `files`, `entrypoints`, or `key_files`.
-    for sub in &index.subsystems {
-        if sub
-            .files
-            .iter()
-            .any(|f| normalize_path_str(&f.path) == target)
-            || sub
-                .entrypoints
-                .iter()
-                .any(|p| normalize_path_str(p) == target)
-            || sub
-                .key_files
-                .iter()
-                .any(|p| normalize_path_str(p) == target)
-        {
-            return Some(sub.id.clone());
-        }
+    if let Some(id) = exact_subsystem(index, &target) {
+        return Some(id.to_string());
     }
 
     // 2. Fallback for newly created / unlisted files: deepest matching directory prefix.

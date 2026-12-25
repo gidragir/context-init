@@ -100,13 +100,8 @@ pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> Strin
 /// look upwards, so the commands then have to name it.
 pub fn subagent_start_text(rtk: bool, root: Option<&str>) -> String {
     let search = cli_line("search", rtk);
-    let mut outline = cli_line("pack-toc", rtk);
-    let mut search_tail = String::new();
-    if let Some(root) = root {
-        let root = shell_quote(root);
-        outline = outline.replace(" --toc", &format!(" {root} --toc"));
-        search_tail = format!(" {root}");
-    }
+    let outline = outline_command(rtk, "<subsystem_id>", root, None);
+    let search_tail = root.map_or_else(String::new, |r| format!(" {}", shell_quote(r)));
     format!(
         "This project has a context-init knowledge base of its subsystems.\nFind the subsystem for a symbol or topic: {search}{search_tail}\nOutline a file with line numbers, then read only the range you need: {outline} --files <file>"
     )
@@ -187,6 +182,19 @@ pub fn agents_section(map_pointer: &str) -> String {
 ### 📦 Подсистемы\n\n\
 Перечень подсистем здесь не дублируется: {map_pointer}.\n"
     )
+}
+
+/// The command that outlines a subsystem, ready to paste into a shell. `--files`
+/// splits on commas, so a file with one in its name is left out.
+pub fn outline_command(rtk: bool, id: &str, root: Option<&str>, file: Option<&str>) -> String {
+    let mut command = cli_line("pack-toc", rtk).replace("<subsystem_id>", id);
+    if let Some(root) = root {
+        command = command.replace(" --toc", &format!(" {} --toc", shell_quote(root)));
+    }
+    if let Some(file) = file.filter(|f| !f.contains(',')) {
+        command = format!("{command} --files {}", shell_quote(file));
+    }
+    command
 }
 
 /// A word a POSIX shell reads back as `text`.

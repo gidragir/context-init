@@ -606,8 +606,8 @@ pub struct TelemetryConfig {
 #[serde(rename_all = "snake_case")]
 pub enum GuardMode {
     Deny,
-    Hint,
     #[default]
+    Hint,
     Off,
 }
 
@@ -622,7 +622,8 @@ pub struct HarnessHookConfig {
 impl Default for HarnessHookConfig {
     fn default() -> Self {
         Self {
-            guard: GuardMode::Off,
+            // Antigravity has no hint: there `hint` says nothing.
+            guard: GuardMode::Hint,
             min_lines: 200,
         }
     }
@@ -1702,10 +1703,10 @@ mod origin_tests {
     }
 
     #[test]
-    fn hooks_config_defaults_to_off() {
+    fn hooks_config_defaults_to_hint() {
         let cfg = Config::default();
         for hook in [cfg.hooks.claude_code, cfg.hooks.antigravity] {
-            assert_eq!(hook.guard, GuardMode::Off);
+            assert_eq!(hook.guard, GuardMode::Hint);
             assert_eq!(hook.min_lines, 200);
         }
     }
