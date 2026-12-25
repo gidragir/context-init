@@ -1,6 +1,6 @@
 # 🗺 Карта архитектуры: context-init (L0)
 
-> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-24
+> **Стек:** Rust (Cargo) | **Обновлено:** 2026-12-25
 > **Описание:** CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).
 
 ## 🚪 Точки входа (Root Entrypoints)
@@ -53,10 +53,12 @@ rtk cargo run
 | **Ci Core Analysis Task** | Модуль для построения дайджеста задачи, используя данные проекта, Git-загрузчик и индекс L0. Включает в себя структуру запроса для сбора информации о задаче. | `-` | [subsystems/crates_ci-core_analysis_task.md](subsystems/crates_ci-core_analysis_task.md) |
 | **Ci Core Config** | Модуль-файл `crates/ci-core/src/config.rs` | `-` | [subsystems/crates_ci-core_config.md](subsystems/crates_ci-core_config.md) |
 | **Ci Core Git** | Модуль-файл `crates/ci-core/src/git.rs` | `-` | [subsystems/crates_ci-core_git.md](subsystems/crates_ci-core_git.md) |
+| **Ci Core Guidance** | Модуль-файл `crates/ci-core/src/guidance.rs` | `-` | [subsystems/crates_ci-core_guidance.md](subsystems/crates_ci-core_guidance.md) |
 | **Ci Core Openviking** | Модуль-файл `crates/ci-core/src/openviking.rs` | `-` | [subsystems/crates_ci-core_openviking.md](subsystems/crates_ci-core_openviking.md) |
 | **Ci Core Search** | Модуль-файл `crates/ci-core/src/search.rs` | `-` | [subsystems/crates_ci-core_search.md](subsystems/crates_ci-core_search.md) |
 | **Ci Core Storage** | Модуль-файл `crates/ci-core/src/storage.rs` | `-` | [subsystems/crates_ci-core_storage.md](subsystems/crates_ci-core_storage.md) |
 | **Ci Core Telemetry** | Модуль и компоненты директории `crates/ci-core/src/telemetry` (2 файлов) | `-` | [subsystems/crates_ci-core_telemetry.md](subsystems/crates_ci-core_telemetry.md) |
+| **Ci Core Telemetry Navigation** | Модуль-файл `crates/ci-core/src/telemetry/navigation.rs` | `-` | [subsystems/crates_ci-core_telemetry_navigation.md](subsystems/crates_ci-core_telemetry_navigation.md) |
 | **Ci Llm** | Подсистема `crates/ci-llm` с ключевыми точками входа: crates/ci-llm/Cargo.toml, crates/ci-llm/src/lib.rs | `crates/ci-llm/Cargo.toml, crates/ci-llm/src/lib.rs` | [subsystems/crates_ci-llm.md](subsystems/crates_ci-llm.md) |
 | **Ci Llm Decorators** | Модуль-файл `crates/ci-llm/src/decorators.rs` | `-` | [subsystems/crates_ci-llm_decorators.md](subsystems/crates_ci-llm_decorators.md) |
 | **Ci Llm Enrich** | Модуль-файл `crates/ci-llm/src/enrich.rs` | `-` | [subsystems/crates_ci-llm_enrich.md](subsystems/crates_ci-llm_enrich.md) |
@@ -71,15 +73,20 @@ rtk cargo run
 | **Ci Mcp Server** | Модуль-файл `crates/ci-mcp/src/server.rs` | `-` | [subsystems/crates_ci-mcp_server.md](subsystems/crates_ci-mcp_server.md) |
 | **Ci Mcp Tools** | Модуль-файл `crates/ci-mcp/src/tools.rs` | `-` | [subsystems/crates_ci-mcp_tools.md](subsystems/crates_ci-mcp_tools.md) |
 | **Docs** | Документация и планы для проекта context-init, включая дизайн и стратегии внедрения. | `-` | [subsystems/docs.md](subsystems/docs.md) |
+| **Hooks** | Модуль и компоненты директории `hooks` (2 файлов) | `-` | [subsystems/hooks.md](subsystems/hooks.md) |
 | **References** | Модуль и компоненты директории `references` (1 файлов) | `-` | [subsystems/references.md](subsystems/references.md) |
 | **Reports** | Отчеты и документы для проекта context-init, включая результаты исследований и анализ. | `-` | [subsystems/reports.md](subsystems/reports.md) |
-| **Scripts** | Модуль и компоненты директории `scripts` (9 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
+| **Scripts** | Модуль и компоненты директории `scripts` (10 файлов) | `-` | [subsystems/scripts.md](subsystems/scripts.md) |
+| **Skills** | Модуль и компоненты директории `skills` (1 файлов) | `-` | [subsystems/skills.md](subsystems/skills.md) |
 | **Исходный код** | Исходный код CLI-утилиты на Rust для автоматической инициализации и поддержания трехуровневой базы знаний OpenViking L0-L2 для автономных ИИ-ассистентов. | `src/main.rs` | [subsystems/src.md](subsystems/src.md) |
 | **Cli** | Подсистема `src/cli` с ключевыми точками входа: src/cli/mod.rs | `src/cli/mod.rs` | [subsystems/src_cli.md](subsystems/src_cli.md) |
-| **Cli Hook** | Модуль-файл `src/cli/hook.rs` | `-` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
+| **Cli Hook** | Подсистема `src/cli/hook` с ключевыми точками входа: src/cli/hook/mod.rs | `src/cli/hook/mod.rs` | [subsystems/src_cli_hook.md](subsystems/src_cli_hook.md) |
+| **Cli Hook Shell** | Модуль-файл `src/cli/hook/shell.rs` | `-` | [subsystems/src_cli_hook_shell.md](subsystems/src_cli_hook_shell.md) |
 | **Cli Pack** | Модуль-файл `src/cli/pack.rs` | `-` | [subsystems/src_cli_pack.md](subsystems/src_cli_pack.md) |
 | **Cli Setup** | Подсистема `src/cli/setup` с ключевыми точками входа: src/cli/setup/mod.rs | `src/cli/setup/mod.rs` | [subsystems/src_cli_setup.md](subsystems/src_cli_setup.md) |
 | **Тесты** | Модуль тестирования для CLI-утилиты на Rust, включающий файлы tests/cli.rs, tests/kb_stability.rs и tests/regression_benchmark.rs. Эти тесты обеспечивают проверку функциональности и стабильности утилиты. | `-` | [subsystems/tests.md](subsystems/tests.md) |
+| **Tests Fixtures** | Тесты для `tests` | `-` | [subsystems/tests_fixtures.md](subsystems/tests_fixtures.md) |
+| **Tests Support** | Тесты для `tests` | `tests/support/mod.rs` | [subsystems/tests_support.md](subsystems/tests_support.md) |
 
 ## 📋 Инварианты и правила проекта
 - Все внешние крейты и зависимости строго объявляются в Cargo.toml.

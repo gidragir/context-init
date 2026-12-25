@@ -384,6 +384,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn require_path_never_answers_from_the_working_directory() {
+        // The test process runs inside this repository, which has a knowledge base
+        // and a `src` directory: exactly what must not be picked up.
+        let tmp = TempDirGuard::new("require_path");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let server = ContextInitServer::new(None).with_require_path(true);
+
+        for path in [None, Some("."), Some("src"), Some(""), Some("..")] {
+            let err = server.resolve_project_root(path, None).await.unwrap_err();
+            assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(
+                err.message, "pass \"path\": the absolute path of the project root",
+                "{path:?}"
+            );
+        }
+
+        let explicit = server
+            .resolve_project_root(Some(&project.to_string_lossy()), None)
+            .await
+            .unwrap();
+        assert_eq!(explicit, fs::canonicalize(&project).unwrap());
+
+        server.add_root(project.clone()).await;
+        let rooted = server.resolve_project_root(None, None).await.unwrap();
+        assert_eq!(fs::canonicalize(rooted).unwrap(), explicit);
+    }
+
+    #[tokio::test]
+    async fn require_path_keeps_context_workspace_off_the_working_directory() {
+        // `src` exists both under the client root and under the test's cwd.
+        let tmp = TempDirGuard::new("require_path_ws");
+        let marker = tmp.path().join("src/marker-repo");
+        fs::create_dir_all(&marker).unwrap();
+        git(&marker, &["init", "-q"]);
+        let server = ContextInitServer::new(None).with_require_path(true);
+        server.add_root(tmp.path().to_path_buf()).await;
+
+        let out = server
+            .workspace(Parameters(McpWorkspaceParams {
+                path: Some("src".into()),
+                paths: None,
+                cursor: None,
+            }))
+            .await
+            .unwrap();
+        assert!(out.contains("marker-repo"), "{out}");
+    }
+
+    #[tokio::test]
     async fn removed_default_root_is_an_error() {
         let tmp = TempDirGuard::new("gone_default_root");
         let (repo, gone) = repo_with_removed_worktree(&tmp);

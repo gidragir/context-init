@@ -1,0 +1,13 @@
+{
+  "name": "context-init",
+  "owner": {
+    "name": "gidragir"
+  },
+  "plugins": [
+    {
+      "name": "context-init",
+      "source": "./",
+      "description": "Code knowledge base for agents: subsystem map, outlines and symbol search instead of broad file reads."
+    }
+  ]
+}

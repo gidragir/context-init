@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod config;
 pub mod git;
+pub mod guidance;
 pub mod openviking;
 #[cfg(feature = "search")]
 pub mod search;
@@ -13,10 +14,10 @@ pub mod tokens;
 pub use config::{
     generate_template_toml, is_binary_available, is_binary_available_in_dirs,
     is_binary_available_in_path, is_rtk_available, join_search_paths, resolve_rtk_active,
-    resolve_rtk_active_with_path, AppConfig, CliOverrides, Config, ConfigOrigin,
-    IntegrationsConfig, ModelConfig, ModelKind, RoleKind, RolesConfig, RtkMode, ScopeConfig,
-    StorageMode, StoragePaths, TelemetryConfig, DEFAULT_LANGUAGE, DEFAULT_MAX_RESPONSE_TOKENS,
-    ROLE_NONE,
+    resolve_rtk_active_with_path, AppConfig, CliOverrides, Config, ConfigOrigin, GuardMode,
+    HarnessHookConfig, HooksConfig, IntegrationsConfig, ModelConfig, ModelKind, RoleKind,
+    RolesConfig, RtkMode, ScopeConfig, StorageMode, StoragePaths, TelemetryConfig,
+    DEFAULT_LANGUAGE, DEFAULT_MAX_RESPONSE_TOKENS, ROLE_NONE,
 };
 pub use git::{
     check_card_staleness, check_card_staleness_with_snapshot, check_frontmatter_staleness,

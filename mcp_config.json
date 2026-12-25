@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "context-init": {
+      "command": "context-init",
+      "args": [
+        "mcp",
+        "--require-path"
+      ]
+    }
+  }
+}

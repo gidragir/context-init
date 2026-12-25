@@ -60,6 +60,7 @@ pkg-fmt = "tgz"
 
 [dependencies]
 ci-core.workspace = true
+sha2.workspace = true
 ci-llm.workspace = true
 ci-mcp.workspace = true
 anyhow.workspace = true

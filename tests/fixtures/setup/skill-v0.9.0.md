@@ -1,3 +1,8 @@
+---
+name: context-init
+description: Navigate this project through the context-init knowledge base (subsystem map, cards, compressed code) instead of reading source files broadly.
+---
+
 ## context-init knowledge base
 
 This project's architecture is indexed by context-init (L0-L2). Use it before reading source files broadly.
@@ -16,7 +21,7 @@ Reply ends with `truncated: true`? Repeat the call with `"cursor":"<next_cursor>
 
 ### Subagents and scripts (CLI)
 
-Before reading code broadly, run `{rtk}context-init search "<question>" --compact`,
-then `{rtk}context-init pack <subsystem_id> --compress --max-lines 200` for the best hit
+Before reading code broadly, run `rtk context-init search "<question>" --compact`,
+then `rtk context-init pack <subsystem_id> --compress --max-lines 200` for the best hit
 (`--toc` for the outline, `--files <f> --no-compress` for bodies, `--cursor "cur_..."` for the next page).
-For a known string, `rg` is faster. Who calls a Rust function, or what a change to it affects: `{rtk}context-init graph <name>` (`--mode impact`), not `rg`.
+For a known symbol or string, `rg` is faster — use it.

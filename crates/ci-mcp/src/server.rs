@@ -28,6 +28,8 @@ use crate::tools::*;
 #[derive(Clone)]
 pub struct ContextInitServer {
     pub(crate) default_root: Option<PathBuf>,
+    /// Set when the working directory says nothing about the caller's project.
+    require_path: bool,
     pub(crate) roots: Arc<RwLock<Vec<PathBuf>>>,
     pub(crate) work_packages: Arc<RwLock<HashMap<String, AgentWorkPackage>>>,
     pub(crate) telemetry_sink: Option<Arc<dyn TelemetrySink>>,
@@ -65,6 +67,7 @@ impl ContextInitServer {
         let exe_path = current_exe_path();
         Self {
             default_root: default_root.map(|p| normalize_existing_path(&p)),
+            require_path: false,
             roots: Arc::new(RwLock::new(Vec::new())),
             work_packages: Arc::new(RwLock::new(HashMap::new())),
             telemetry_sink: None,
@@ -87,6 +90,13 @@ impl ContextInitServer {
     }
 
     /// Injects an explicit telemetry sink for recording feedback and operational events.
+    /// Makes a call without the project's absolute path or a client root an
+    /// error instead of an answer about the server's own working directory.
+    pub fn with_require_path(mut self, require_path: bool) -> Self {
+        self.require_path = require_path;
+        self
+    }
+
     pub fn with_telemetry_sink(mut self, sink: Arc<dyn TelemetrySink>) -> Self {
         self.telemetry_sink = Some(sink);
         self
@@ -165,8 +175,19 @@ impl ContextInitServer {
                 );
             } else {
                 // 1. Try child_repo (which checks roots, default_root, sibling to default_root, and workspace_roots)
-                if let Some(child) = self.child_repo(target).await {
-                    return Ok(child);
+                // Only a bare name can mean a repository: `.` or `src/x` are
+                // relative to a directory, which `require_path` does not know.
+                let bare_name = matches!(
+                    p.components().collect::<Vec<_>>().as_slice(),
+                    [std::path::Component::Normal(_)]
+                );
+                if !self.require_path || bare_name {
+                    if let Some(child) = self.child_repo(target).await {
+                        return Ok(child);
+                    }
+                }
+                if self.require_path {
+                    return Err(path_required());
                 }
 
                 // 2. Try cwd.join(p) only if it actually exists
@@ -215,6 +236,10 @@ impl ContextInitServer {
             return Ok(first_root.clone());
         }
         drop(registered_roots);
+
+        if self.require_path {
+            return Err(path_required());
+        }
 
         // Cascade Step 3: Default root or current working directory
         if let Some(ref def) = self.default_root {
@@ -654,11 +679,12 @@ impl ContextInitServer {
         let p = params.0;
         let resolved = self.resolve_context(p.path.as_deref(), None).await?;
         // An explicit directory is the workspace itself; otherwise use the resolved project root.
+        // Under `require_path` a relative one is never read against the working directory.
         let root = p
             .path
             .as_deref()
             .map(PathBuf::from)
-            .filter(|d| d.is_dir())
+            .filter(|d| (!self.require_path || d.is_absolute()) && d.is_dir())
             .map(|d| normalize_existing_path(&d))
             .unwrap_or_else(|| resolved.root.clone());
         let explicit_paths: Option<Vec<PathBuf>> =
@@ -744,16 +770,6 @@ impl ContextInitServer {
     }
 }
 
-/// Usage protocol advertised in `ServerConfig.instructions`.
-const SERVER_INSTRUCTIONS: &str = "context-init: navigate the project via its L0-L2 knowledge base instead of reading files broadly. \
-Always pass \"path\": \"<repo_root>\". \
-Route: context_get_subsystems {\"path\":\"<repo_root>\"} -> \
-context_pack {\"path\":\"<repo_root>\",\"subsystem_id\":\"<id>\",\"mode\":\"toc\"} -> \
-context_pack {\"path\":\"<repo_root>\",\"subsystem_id\":\"<id>\",\"files\":[\"<file>\"],\"compress\":false}. \
-style=\"compact\" (default) is the densest. \
-If a reply ends with truncated: true, repeat the same call with \"cursor\": \"<next_cursor>\" or narrow it with files=[...]. \
-Run context_check before finishing; on drift run context_update.";
-
 #[tool_handler(router = Self::tool_router())]
 impl ServerHandler for ContextInitServer {
     fn get_info(&self) -> rmcp::model::ServerConfig {
@@ -763,7 +779,7 @@ impl ServerHandler for ContextInitServer {
                 .build(),
         );
         info.server_info.version = format!("{}+{}", ci_core::VERSION, ci_core::BUILD);
-        info.instructions = Some(SERVER_INSTRUCTIONS.to_string());
+        info.instructions = Some(ci_core::guidance::server_instructions());
         info
     }
 
@@ -836,8 +852,12 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn path_required() -> rmcp::ErrorData {
+    rmcp::ErrorData::invalid_params("pass \"path\": the absolute path of the project root", None)
+}
+
 /// Runs the MCP server listening on stdio transport (D21).
-pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()> {
+pub async fn run_mcp_server(default_root: Option<&Path>, require_path: bool) -> Result<()> {
     eprintln!(
         "context-init MCP server starting (stdio), default_root: {:?}",
         default_root
@@ -846,7 +866,8 @@ pub async fn run_mcp_server(default_root: Option<&Path>) -> Result<()> {
     // Operational events are written per call only for projects whose own config opts in.
     let sink = JsonlTelemetrySink::new(StoragePaths::resolve(default_root).data_dir, true);
     let server = ContextInitServer::new(default_root.map(|p| p.to_path_buf()))
-        .with_telemetry_sink(Arc::new(sink));
+        .with_telemetry_sink(Arc::new(sink))
+        .with_require_path(require_path);
     let (stdin, stdout) = rmcp::transport::io::stdio();
 
     let running = server

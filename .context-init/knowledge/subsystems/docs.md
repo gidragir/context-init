@@ -2,16 +2,16 @@
 directory: docs
 source:
   kind: git
-  blob_sha: 782fd0d89ccb6c21b4ebe5da735dee8ad7efffd031b07e35b110a43f96a0c5fd
-  commit_sha: ca5f8202b6e6981e35893000cb28bdc87897eb38
+  blob_sha: 1f062a5d7de339fe5f5d35f5f1f2ba3aac704e6e0a6202f084231af8539b2d13
+  commit_sha: 57825722acf8ead3503efb25cbf65c94e85d3f0e
 generated_by:
   component: context-init
   role: llm
   model: local
 freshness:
-  total_entries: 26
+  total_entries: 29
   sampled_entries: 15
-  unsampled_entries: 11
+  unsampled_entries: 14
   pending_child_changes: 0
 ---
 
@@ -27,7 +27,6 @@ freshness:
 | Файл | Статус |
 | :--- | :--- |
 | `docs/superpowers/plans/2026-10-23-v0.3-step5-cli.md` | Исходный код |
-| `docs/superpowers/plans/2026-10-24-repo-storage.md` | Исходный код |
 | `docs/superpowers/plans/2026-10-28-complete-design-v0.3-v0.6.md` | Исходный код |
 | `docs/superpowers/plans/2026-10-29-context-init-adoption-and-integrity.md` | Исходный код |
 | `docs/superpowers/plans/2026-11-01-data-projects-production.md` | Исходный код |
@@ -35,14 +34,15 @@ freshness:
 | `docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md` | Исходный код |
 | `docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md` | Исходный код |
 | `docs/superpowers/plans/2026-11-29-update-idempotency.md` | Исходный код |
-| `docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md` | Исходный код |
+| `docs/superpowers/plans/2026-12-24-context-init-plugin.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-29-backlog-decomposition.md` | Исходный код |
 | `docs/superpowers/specs/2026-11-29-symbol-graph-design.md` | Исходный код |
+| `docs/superpowers/specs/2026-12-24-context-init-plugin-design.md` | Исходный код |
 
-Показаны ключевые файлы: 15 из 26. Полный список: `context-init pack docs --toc`.
+Показаны ключевые файлы: 15 из 29. Полный список: `context-init pack docs --toc`.
 
 ## 🔑 Ключевой контракт и экспорты
 ```text
@@ -53,6 +53,7 @@ pub has_drift: bool, pub missing_in_fs: Vec<String>, pub untracked_in_knowledge:
 pub fn validate_model_override(config: &ci_core::config::Config, model_override: Option<&str>) -> Result<()>
 pub fn atomic_write_str(path: &Path, content: &str) -> Result<()>
 pub fn create_secure_temp_markdown(content: &str) -> Result<std::path::PathBuf>
+pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String
 ```
 
 ## 🧪 Запуск и тестирование

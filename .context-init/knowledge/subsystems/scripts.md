@@ -2,22 +2,22 @@
 directory: scripts
 source:
   kind: git
-  blob_sha: 4f617b2ca73420f09e98c92444e53343a2b98c9c55dd1e5a4d7e7ac7ba03a2ae
-  commit_sha: 58bf396c02b3aef75ee9bdb3303c7119dec881ff
+  blob_sha: 5ad4d7fdef241b6a3291fddef84d06aed883ade2edee8310f05719e5e02d1634
+  commit_sha: a3d6e99aa6bc879bddd20071d30750b3886aedf5
 generated_by:
   component: context-init
   role: update
   model: none
 freshness:
-  total_entries: 9
-  sampled_entries: 9
+  total_entries: 10
+  sampled_entries: 10
   unsampled_entries: 0
   pending_child_changes: 0
 ---
 
 # Подсистема: Scripts (L1)
 
-Модуль и компоненты директории `scripts` (9 файлов)
+Модуль и компоненты директории `scripts` (10 файлов)
 
 > **Идентификатор:** `scripts`
 > **Теги:** Rust (Cargo), scripts
@@ -27,6 +27,7 @@ freshness:
 | Файл | Статус |
 | :--- | :--- |
 | `scripts/audit-sessions.py` | Исходный код |
+| `scripts/check-plugin-version.sh` | Исходный код |
 | `scripts/probe-adoption.sh` | Исходный код |
 | `scripts/probes/01-telemetry-wiring.md` | Исходный код |
 | `scripts/probes/02-card-rendering.md` | Исходный код |

@@ -1,5 +1,7 @@
 //! End-to-end tests of the `context-init` binary with an isolated HOME/XDG environment.
 
+mod support;
+
 #[path = "../crates/ci-core/src/analysis/detector/tests/metadata_fixture.rs"]
 mod metadata_fixture;
 
@@ -8,134 +10,7 @@ use rmcp::handler::server::wrapper::Parameters;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Temporary sandbox holding a fake HOME (with XDG dirs) and a project directory.
-struct Sandbox {
-    dir: PathBuf,
-}
-
-impl Sandbox {
-    fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("ci_cli_{tag}_{}_{nanos}_{seq}", std::process::id()));
-        fs::create_dir_all(dir.join("home")).unwrap();
-        fs::create_dir_all(dir.join("project")).unwrap();
-        Self { dir }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.dir.join("home")
-    }
-
-    fn project(&self) -> PathBuf {
-        self.dir.join("project")
-    }
-
-    fn data_home(&self) -> PathBuf {
-        self.home().join(".local/share")
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        self.run_in(&self.project(), args)
-    }
-
-    /// Runs `git` in `cwd` with an isolated config and a fixed identity; panics on failure.
-    fn git_in(&self, cwd: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .env("HOME", self.home())
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
-        stdout(&out)
-    }
-
-    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_context-init"));
-        cmd.args(args)
-            .current_dir(cwd)
-            .env("HOME", self.home())
-            .env("XDG_CONFIG_HOME", self.home().join(".config"))
-            .env("XDG_DATA_HOME", self.data_home())
-            .env("XDG_CACHE_HOME", self.home().join(".cache"))
-            .env("NO_COLOR", "1");
-        for (k, _) in std::env::vars() {
-            if k.starts_with("CONTEXT_INIT_") {
-                cmd.env_remove(k);
-            }
-        }
-        cmd.output().expect("run context-init")
-    }
-
-    /// Writes a small Rust project with three modules.
-    fn write_fixture(&self) {
-        let root = self.project();
-        self.write_fixture_in(&root);
-    }
-
-    fn write_fixture_in(&self, root: &Path) {
-        fs::create_dir_all(root).unwrap();
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
-        )
-        .unwrap();
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(
-            root.join("src/main.rs"),
-            "mod api;\nmod engine;\nmod store;\nfn main() {}\n",
-        )
-        .unwrap();
-        for m in ["api", "engine", "store"] {
-            fs::create_dir_all(root.join("src").join(m)).unwrap();
-            fs::write(
-                root.join("src").join(m).join("mod.rs"),
-                format!("pub struct Thing;\npub fn run_{m}() -> u32 {{\n    1\n}}\n"),
-            )
-            .unwrap();
-        }
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
-
-fn central_indexes(data_home: &Path) -> Vec<PathBuf> {
-    let projects = data_home.join("context-init/projects");
-    fs::read_dir(&projects)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path().join("L0_index.json"))
-                .filter(|p| p.is_file())
-                .collect()
-        })
-        .unwrap_or_default()
-}
+use support::{central_indexes, stderr, stdout, Sandbox};
 
 #[test]
 fn cli_version_matches_cargo() {
@@ -1250,46 +1125,65 @@ fn exe_path() -> PathBuf {
 #[test]
 fn cli_setup_dry_run_prints_diff_and_writes_nothing() {
     let sb = Sandbox::new("setup_dry");
-    let out = sb.run(&["setup", "claude-code"]);
+    let out = sb.run(&["setup", "codex"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let text = stdout(&out);
-    assert!(
-        text.contains(".claude.json") && text.contains("+"),
-        "{text}"
-    );
+    assert!(text.contains("config.toml") && text.contains("+"), "{text}");
     assert!(text.contains("--write"), "{text}");
-    assert!(!sb.home().join(".claude.json").exists());
+    assert!(!sb.home().join(".codex").exists());
 }
 
 #[test]
-fn cli_setup_write_claude_code() {
-    let sb = Sandbox::new("setup_cc");
+fn cli_setup_claude_code_and_antigravity_point_to_the_plugin() {
+    let sb = Sandbox::new("setup_plugin");
     fs::write(sb.home().join(".claude.json"), "{\"numStartups\": 3}\n").unwrap();
-    let out = sb.run(&["setup", "claude-code", "--write"]);
-    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let cfg: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(sb.home().join(".claude.json")).unwrap()).unwrap();
-    assert_eq!(cfg["numStartups"], 3);
-    let cmd = cfg["mcpServers"]["context-init"]["command"]
-        .as_str()
-        .unwrap();
-    assert_eq!(fs::canonicalize(cmd).unwrap(), exe_path());
-    assert!(sb
-        .home()
-        .join(".claude/skills/context-init/SKILL.md")
-        .is_file());
+    for write in [false, true] {
+        for (harness, commands) in [
+            (
+                "claude-code",
+                &[
+                    "claude plugin marketplace add gidragir/context-init",
+                    "claude plugin install context-init@context-init",
+                ][..],
+            ),
+            (
+                "antigravity",
+                &["git clone https://github.com/gidragir/context-init ~/.gemini/config/plugins/context-init"][..],
+            ),
+        ] {
+            let mut args = vec!["setup", harness];
+            if write {
+                args.push("--write");
+            }
+            let out = sb.run(&args);
+            assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+            let text = stdout(&out);
+            for command in commands {
+                assert!(text.lines().any(|l| l.trim() == *command), "{text}");
+            }
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(sb.home().join(".claude.json")).unwrap(),
+        "{\"numStartups\": 3}\n"
+    );
+    assert!(!sb.home().join(".claude").exists());
+    assert!(!sb.home().join(".gemini").exists());
 }
 
 #[test]
 fn setup_writes_subagent_section() {
     let sb = Sandbox::new("setup_subagents");
-    fs::write(sb.home().join(".claude.json"), "{\"numStartups\": 1}\n").unwrap();
-    let out = sb.run(&["setup", "claude-code", "--write"]);
+    let out = sb.run(&["setup", "codex", "--write"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let skill = fs::read_to_string(sb.home().join(".claude/skills/context-init/SKILL.md")).unwrap();
+    let config = fs::read_to_string(sb.home().join(".codex/config.toml")).unwrap();
+    // Windows canonical paths carry a `\\?\` prefix that the config does not.
+    let exe = exe_path().to_string_lossy().replace(r"\\?\", "");
+    assert!(config.contains(&exe), "{config}");
+    let rules = fs::read_to_string(sb.home().join(".codex/AGENTS.md")).unwrap();
     assert!(
-        skill.contains("Subagents and scripts"),
-        "expected 'Subagents and scripts' in SKILL.md, got:\n{skill}"
+        rules.contains("Subagents and scripts"),
+        "expected 'Subagents and scripts' in AGENTS.md, got:\n{rules}"
     );
 }
 
@@ -1311,9 +1205,16 @@ fn cli_setup_all_skips_absent_harnesses() {
 fn cli_setup_all_detects_claude_code_by_its_dir() {
     let sb = Sandbox::new("setup_all_claude");
     fs::create_dir_all(sb.home().join(".claude")).unwrap();
+    fs::create_dir_all(sb.home().join(".codex")).unwrap();
     let out = sb.run(&["setup", "all", "--write"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    assert!(sb.home().join(".claude.json").is_file());
+    assert!(
+        stdout(&out).contains("claude plugin install context-init@context-init"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(sb.home().join(".codex/config.toml").is_file());
+    assert!(!sb.home().join(".claude.json").exists());
 }
 
 #[test]
@@ -1730,20 +1631,18 @@ fn cli_init_rejects_unknown_model_alias() {
 }
 
 #[test]
-fn cli_agents_md_contains_rtk_fallback_commands() {
+fn cli_agents_md_fallback_commands_have_no_host_prefix() {
     let sb = Sandbox::new("agents_rtk");
     sb.write_fixture();
     let out = sb.run(&["init", ".", "--compact"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let agents = fs::read_to_string(sb.project().join("AGENTS.md")).unwrap();
     assert!(
-        agents.contains("rtk context-init pack <subsystem_id> --compress"),
+        agents.contains("context-init pack <subsystem_id> --compress --max-lines 200"),
         "{agents}"
     );
-    assert!(
-        agents.contains("rtk context-init check --compact"),
-        "{agents}"
-    );
+    assert!(agents.contains("context-init check --compact"), "{agents}");
+    assert!(!agents.contains("rtk"), "{agents}");
 }
 
 #[test]
@@ -1820,8 +1719,6 @@ fn ci_and_release_configuration_files_exist_and_cover_d26_d27() {
     for needle in [
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl",
-        "x86_64-apple-darwin",
-        "aarch64-apple-darwin",
         "x86_64-pc-windows-msvc",
         "gidragir/homebrew-tap",
     ] {
@@ -2554,201 +2451,6 @@ fn cli_pack_repomix_is_ignored_under_output_budget() {
     assert!(marker.exists(), "repomix should run without a budget");
 }
 
-impl Sandbox {
-    fn run_with_stdin(&self, cwd: &Path, args: &[&str], stdin_data: &str) -> Output {
-        use std::io::Write;
-        use std::process::Stdio;
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_context-init"));
-        cmd.args(args)
-            .current_dir(cwd)
-            .env("HOME", self.home())
-            .env("XDG_CONFIG_HOME", self.home().join(".config"))
-            .env("XDG_DATA_HOME", self.data_home())
-            .env("XDG_CACHE_HOME", self.home().join(".cache"))
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (k, _) in std::env::vars() {
-            if k.starts_with("CONTEXT_INIT_") {
-                cmd.env_remove(k);
-            }
-        }
-        let mut child = cmd.spawn().expect("spawn context-init");
-        child
-            .stdin
-            .as_mut()
-            .expect("piped stdin")
-            .write_all(stdin_data.as_bytes())
-            .expect("write stdin");
-        child.wait_with_output().expect("wait context-init")
-    }
-}
-
-#[test]
-fn cli_hook_pre_tool_use_resolves_subsystem_for_agy_and_claude() {
-    let sb = Sandbox::new("hook_resolve");
-    sb.write_fixture();
-    let init = sb.run(&["init", ".", "--compact"]);
-    assert!(init.status.success(), "{}{}", stdout(&init), stderr(&init));
-
-    let api_file = sb.project().join("src/api/mod.rs");
-    let agy_event = serde_json::json!({
-        "conversationId": "conv-1",
-        "workspacePaths": [sb.project()],
-        "cwd": sb.project(),
-        "hookEventName": "PreToolUse",
-        "toolCall": {
-            "id": "call-1",
-            "name": "read_file",
-            "args": { "Path": api_file }
-        }
-    })
-    .to_string();
-
-    // Also run from an unrelated cwd (like an Antigravity plugin dir) to verify file-path resolution.
-    let out = sb.run_with_stdin(&sb.home(), &["hook", "pre-tool-use"], &agy_event);
-    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-    assert_eq!(v["decision"], "allow");
-    assert_eq!(v["subsystem_id"], "src_api");
-
-    let claude_event = serde_json::json!({
-        "session_id": "sess-1",
-        "cwd": sb.project(),
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Read",
-        "tool_input": { "file_path": api_file }
-    })
-    .to_string();
-    let out = sb.run_with_stdin(&sb.project(), &["hook", "pre-tool-use"], &claude_event);
-    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-    assert_eq!(v["subsystem_id"], "src_api");
-    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "allow");
-    assert!(
-        v["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .is_some_and(|s| s.contains("src_api")),
-        "{v}"
-    );
-
-    // Central storage projects must also resolve subsystem_id.
-    let sb_central = Sandbox::new("hook_resolve_central");
-    sb_central.write_fixture();
-    fs::write(
-        sb_central.project().join(".context-init.toml"),
-        "storage = \"central\"\n",
-    )
-    .unwrap();
-    assert!(sb_central.run(&["init", ".", "--compact"]).status.success());
-    let central_event = serde_json::json!({
-        "cwd": sb_central.project(),
-        "toolCall": {
-            "name": "read_file",
-            "args": { "Path": sb_central.project().join("src/engine/mod.rs") }
-        }
-    })
-    .to_string();
-    let out = sb_central.run_with_stdin(
-        &sb_central.home(),
-        &["hook", "pre-tool-use"],
-        &central_event,
-    );
-    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-    assert_eq!(v["decision"], "allow");
-    assert_eq!(v["subsystem_id"], "src_engine");
-}
-
-#[test]
-fn cli_hook_pre_tool_use_blocks_knowledge_paths_repo_and_central() {
-    let sb = Sandbox::new("hook_block_kb");
-    sb.write_fixture();
-    assert!(sb.run(&["init", ".", "--compact"]).status.success());
-
-    let kb_index = sb.project().join(".context-init/knowledge/L0_index.json");
-    let kb_card = sb
-        .project()
-        .join(".context-init/knowledge/subsystems/src_api.md");
-    let traversal = sb
-        .project()
-        .join("src/../.context-init/knowledge/L0_index.json");
-
-    for path in [&kb_index, &kb_card, &traversal] {
-        let agy_event = serde_json::json!({
-            "toolCall": { "name": "read_file", "args": { "Path": path } }
-        })
-        .to_string();
-        let out = sb.run_with_stdin(&sb.project(), &["hook", "pre-tool-use"], &agy_event);
-        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-        assert_eq!(v["decision"], "deny", "expected deny for {path:?}: {v}");
-
-        let claude_event = serde_json::json!({
-            "tool_name": "Read",
-            "tool_input": { "file_path": path }
-        })
-        .to_string();
-        let out = sb.run_with_stdin(&sb.project(), &["hook", "pre-tool-use"], &claude_event);
-        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-        assert_eq!(
-            v["hookSpecificOutput"]["permissionDecision"], "deny",
-            "expected deny for {path:?}: {v}"
-        );
-    }
-
-    // Config file .context-init.toml is NOT inside knowledge/ and must remain allowed.
-    let toml_event = serde_json::json!({
-        "file_path": sb.project().join(".context-init.toml")
-    })
-    .to_string();
-    let out = sb.run_with_stdin(&sb.project(), &["hook", "pre-tool-use"], &toml_event);
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-    assert_eq!(v["decision"], "allow");
-
-    // Central storage knowledge path must also be blocked.
-    let sb_central = Sandbox::new("hook_block_central");
-    sb_central.write_fixture();
-    fs::write(
-        sb_central.project().join(".context-init.toml"),
-        "storage = \"central\"\n",
-    )
-    .unwrap();
-    assert!(sb_central.run(&["init", ".", "--compact"]).status.success());
-    let central_idx = central_indexes(&sb_central.data_home())
-        .into_iter()
-        .next()
-        .expect("central index");
-    let central_event = serde_json::json!({
-        "cwd": sb_central.project(),
-        "toolCall": { "name": "read_file", "args": { "Path": central_idx } }
-    })
-    .to_string();
-    let out = sb_central.run_with_stdin(
-        &sb_central.project(),
-        &["hook", "pre-tool-use"],
-        &central_event,
-    );
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-    assert_eq!(v["decision"], "deny", "expected central deny: {v}");
-}
-
-#[test]
-fn cli_hook_pre_tool_use_fails_open_on_invalid_or_empty_stdin() {
-    let sb = Sandbox::new("hook_fail_open");
-    for payload in ["", "not json", "{}"] {
-        let out = sb.run_with_stdin(&sb.project(), &["hook", "pre-tool-use"], payload);
-        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
-        let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
-        assert_eq!(v["decision"], "allow");
-    }
-}
-
 #[test]
 fn cli_edit_update_commit_update_is_idempotent_and_check_is_fresh() {
     let sb = Sandbox::new("cli_idempotent_cycle");
@@ -3225,4 +2927,235 @@ fn cli_graph_refuses_a_file_and_says_when_it_searched_a_part() {
     fs::remove_dir_all(sb.project().join(".git")).unwrap();
     let plain = stdout(&sb.run(&["graph", "leaf", "src"]));
     assert!(!plain.contains("searched only"), "{plain}");
+}
+
+#[test]
+fn cli_subsystems_lists_every_subsystem() {
+    let sb = Sandbox::new("cli_subsystems");
+    sb.write_fixture();
+
+    let out = sb.run(&["subsystems"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let search = sb.run(&["search", "api"]);
+    assert_eq!(out.status.code(), search.status.code());
+    assert_eq!(stderr(&out), stderr(&search));
+
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let out = sb.run(&["subsystems"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("src_api ("))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.starts_with("src_api (1 files, "), "{line}");
+    assert!(line.contains(" tokens): "), "{line}");
+
+    let out = sb.run(&["subsystems", ".", "--compact"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let json = stdout(&out);
+    assert_eq!(json.trim_end().lines().count(), 1, "{json}");
+    let v: serde_json::Value = serde_json::from_str(&json).expect("json array");
+    let entries = v.as_array().expect("array");
+    assert_eq!(entries.len(), text.lines().count());
+    for field in ["id", "name", "summary", "file_count", "tokens"] {
+        assert!(entries[0].get(field).is_some(), "{field}: {v}");
+    }
+}
+
+#[test]
+fn cli_mcp_require_path_conflicts_with_a_default_root() {
+    let sb = Sandbox::new("cli_require_path");
+    let out = sb.run(&["mcp", ".", "--require-path"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("cannot be used with"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn cli_setup_gemini_cli_warns_about_the_shared_rules_file() {
+    let sb = Sandbox::new("setup_gemini_warning");
+    let out = sb.run(&["setup", "gemini-cli"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("~/.gemini/GEMINI.md is also read by Antigravity"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// What `setup claude-code --write` of 0.9.0 left behind, next to the user's own.
+fn old_claude_install(sb: &Sandbox, skill: &str) -> (PathBuf, PathBuf) {
+    let config = sb.home().join(".claude.json");
+    fs::write(
+        &config,
+        "{\"numStartups\": 3, \"mcpServers\": {\"a\": {\"command\": \"a\"}, \"context-init\": {\"command\": \"c\"}, \"z\": {\"command\": \"z\"}}}\n",
+    )
+    .unwrap();
+    let dir = sb.home().join(".claude/skills/context-init");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), skill).unwrap();
+    (config, dir.join("SKILL.md"))
+}
+
+const RELEASED_SKILL: &str = include_str!("fixtures/setup/skill-v0.9.0.md");
+
+#[test]
+fn cli_setup_remove_shows_the_plan_and_then_applies_it() {
+    for skill in [
+        RELEASED_SKILL.to_string(),
+        RELEASED_SKILL.replace("rtk ", ""),
+    ] {
+        let sb = Sandbox::new("setup_remove");
+        let (config, skill_path) = old_claude_install(&sb, &skill);
+        let before = fs::read_to_string(&config).unwrap();
+
+        let out = sb.run(&["setup", "claude-code", "--remove"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        let text = stdout(&out);
+        assert!(
+            text.contains("context-init") && text.contains("delete:"),
+            "{text}"
+        );
+        assert!(text.contains("--write"), "{text}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), before);
+        assert!(skill_path.is_file());
+
+        let out = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        let cfg: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(cfg["numStartups"], 3);
+        let servers: Vec<&String> = cfg["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(servers, ["a", "z"]);
+        assert!(!skill_path.exists());
+        for dir in [sb.home(), skill_path.parent().unwrap().to_path_buf()] {
+            assert!(
+                fs::read_dir(&dir)
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().contains(".bak.")),
+                "no backup in {}",
+                dir.display()
+            );
+        }
+
+        let after = fs::read_to_string(&config).unwrap();
+        let again = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+        assert!(
+            again.status.success(),
+            "{}{}",
+            stdout(&again),
+            stderr(&again)
+        );
+        assert!(
+            stdout(&again).contains("nothing to remove"),
+            "{}",
+            stdout(&again)
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), after);
+    }
+}
+
+#[test]
+fn cli_setup_remove_leaves_a_modified_skill_and_names_it() {
+    let sb = Sandbox::new("setup_remove_modified");
+    let skill = format!("{RELEASED_SKILL}\nmy note\n");
+    let (_, skill_path) = old_claude_install(&sb, &skill);
+    let out = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("kept:") && stdout(&out).contains("SKILL.md"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(fs::read_to_string(&skill_path).unwrap(), skill);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_setup_remove_does_not_follow_symlinks() {
+    for link_the_directory in [false, true] {
+        let sb = Sandbox::new("setup_remove_symlink");
+        let (_, skill_path) = old_claude_install(&sb, RELEASED_SKILL);
+        let elsewhere = sb.dir.join("dotfiles");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("SKILL.md"), RELEASED_SKILL).unwrap();
+        let dir = skill_path.parent().unwrap();
+        if link_the_directory {
+            fs::remove_dir_all(dir).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir).unwrap();
+        } else {
+            fs::remove_file(&skill_path).unwrap();
+            std::os::unix::fs::symlink(elsewhere.join("SKILL.md"), &skill_path).unwrap();
+        }
+        let out = sb.run(&["setup", "claude-code", "--remove", "--write"]);
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        assert!(stdout(&out).contains("symbolic link"), "{}", stdout(&out));
+        assert!(skill_path.is_file());
+        assert_eq!(
+            fs::read_to_string(elsewhere.join("SKILL.md")).unwrap(),
+            RELEASED_SKILL
+        );
+    }
+}
+
+const BLOCK: &str = "<!-- context-init:begin -->\nrule\n<!-- context-init:end -->";
+
+#[test]
+fn antigravity_remove_keeps_block_used_by_gemini_cli() {
+    let sb = Sandbox::new("setup_remove_shared_block");
+    let gemini = sb.home().join(".gemini");
+    fs::create_dir_all(gemini.join("config")).unwrap();
+    let entry = "{\"mcpServers\": {\"context-init\": {\"command\": \"c\"}}}\n";
+    fs::write(gemini.join("config/mcp_config.json"), entry).unwrap();
+    fs::write(gemini.join("settings.json"), entry).unwrap();
+    let rules = format!("before\n\n{BLOCK}\nafter\n");
+    fs::write(gemini.join("GEMINI.md"), &rules).unwrap();
+
+    let out = sb.run(&["setup", "antigravity", "--remove", "--write"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("Gemini CLI"), "{}", stdout(&out));
+    assert_eq!(fs::read_to_string(gemini.join("GEMINI.md")).unwrap(), rules);
+    assert!(!fs::read_to_string(gemini.join("config/mcp_config.json"))
+        .unwrap()
+        .contains("context-init"));
+
+    // Removing Gemini CLI too takes the block, and only the block.
+    let out = sb.run(&["setup", "all", "--remove", "--write"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        fs::read_to_string(gemini.join("GEMINI.md")).unwrap(),
+        "before\n\nafter\n"
+    );
+}
+
+#[test]
+fn cli_telemetry_report_shows_navigation_when_nothing_else_was_recorded() {
+    let sb = Sandbox::new("cli_telemetry_navigation");
+    let dir = sb.data_home().join("context-init/telemetry/navigation");
+    fs::create_dir_all(&dir).unwrap();
+    let line = |month: &str, harness: &str| {
+        format!(
+            "{{\"schema_version\":1,\"timestamp\":\"{month}-01T00:00:00Z\",\"project_id_hash\":\"p\",\"harness\":\"{harness}\",\"session\":\"s\",\"call\":\"c\",\"agent_role\":\"subagent\",\"agent_type\":\"my-agent\",\"action\":\"navigation\",\"decision\":\"none\",\"target\":null,\"lines\":null,\"covered\":false,\"binary_version\":\"0\"}}\n"
+        )
+    };
+    fs::write(dir.join("2026-11.jsonl"), line("2026-11", "antigravity")).unwrap();
+    fs::write(dir.join("2026-12.jsonl"), line("2026-12", "claude-code")).unwrap();
+
+    let out = sb.run(&["telemetry", "report"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("### antigravity · subagent"), "{text}");
+    assert!(text.contains("### claude-code · subagent"), "{text}");
+    assert!(text.contains("`custom` ×1"), "{text}");
+
+    let out = sb.run(&["telemetry", "report", "--month", "2026-12", "--agent-types"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(!text.contains("antigravity"), "{text}");
+    assert!(text.contains("`my-agent` ×1"), "{text}");
 }

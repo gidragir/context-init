@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 
 use ci_core::config::is_binary_available;
 use ci_core::storage::now_rfc3339;
+use ci_core::telemetry::navigation::{render_navigation_report, NavigationLog};
 use ci_core::telemetry::{read_jsonl_file, render_telemetry_report, JsonlTelemetrySink};
 
 use super::GlobalArgs;
@@ -30,6 +31,9 @@ pub enum TelemetryCommand {
         /// Include free-text feedback notes (hidden by default)
         #[arg(long)]
         notes: bool,
+        /// Show custom agent type names (shown as `custom` by default)
+        #[arg(long)]
+        agent_types: bool,
         /// Offer the digest as a GitHub issue (via `gh`, or a prefilled link)
         #[arg(long)]
         submit: bool,
@@ -70,6 +74,7 @@ pub fn run(global: &GlobalArgs, args: &TelemetryArgs) -> Result<ExitCode> {
     let TelemetryCommand::Report {
         month,
         notes,
+        agent_types,
         submit,
         yes,
     } = &args.command;
@@ -86,7 +91,8 @@ pub fn run(global: &GlobalArgs, args: &TelemetryArgs) -> Result<ExitCode> {
         }
         None => sink.read_all_events()?,
     };
-    if events.is_empty() {
+    let navigation = NavigationLog::new(sink.telemetry_dir()).read(month.as_deref())?;
+    if events.is_empty() && navigation.is_empty() {
         if project.config.telemetry.enabled {
             println!(
                 "No telemetry events recorded yet in {}.",
@@ -100,7 +106,13 @@ pub fn run(global: &GlobalArgs, args: &TelemetryArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let digest = render_telemetry_report(&events, *notes);
+    let mut digest = String::new();
+    if !events.is_empty() {
+        digest.push_str(&render_telemetry_report(&events, *notes));
+    }
+    if !navigation.is_empty() {
+        digest.push_str(&render_navigation_report(&navigation, *agent_types));
+    }
     print!("{digest}");
     if !submit {
         return Ok(ExitCode::SUCCESS);

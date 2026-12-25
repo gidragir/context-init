@@ -13,6 +13,9 @@
 - Правку `analysis/lang/` или `analysis/graph/` сравните старым и новым бинарником на копиях чужих крейтов из `~/.cargo/registry/src`: пропавшие символы тесты этого репозитория не ловят.
 - Разбор исходников проверяйте файлом с 20 000 имён, вызовов и уровней вложенности: квадратичное время и падения на таких файлах уже встречались.
 - `CHANGELOG.md` генерирует release-plz из Conventional Commits; вручную не редактируется.
+- Служебные каталоги (`.vault`, `.turbo`, `out`, `.svelte-kit`, `.astro`, `.parcel-cache` и подобные) игнорируются на любом уровне пути (`is_ignored_path`).
+- JSON и MD базы знаний заканчиваются `\n`: на это полагаются линтеры и pre-commit.
+- Релиз — слияние PR `chore: release vX.Y.Z`, который открывает release-plz. После слияния в основном checkout: `rtk mise run install` и перезапуск MCP-сервера.
 
 ## 🗺 Архитектурная карта и навигация (OpenViking L0-L2)
 
@@ -30,7 +33,7 @@
 
 Ответ с `truncated: true` — повторите вызов с `cursor` из футера или сузьте `files`.
 
-Без доступа к MCP (субагенты, скрипты): `rtk context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor "cur_..."`) и `rtk context-init check --compact`. Кто вызывает функцию Rust и что затронет её правка: `rtk context-init graph <имя>` (`--mode impact`), а не `rg`.
+Без доступа к MCP (субагенты, скрипты): `context-init pack <subsystem_id> --compress --max-lines 200` (`--toc`, `--files <f> --no-compress`, `--cursor "cur_..."`) и `context-init check --compact`. Кто вызывает функцию Rust и что затронет её правка: `context-init graph <name>` (`--mode impact`), а не `rg`.
 
 ### 📦 Подсистемы
 
