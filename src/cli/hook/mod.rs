@@ -13,6 +13,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+use ci_core::config::is_rtk_available;
 use ci_core::guidance::subagent_start_text;
 use event::{extract_cwd_hint, extract_target_path};
 use target::{
@@ -149,19 +150,12 @@ fn subagent_start() -> ExitCode {
         let out = serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "SubagentStart",
-                "additionalContext": subagent_start_text(rtk_on_path()),
+                "additionalContext": subagent_start_text(is_rtk_available()),
             }
         });
         let _ = writeln!(std::io::stdout().lock(), "{out}");
     }
     ExitCode::SUCCESS
-}
-
-/// The `rtk` prefix belongs only on a host that has `rtk`.
-fn rtk_on_path() -> bool {
-    let name = format!("rtk{}", std::env::consts::EXE_SUFFIX);
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&name).is_file()))
 }
 
 fn read_stdin_if_piped() -> String {

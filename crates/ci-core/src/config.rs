@@ -601,6 +601,42 @@ pub struct TelemetryConfig {
     pub enabled: bool,
 }
 
+/// What `hook guard` does with a whole read of a large file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardMode {
+    Deny,
+    Hint,
+    #[default]
+    Off,
+}
+
+/// `[hooks.<agent>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessHookConfig {
+    pub guard: GuardMode,
+    /// A file with more lines than this is large.
+    pub min_lines: usize,
+}
+
+impl Default for HarnessHookConfig {
+    fn default() -> Self {
+        Self {
+            guard: GuardMode::Off,
+            min_lines: 200,
+        }
+    }
+}
+
+/// `[hooks]`: one table per agent. Binaries older than this section reject it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HooksConfig {
+    #[serde(rename = "claude-code", default)]
+    pub claude_code: HarnessHookConfig,
+    #[serde(default)]
+    pub antigravity: HarnessHookConfig,
+}
+
 /// Command-line overrides with highest priority in the configuration cascade (D11, D16).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliOverrides {
@@ -785,6 +821,9 @@ pub struct Config {
     /// Opt-in telemetry settings (`[telemetry]`, D28).
     #[serde(default)]
     pub telemetry: TelemetryConfig,
+    /// Per-agent hook behaviour (`[hooks.<agent>]`).
+    #[serde(default)]
+    pub hooks: HooksConfig,
     /// Config files applied by `load` (not serialized).
     #[serde(skip)]
     #[schemars(skip)]
@@ -831,6 +870,7 @@ impl Default for Config {
             models: BTreeMap::new(),
             roles: RolesConfig::default(),
             telemetry: TelemetryConfig::default(),
+            hooks: HooksConfig::default(),
             loaded_sources: Vec::new(),
             origins: BTreeMap::new(),
         }
@@ -889,6 +929,35 @@ struct PartialTelemetryConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PartialHarnessHookConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guard: Option<GuardMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_lines: Option<usize>,
+}
+
+impl PartialHarnessHookConfig {
+    fn apply(self, onto: &mut HarnessHookConfig) {
+        if let Some(guard) = self.guard {
+            onto.guard = guard;
+        }
+        if let Some(min_lines) = self.min_lines {
+            onto.min_lines = min_lines;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartialHooksConfig {
+    #[serde(rename = "claude-code", skip_serializing_if = "Option::is_none")]
+    claude_code: Option<PartialHarnessHookConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antigravity: Option<PartialHarnessHookConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PartialModelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<ModelKind>,
@@ -929,6 +998,8 @@ struct PartialConfig {
     roles: Option<PartialRolesConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     telemetry: Option<PartialTelemetryConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hooks: Option<PartialHooksConfig>,
 }
 
 impl Config {
@@ -1120,6 +1191,14 @@ impl Config {
         if let Some(telemetry) = partial.telemetry {
             if let Some(enabled) = telemetry.enabled {
                 self.telemetry.enabled = enabled;
+            }
+        }
+        if let Some(hooks) = partial.hooks {
+            if let Some(claude_code) = hooks.claude_code {
+                claude_code.apply(&mut self.hooks.claude_code);
+            }
+            if let Some(antigravity) = hooks.antigravity {
+                antigravity.apply(&mut self.hooks.antigravity);
             }
         }
         self.origins
@@ -1421,6 +1500,16 @@ search = ["none"]
 
 [telemetry]
 enabled = false  # opt-in usage telemetry
+
+# What `context-init hook guard` does with a whole read of a source file longer
+# than `min_lines`: deny | hint | off. Older binaries reject this section, so
+# uncomment it only once nothing on this machine runs one.
+# [hooks.claude-code]
+# guard = "off"
+# min_lines = 200
+# [hooks.antigravity]
+# guard = "off"      # `hint` means silence here
+# min_lines = 200
 "#
     .to_string()
 }
@@ -1610,6 +1699,54 @@ mod origin_tests {
 
     fn origin(cfg: &Config, key: &str) -> ConfigOrigin {
         cfg.key_origins().unwrap()[key]
+    }
+
+    #[test]
+    fn hooks_config_defaults_to_off() {
+        let cfg = Config::default();
+        for hook in [cfg.hooks.claude_code, cfg.hooks.antigravity] {
+            assert_eq!(hook.guard, GuardMode::Off);
+            assert_eq!(hook.min_lines, 200);
+        }
+    }
+
+    #[test]
+    fn hooks_config_is_read_per_harness() {
+        let cfg = layers(
+            Some("[hooks.claude-code]\nguard = \"deny\"\nmin_lines = 300\n"),
+            Some("[hooks.antigravity]\nguard = \"hint\"\n"),
+            &[],
+            &CliOverrides::default(),
+        );
+        assert_eq!(cfg.hooks.claude_code.guard, GuardMode::Deny);
+        assert_eq!(cfg.hooks.claude_code.min_lines, 300);
+        assert_eq!(cfg.hooks.antigravity.guard, GuardMode::Hint);
+        assert_eq!(cfg.hooks.antigravity.min_lines, 200);
+        assert_eq!(
+            origin(&cfg, "hooks.claude-code.guard"),
+            ConfigOrigin::Global
+        );
+        assert_eq!(
+            origin(&cfg, "hooks.antigravity.guard"),
+            ConfigOrigin::Project
+        );
+        assert_eq!(
+            origin(&cfg, "hooks.antigravity.min_lines"),
+            ConfigOrigin::Default
+        );
+    }
+
+    #[test]
+    fn hooks_config_rejects_unknown_fields_and_modes() {
+        for file in [
+            "[hooks.claude-code]\nguards = \"deny\"\n",
+            "[hooks.codex]\nguard = \"deny\"\n",
+            "[hooks.claude-code]\nguard = 5\n",
+            "[hooks.claude-code]\nguard = \"block\"\n",
+        ] {
+            let parsed = Config::from_layers(Some(file), None, |_| None, &CliOverrides::default());
+            assert!(parsed.is_err(), "{file}");
+        }
     }
 
     #[test]

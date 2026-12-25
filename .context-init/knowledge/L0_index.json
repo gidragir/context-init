@@ -88,7 +88,7 @@
         "pub fn knowledge_deny_text(rtk: bool) -> String",
         "pub fn large_file_text(lines: usize, subsystem_id: &str, command: &str) -> String"
       ],
-      "symbols_digest": "d6f7654680ea360b",
+      "symbols_digest": "437a683447cb8f1d",
       "test_command": "rtk cargo test -p ci-core",
       "summary_source": "heuristic"
     },
@@ -862,7 +862,7 @@
         "pub fn is_binary_available(bin_name: &str) -> bool",
         "pub fn is_binary_available_in_path(bin_name: &str, path_var: Option<&OsStr>) -> bool"
       ],
-      "symbols_digest": "6b9b3c622cb487e6",
+      "symbols_digest": "a6f1c08e0c621399",
       "test_command": "rtk cargo test -p ci-core",
       "parent": "crates_ci-core",
       "summary_source": "heuristic"
@@ -2186,6 +2186,6 @@
   ],
   "generator": {
     "version": "0.9.0",
-    "build": "b1dfa3c-dirty"
+    "build": "f7b8c1d-dirty"
   }
 }
