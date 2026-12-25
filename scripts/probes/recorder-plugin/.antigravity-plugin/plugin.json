@@ -1,0 +1,5 @@
+{
+  "name": "context-init-probe",
+  "version": "0.0.1",
+  "description": "Records hook payloads for context-init probes. Not for daily use."
+}

@@ -1,0 +1,8 @@
+{
+  "name": "context-init-probe",
+  "version": "0.0.1",
+  "description": "Records hook payloads for context-init probes. Not for daily use.",
+  "mcpServers": {
+    "context-init": { "command": "/data/projects/context-init/.worktrees/feat-issue-20-ship-context-init-as-a-plugin-for-claude/target/release/context-init", "args": ["mcp", "${CLAUDE_PROJECT_DIR}"] }
+  }
+}
