@@ -3130,3 +3130,30 @@ fn antigravity_remove_keeps_block_used_by_gemini_cli() {
         "before\n\nafter\n"
     );
 }
+
+#[test]
+fn cli_telemetry_report_shows_navigation_when_nothing_else_was_recorded() {
+    let sb = Sandbox::new("cli_telemetry_navigation");
+    let dir = sb.data_home().join("context-init/telemetry/navigation");
+    fs::create_dir_all(&dir).unwrap();
+    let line = |month: &str, harness: &str| {
+        format!(
+            "{{\"schema_version\":1,\"timestamp\":\"{month}-01T00:00:00Z\",\"project_id_hash\":\"p\",\"harness\":\"{harness}\",\"session\":\"s\",\"call\":\"c\",\"agent_role\":\"subagent\",\"agent_type\":\"my-agent\",\"action\":\"navigation\",\"decision\":\"none\",\"target\":null,\"lines\":null,\"covered\":false,\"binary_version\":\"0\"}}\n"
+        )
+    };
+    fs::write(dir.join("2026-11.jsonl"), line("2026-11", "antigravity")).unwrap();
+    fs::write(dir.join("2026-12.jsonl"), line("2026-12", "claude-code")).unwrap();
+
+    let out = sb.run(&["telemetry", "report"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("### antigravity · subagent"), "{text}");
+    assert!(text.contains("### claude-code · subagent"), "{text}");
+    assert!(text.contains("`custom` ×1"), "{text}");
+
+    let out = sb.run(&["telemetry", "report", "--month", "2026-12", "--agent-types"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(!text.contains("antigravity"), "{text}");
+    assert!(text.contains("`my-agent` ×1"), "{text}");
+}

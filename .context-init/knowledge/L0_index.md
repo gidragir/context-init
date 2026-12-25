@@ -58,6 +58,7 @@ rtk cargo run
 | **Ci Core Search** | Модуль-файл `crates/ci-core/src/search.rs` | `-` | [subsystems/crates_ci-core_search.md](subsystems/crates_ci-core_search.md) |
 | **Ci Core Storage** | Модуль-файл `crates/ci-core/src/storage.rs` | `-` | [subsystems/crates_ci-core_storage.md](subsystems/crates_ci-core_storage.md) |
 | **Ci Core Telemetry** | Модуль и компоненты директории `crates/ci-core/src/telemetry` (2 файлов) | `-` | [subsystems/crates_ci-core_telemetry.md](subsystems/crates_ci-core_telemetry.md) |
+| **Ci Core Telemetry Navigation** | Модуль-файл `crates/ci-core/src/telemetry/navigation.rs` | `-` | [subsystems/crates_ci-core_telemetry_navigation.md](subsystems/crates_ci-core_telemetry_navigation.md) |
 | **Ci Llm** | Подсистема `crates/ci-llm` с ключевыми точками входа: crates/ci-llm/Cargo.toml, crates/ci-llm/src/lib.rs | `crates/ci-llm/Cargo.toml, crates/ci-llm/src/lib.rs` | [subsystems/crates_ci-llm.md](subsystems/crates_ci-llm.md) |
 | **Ci Llm Decorators** | Модуль-файл `crates/ci-llm/src/decorators.rs` | `-` | [subsystems/crates_ci-llm_decorators.md](subsystems/crates_ci-llm_decorators.md) |
 | **Ci Llm Enrich** | Модуль-файл `crates/ci-llm/src/enrich.rs` | `-` | [subsystems/crates_ci-llm_enrich.md](subsystems/crates_ci-llm_enrich.md) |

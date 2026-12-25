@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 mod harness;
+pub mod navigation;
 pub use harness::{harness_from_client_name, harness_from_env, HarnessId, ANTIGRAVITY_ENV_MARKERS};
 
 /// Current telemetry JSONL schema version (D28). Version 1 events remain readable.
@@ -800,7 +801,10 @@ pub fn render_telemetry_report(events: &[TelemetryEvent], include_notes: bool) -
 
     md.push_str("\n## Экономия токенов\n\n");
     let total_saved: usize = savings_by_harness.values().sum();
-    md.push_str(&format!("- Сэкономлено токенов: {}\n", total_saved));
+    md.push_str(&format!(
+        "- Сэкономлено токенов (верхняя оценка): {}\n",
+        total_saved
+    ));
     for (harness, saved) in &savings_by_harness {
         md.push_str(&format!("  - `{}`: {}\n", harness, saved));
     }
@@ -1191,7 +1195,10 @@ mod report_usage_tests {
         assert!(report.contains("## Вложенные вызовы"), "{report}");
         assert!(report.contains("Вложенных: 1 из 3 (33%)"), "{report}");
         assert!(report.contains("## Экономия токенов"), "{report}");
-        assert!(report.contains("Сэкономлено токенов: 5500"), "{report}");
+        assert!(
+            report.contains("Сэкономлено токенов (верхняя оценка): 5500"),
+            "{report}"
+        );
         assert!(report.contains("- `antigravity`: 1000"), "{report}");
         assert!(report.contains("- `claude-code`: 4000"), "{report}");
         assert!(report.contains("- `unknown`: 500"), "{report}");
