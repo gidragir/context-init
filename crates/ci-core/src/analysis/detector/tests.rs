@@ -2072,3 +2072,63 @@ fn card_signatures_drop_values_and_keep_defaults_and_aliases() {
         assert_eq!(clean_multiline_signature(raw, ext), want, "{raw}");
     }
 }
+
+#[test]
+fn detector_follows_scope_for_hidden_and_service_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for rel in [
+        "src/a.py",
+        "src/vendor/s.py",
+        ".agents/t/a.py",
+        ".agents/t/node_modules/m.py",
+        "vendor/lib/v.py",
+        "sub/.hidden/h.py",
+        "packages/.tool/p.py",
+        "apps/web/.hooks/k.py",
+    ] {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "def f():\n    return 1\n").unwrap();
+    }
+    let files = |include: &[&str]| {
+        let opts = AnalyzeOptions {
+            scope: ScopeConfig {
+                include: include.iter().map(|p| p.to_string()).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let analysis = analyze_project_with(root, &opts).unwrap();
+        let mut files: Vec<String> = analysis
+            .detected_modules
+            .iter()
+            .flat_map(|m| m.files.iter().map(|f| f.path.clone()))
+            .collect();
+        files.sort();
+        files
+    };
+
+    assert_eq!(files(&[]), ["src/a.py"]);
+    assert_eq!(files(&["**/*"]), ["src/a.py"]);
+    assert_eq!(
+        files(&[
+            "**/*",
+            ".agents/**",
+            "vendor/**",
+            "src/vendor/**",
+            "sub/.hidden/**",
+            "packages/.tool/**",
+            "apps/web/.hooks/**",
+        ]),
+        [
+            ".agents/t/a.py",
+            "apps/web/.hooks/k.py",
+            "packages/.tool/p.py",
+            "src/a.py",
+            "src/vendor/s.py",
+            "sub/.hidden/h.py",
+            "vendor/lib/v.py",
+        ]
+    );
+}

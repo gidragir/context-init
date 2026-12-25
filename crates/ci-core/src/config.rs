@@ -838,6 +838,8 @@ pub struct Config {
 /// `[scope]`: which files `init`, `update`, `pack` and `scan` look at, on top of `.gitignore` (D9).
 /// `include`/`exclude` are globs relative to the project root; `extensions` are file extensions
 /// without the dot. Empty lists mean "no restriction".
+/// Hidden and service directories (`.agents`, `vendor`) must be named literally in `include`
+/// (`.agents/**`); `**/*` does not open them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScopeConfig {
