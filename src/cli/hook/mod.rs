@@ -200,10 +200,13 @@ fn serialize_decision(format: OutputFormat, decision: &HookDecision) -> Result<S
                 "hookEventName".to_string(),
                 Value::String("PreToolUse".to_string()),
             );
-            hook_out.insert(
-                "permissionDecision".to_string(),
-                Value::String(if decision.allow { "allow" } else { "deny" }.to_string()),
-            );
+            // "allow" would skip the user's permission prompt: only refusals are decisions.
+            if !decision.allow {
+                hook_out.insert(
+                    "permissionDecision".to_string(),
+                    Value::String("deny".to_string()),
+                );
+            }
             if let Some(reason) = &decision.reason {
                 let key = if decision.allow {
                     "additionalContext"

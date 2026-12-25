@@ -46,7 +46,11 @@ fn cli_hook_pre_tool_use_resolves_subsystem_for_agy_and_claude() {
     let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid json");
     assert_eq!(v["subsystem_id"], "src_api");
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "allow");
+    // Claude Code keeps asking the user: the hook only adds context.
+    assert!(
+        v["hookSpecificOutput"]["permissionDecision"].is_null(),
+        "{v}"
+    );
     assert!(
         v["hookSpecificOutput"]["additionalContext"]
             .as_str()
@@ -277,4 +281,22 @@ fn cli_hook_unknown_event_exits_with_usage_error() {
     let sb = Sandbox::new("hook_unknown_event");
     let out = sb.run_with_stdin(&sb.project(), &["hook", "nope"], "{}");
     assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn cli_hook_pre_tool_use_never_grants_claude_permission() {
+    let sb = Sandbox::new("hook_no_grant");
+    sb.write_fixture();
+    for event in [
+        r#"{"tool_name":"Bash","tool_input":{"command":"rm -rf ./x"}}"#,
+        r#"{"tool_name":"Read","tool_input":{"file_path":"Cargo.toml"}}"#,
+    ] {
+        let out = sb.run_with_stdin(
+            &sb.project(),
+            &["hook", "pre-tool-use", "--harness", "claude"],
+            event,
+        );
+        assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+        assert!(!stdout(&out).contains("allow"), "{}", stdout(&out));
+    }
 }
