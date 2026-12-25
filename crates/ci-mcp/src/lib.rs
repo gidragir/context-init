@@ -2186,6 +2186,14 @@ mod tests {
         .unwrap();
         assert_ne!(first_id(&paged), promoted, "{paged}");
 
+        // The compact form is reranked alike.
+        let compact = |project: &ResolvedProject, router: &ci_llm::RoleRouter| -> String {
+            let tel = TelemetryScope::disabled();
+            ContextHandler::search_top_k(project, "run", None, router, 10, true, &tel).unwrap()
+        };
+        let short = compact(&project, &router);
+        assert!(short.starts_with(&format!("{promoted}\t")), "{short}");
+
         // A multi-line query cannot inject Markdown structure into the header.
         let injected = ContextHandler::search(
             &baseline_project,
@@ -2209,6 +2217,12 @@ mod tests {
             "{page1}"
         );
         assert_eq!(first_id(&page1), baseline_first, "{page1}");
+
+        // Nor is it reranked when only the Markdown spans several pages: same order as without
+        // `--compact`.
+        let short = compact(&tiny, &router);
+        assert!(!short.contains("next_cursor"), "{short}");
+        assert!(short.starts_with(&format!("{baseline_first}\t")), "{short}");
 
         // A failing or garbage provider falls back to the BM25 order.
         for bad in [None, Some("not json at all")] {

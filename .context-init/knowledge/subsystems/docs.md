@@ -3,7 +3,7 @@ directory: docs
 source:
   kind: git
   blob_sha: 55b30440dc8b201a1f370876c18e5761772c11bc33ddf5d2786128ee13d7f3b0
-  commit_sha: b69a7f785389d95ec85480955c2c763f6f83147a
+  commit_sha: 1f24d9b4f744c4895fb23e3f6a836b6c352baac3
 generated_by:
   component: context-init
   role: llm

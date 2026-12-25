@@ -1387,7 +1387,7 @@
         "pub struct ContextHandler",
         "pub struct PackHandlerParams<'a>"
       ],
-      "symbols_digest": "0d7341987dc31da9",
+      "symbols_digest": "a1c065b913486053",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -1422,7 +1422,7 @@
         "pub fn format_footer(truncated: bool, next_cursor: Option<&str>, stale: bool, tokens: usize, ) -> String",
         "pub struct FooterExtras<'a>"
       ],
-      "symbols_digest": "dd8617c534d8e3bc",
+      "symbols_digest": "3b94ae68840c0205",
       "test_command": "rtk cargo test -p ci-mcp",
       "parent": "crates_ci-mcp",
       "summary_source": "heuristic"
@@ -2343,6 +2343,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "b69a7f7"
+    "build": "4457051-dirty"
   }
 }

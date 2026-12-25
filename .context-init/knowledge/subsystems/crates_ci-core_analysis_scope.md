@@ -3,7 +3,7 @@ directory: crates/ci-core/src/analysis/scope.rs
 source:
   kind: git
   blob_sha: ad68d724423e1bb158a0e0b52f980519be855c86
-  commit_sha: b69a7f785389d95ec85480955c2c763f6f83147a
+  commit_sha: 44570519b1d3451883e4b51a50ca30ba092fe1c8
 generated_by:
   component: context-init
   role: llm
