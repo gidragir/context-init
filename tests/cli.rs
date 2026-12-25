@@ -3173,3 +3173,148 @@ fn cli_telemetry_report_shows_navigation_when_nothing_else_was_recorded() {
     assert!(!text.contains("antigravity"), "{text}");
     assert!(text.contains("`my-agent` ×1"), "{text}");
 }
+
+/// Fields of every result line of a compact search page; the pagination footer is skipped.
+fn compact_hits(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .filter(|l| !l.starts_with("[truncated: "))
+        .map(|l| l.split('\t').map(str::to_string).collect())
+        .collect()
+}
+
+fn markdown_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("### `")?.split('`').next())
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn cli_search_compact_prints_one_line_per_hit_in_the_same_order() {
+    let sb = Sandbox::new("search_compact");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let full = run_ok(&sb, &["search", "run_engine", "."]);
+    let short = run_ok(&sb, &["search", "run_engine", ".", "--compact"]);
+    let hits = compact_hits(&short);
+    assert!(hits.iter().all(|h| h.len() == 3), "{short}");
+    let ids: Vec<&str> = hits.iter().map(|h| h[0].as_str()).collect();
+    assert_eq!(ids, markdown_ids(&full), "{short}");
+    assert!(hits[0][1].parse::<f32>().is_ok(), "{short}");
+    assert_eq!(hits[0][2], "src/engine/mod.rs:2", "{short}");
+}
+
+#[test]
+fn cli_search_compact_marks_a_missing_score_and_address() {
+    let sb = Sandbox::new("search_compact_unranked");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    // Declared after `init`: the scan finds it, BM25 does not.
+    let file = sb.project().join("src/store/mod.rs");
+    let source = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{source}pub fn zzqxlate() {{}}\n")).unwrap();
+    let short = run_ok(&sb, &["search", "zzqxlate", ".", "--compact"]);
+    let hits = compact_hits(&short);
+    assert_eq!(hits.len(), 1, "{short}");
+    assert_eq!(hits[0][1..], ["-", "src/store/mod.rs:5"], "{short}");
+    let ranked = run_ok(&sb, &["search", "cargo", ".", "--compact"]);
+    assert_eq!(compact_hits(&ranked)[0][2], "-", "{ranked}");
+}
+
+#[test]
+fn cli_search_compact_empty_result_is_one_line() {
+    let sb = Sandbox::new("search_compact_empty");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let short = run_ok(&sb, &["search", "zzqxnomatch", ".", "--compact"]);
+    assert_eq!(short, "no matches\n");
+    let full = run_ok(&sb, &["search", "zzqxnomatch", "."]);
+    assert_eq!(
+        full,
+        "# Search Results for 'zzqxnomatch'\n\nFound 0 matching subsystems:\n\n\n"
+    );
+}
+
+#[test]
+fn cli_search_compact_pages_hold_whole_lines_and_lose_nothing() {
+    let sb = Sandbox::new("search_compact_pages");
+    sb.write_fixture();
+    for i in 0..6 {
+        let dir = sb.project().join(format!(
+            "src/a_rather_long_module_directory_name_number_{i}"
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mod.rs"), "pub fn shared_entry() {}\n").unwrap();
+    }
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let args = ["search", "shared_entry", ".", "--compact"];
+    let whole = compact_hits(&run_ok(&sb, &args));
+    assert!(whole.len() >= 6, "{whole:?}");
+    fs::write(
+        sb.project().join(".context-init.toml"),
+        "max_response_tokens = 64\n",
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let mut page_args = args.to_vec();
+        if let Some(c) = &cursor {
+            page_args.extend(["--cursor", c.as_str()]);
+        }
+        let page = run_ok(&sb, &page_args);
+        assert!(!page.contains("\n\n"), "{page}");
+        seen.extend(compact_hits(&page));
+        cursor = page
+            .lines()
+            .last()
+            .and_then(|l| l.split("next_cursor: \"").nth(1))
+            .and_then(|t| t.split('"').next())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(cursor.is_none(), "paging did not end: {seen:?}");
+    assert_eq!(seen, whole);
+}
+
+#[test]
+fn cli_help_lists_the_commands_that_honor_compact() {
+    let sb = Sandbox::new("compact_help");
+    let help = run_ok(&sb, &["search", "--help"]);
+    for name in ["init", "update", "check", "subsystems", "search", "migrate"] {
+        assert!(help.contains(&format!("`{name}`")), "{name}: {help}");
+    }
+}
+
+/// Pins the output without `--compact`, which is also the MCP `context_search` reply.
+#[test]
+fn cli_search_without_compact_keeps_its_markdown() {
+    let sb = Sandbox::new("search_markdown");
+    sb.write_fixture();
+    assert!(sb.run(&["init", ".", "--compact"]).status.success());
+    let full = run_ok(&sb, &["search", "run_engine", ".", "--top-k", "1"]);
+    let project =
+        ci_mcp::ResolvedProject::load_with(sb.project(), &Default::default(), None).unwrap();
+    let router = ci_llm::RoleRouter::new(project.config.clone(), None).unwrap();
+    let reply = ci_mcp::ContextHandler::search_top_k(
+        &project,
+        "run_engine",
+        None,
+        &router,
+        1,
+        false,
+        &ci_core::telemetry::TelemetryScope::disabled(),
+    )
+    .unwrap();
+    assert_eq!(full, format!("{reply}\n"));
+    assert_eq!(
+        full,
+        "# Search Results for 'run_engine'\n\nFound 1 matching subsystems:\n\n\
+         ### `src_engine` (Engine)\n\
+         Подсистема `src/engine` с ключевыми точками входа: src/engine/mod.rs\n\
+         > **Score:** 27.07 | **Tags:** Rust (Cargo), src_engine | \
+         **Symbols:** pub fn run_engine() -> u32 | **Declared in:** `src/engine/mod.rs:2`\n\n\n"
+    );
+}

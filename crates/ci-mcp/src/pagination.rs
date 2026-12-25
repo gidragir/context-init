@@ -676,6 +676,70 @@ pub fn paginate_content_with(
     })
 }
 
+/// Pages of one-record-per-line text: a page ends between lines, and a line longer than the
+/// budget comes whole. The footer follows the last line without a blank one.
+pub fn paginate_lines(full_text: &str, cursor: Option<&str>, max_tokens: usize) -> PaginatedOutput {
+    let budget = if max_tokens == 0 {
+        ci_core::config::DEFAULT_MAX_RESPONSE_TOKENS
+    } else {
+        max_tokens
+    };
+    let parsed = cursor.and_then(decode_cursor);
+    let page = parsed.as_ref().map_or(0, |c| c.page);
+    let offset = parsed.as_ref().map_or(0, |c| c.byte_offset);
+    let offset = find_valid_char_boundary(full_text, offset);
+    // A cursor into the middle of a line repeats that line rather than losing its head.
+    let start = if offset == full_text.len() {
+        offset
+    } else {
+        full_text[..offset].rfind('\n').map_or(0, |i| i + 1)
+    };
+    let remaining = &full_text[start..];
+
+    let render = |len: usize| {
+        let body = remaining[..len].trim_end_matches('\n');
+        let truncated = len < remaining.len();
+        let next_cursor = truncated.then(|| {
+            encode_cursor(&CursorData {
+                byte_offset: start + len,
+                page: page.saturating_add(1),
+                query_hash: None,
+            })
+        });
+        let mut rendered = body.to_string();
+        if !body.is_empty() && (truncated || parsed.is_some()) {
+            let footer = |tokens| format_footer(truncated, next_cursor.as_deref(), false, tokens);
+            let tokens = count_tokens(&format!("{body}\n{}", footer(budget)));
+            rendered = format!("{body}\n{}", footer(tokens));
+        }
+        PaginatedOutput {
+            body: body.to_string(),
+            token_count: count_tokens(&rendered),
+            rendered,
+            truncated,
+            next_cursor,
+            stale: false,
+        }
+    };
+
+    // The last page carries no cursor, so it may fit where a shorter one with a cursor does not.
+    let whole = render(remaining.len());
+    if whole.token_count <= budget {
+        return whole;
+    }
+    let mut best: Option<PaginatedOutput> = None;
+    let mut len = 0;
+    for line in remaining.split_inclusive('\n') {
+        len += line.len();
+        let candidate = render(len);
+        if best.is_some() && candidate.token_count > budget {
+            break;
+        }
+        best = Some(candidate);
+    }
+    best.unwrap_or(whole)
+}
+
 /// Finds the split point within `text` yielding approximately `target_tokens`,
 /// preferring newline boundaries (`\n`).
 fn find_split_point(full: &str, target_tokens: usize) -> usize {
