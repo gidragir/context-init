@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod config;
 pub mod git;
+pub mod guidance;
 pub mod openviking;
 #[cfg(feature = "search")]
 pub mod search;
