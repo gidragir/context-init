@@ -1529,28 +1529,15 @@
     {
       "id": "docs",
       "name": "Docs",
-      "summary": "Документация и планы для проекта context-init, включая дизайн и стратегии внедрения.",
+      "summary": "Архитектурные решения (ADR) проекта context-init.",
       "l1_path": "subsystems/docs.md",
       "tags": [
         "Rust (Cargo)",
         "docs"
       ],
       "key_files": [
-        "docs/superpowers/plans/2026-10-23-v0.3-step5-cli.md",
-        "docs/superpowers/plans/2026-10-28-complete-design-v0.3-v0.6.md",
-        "docs/superpowers/plans/2026-10-29-context-init-adoption-and-integrity.md",
-        "docs/superpowers/plans/2026-11-01-data-projects-production.md",
-        "docs/superpowers/plans/2026-11-02-detector-robustness-and-kmp-support.md",
-        "docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md",
-        "docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md",
-        "docs/superpowers/plans/2026-11-29-update-idempotency.md",
-        "docs/superpowers/plans/2026-12-24-context-init-plugin.md",
-        "docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md",
-        "docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md",
-        "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md",
-        "docs/superpowers/specs/2026-11-29-backlog-decomposition.md",
-        "docs/superpowers/specs/2026-11-29-symbol-graph-design.md",
-        "docs/superpowers/specs/2026-12-24-context-init-plugin-design.md"
+        "docs/adr/0001-working-tree-content-hash-for-card-freshness.md",
+        "docs/adr/0002-content-defined-card-freshness.md"
       ],
       "files": [
         {
@@ -1560,137 +1547,7 @@
         {
           "path": "docs/adr/0002-content-defined-card-freshness.md",
           "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-10-23-v0.3-step5-cli.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-10-24-repo-storage.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-10-28-complete-design-v0.3-v0.6.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-10-29-context-init-adoption-and-integrity.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-11-01-data-projects-production.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-11-02-detector-robustness-and-kmp-support.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-11-07-core-l0-compactness-splitter-and-scan-hardening.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-11-15-context-init-pack-and-sync-improvements.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-11-29-update-idempotency.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-03-cli-honor-touch-agents-md-in-update.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-03-skip-empty-commands-file.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-20-content-defined-freshness.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-24-context-init-plugin.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-25-scope-include-hidden-dirs.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-25-search-exact-names.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/plans/2026-12-25-shebang-scripts.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/prompts/2026-11-15-context-init-pack-and-sync-improvements-prompt.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/prompts/2026-11-29-backlog-decomposition-prompt.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/prompts/2026-12-25-ai-dotfiles-context-init-plugin-prompt.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-10-23-v0.3-step5-cli-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-10-24-repo-storage-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-10-29-context-init-adoption-and-integrity-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-01-data-projects-production-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-02-detector-robustness-and-kmp-support-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-07-core-l0-compactness-splitter-and-scan-hardening-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-15-context-init-pack-and-sync-improvements-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-28-update-idempotency-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-29-backlog-decomposition.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-11-29-symbol-graph-design.md",
-          "is_entrypoint": false
-        },
-        {
-          "path": "docs/superpowers/specs/2026-12-24-context-init-plugin-design.md",
-          "is_entrypoint": false
         }
-      ],
-      "key_symbols": [
-        "pub enum EnrichOutcome",
-        "pub fn enrich_subsystems(...) -> EnrichOutcome ``` It never returns `Err`, because enrichment must not break the pipeline. The facts are built from `analysis` the same way `src/ollama.rs:36-75` does. LLM content parsed by `parse_subsystem_summaries` is merged only into ids tha...",
-        "pub struct FullDriftReport",
-        "pub has_drift: bool, pub missing_in_fs: Vec<String>, pub untracked_in_knowledge: Vec<String>, pub up_to_date_count: usize, pub git_stale: bool, pub stale_subsystems: Vec<String>, } pub fn run_check(project: &ResolvedProject) -> Result<FullDriftReport>",
-        "pub fn validate_model_override(config: &ci_core::config::Config, model_override: Option<&str>) -> Result<()>",
-        "pub fn atomic_write_str(path: &Path, content: &str) -> Result<()>",
-        "pub fn create_secure_temp_markdown(content: &str) -> Result<std::path::PathBuf>",
-        "pub fn truncate_to_boundary(text: &str, max_chars: usize) -> String"
       ],
       "summary_source": "llm",
       "summary_model": "local",
@@ -2351,6 +2208,6 @@
   ],
   "generator": {
     "version": "0.10.1",
-    "build": "796ee60"
+    "build": "485fdc3-dirty"
   }
 }
