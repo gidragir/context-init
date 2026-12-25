@@ -3,7 +3,7 @@
 
 use crate::analysis::file_kind::lang_ext_of_content;
 use crate::analysis::lang::{adapter_for_ext, may_have_adapter, members, symbol_name};
-use crate::analysis::pack::is_safe_source;
+use crate::analysis::pack::{is_safe_source, script_toc};
 use crate::openviking::{extract_l0_abstract, OkfCard};
 use crate::storage::{L0Index, SubsystemInfo};
 use anyhow::Result;
@@ -123,6 +123,45 @@ fn identifiers(query: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Words of `query` that only a shell function can be named: with `-` or `:`, taken whole.
+fn hyphenated(query: &str) -> impl Iterator<Item = &str> {
+    let inner = |c: char| c.is_alphanumeric() || "_-:".contains(c);
+    query
+        .split(|c: char| c.is_whitespace() || "`'\"(){}[],;".contains(c))
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
+        .filter(move |w| is_hyphenated(w) && w.chars().all(inner))
+}
+
+fn is_hyphenated(name: &str) -> bool {
+    name.contains(['-', ':'])
+}
+
+fn is_shell(ext: &str) -> bool {
+    ["sh", "bash", "zsh"]
+        .iter()
+        .any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+/// [`declarations_in`] a shell script: the functions of its `pack --toc` outline.
+fn shell_declarations<'n>(
+    source: &str,
+    ext: &str,
+    names: &[&'n str],
+) -> Vec<(usize, Kind, &'n str)> {
+    let wanted: HashMap<&str, &'n str> = names.iter().map(|n| (*n, *n)).collect();
+    script_toc(source, ext)
+        .into_iter()
+        .filter_map(|(line, label)| {
+            let rest = label.strip_prefix("function ").unwrap_or(&label);
+            let name = rest
+                .trim_start()
+                .split(|c: char| c == '(' || c == '{' || c.is_whitespace())
+                .next()?;
+            wanted.get(name).map(|n| (line, Kind::Definition, *n))
+        })
+        .collect()
+}
+
 /// A query word without `_` and upper-case letters: it may as well be prose.
 fn is_plain(name: &str) -> bool {
     !name.contains(|c: char| c == '_' || c.is_uppercase())
@@ -150,10 +189,13 @@ fn is_reexport(signature: &str) -> bool {
 /// extension `ext`. Constants, variables and fields are looked up too; next to a matching
 /// symbol span only the public ones on other lines, re-exports aside. BSL names ignore case.
 fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize, Kind, &'n str)> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if is_shell(ext) {
+        return shell_declarations(source, ext, names);
+    }
     let Some(adapter) = adapter_for_ext(ext) else {
         return Vec::new();
     };
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let bsl = matches!(ext.to_ascii_lowercase().as_str(), "bsl" | "os");
     let fold = |s: &str| {
         if bsl {
@@ -166,7 +208,7 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
     let present: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|n| folded.contains(&fold(n)))
+        .filter(|n| !is_hyphenated(n) && folded.contains(&fold(n)))
         .collect();
     if present.is_empty() {
         return Vec::new();
@@ -220,7 +262,7 @@ fn declarations_in<'n>(source: &str, ext: &str, names: &[&'n str]) -> Vec<(usize
 }
 
 /// [`declarations_in`] a listed file; nothing for a file `pack` would not read or one
-/// without a language adapter.
+/// that is neither a shell script nor has a language adapter.
 fn declarations_of<'n>(
     root: &Path,
     canonical_root: &Path,
@@ -228,7 +270,14 @@ fn declarations_of<'n>(
     names: &[&'n str],
 ) -> Vec<(usize, Kind, &'n str)> {
     let name = Path::new(path);
-    if !may_have_adapter(name) || !is_safe_source(root, canonical_root, path) {
+    let shell = name
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(is_shell);
+    // An adapter declares no hyphenated name, so only scripts are read for those.
+    let adapted = may_have_adapter(name)
+        && (name.extension().is_none() || !names.iter().all(|n| is_hyphenated(n)));
+    if !(shell || adapted) || !is_safe_source(root, canonical_root, path) {
         return Vec::new();
     }
     let Ok(content) = std::fs::read_to_string(root.join(path)) else {
@@ -500,13 +549,18 @@ impl Bm25Retriever {
         query: &str,
         top_k: usize,
     ) -> Result<Vec<SearchHit>> {
-        let names = identifiers(query);
+        let identifiers = identifiers(query);
+        let names: Vec<&str> = identifiers
+            .iter()
+            .copied()
+            .chain(hyphenated(query))
+            .collect();
         let found = if names.is_empty() || top_k == 0 {
             HashMap::new()
         } else {
             shown_declarations(scan(root, index, &names))
         };
-        let plain_values = names.iter().all(|n| is_plain(n))
+        let plain_values = identifiers.iter().all(|n| is_plain(n))
             && found
                 .values()
                 .flatten()
@@ -1459,6 +1513,84 @@ mod tests {
                 retriever.search(query, 3).unwrap()
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_shell_function_named_in_the_query_puts_its_subsystem_first() {
+        let root = declared_root(
+            "shell",
+            &[
+                ("a/a.sh", "#!/bin/sh\nstatus_get() {\n  :\n}\n"),
+                ("b/b.sh", "get_status() {\n  :\n}\n"),
+                ("c/c.zsh", "function switch-language-buffer {\n  :\n}\n"),
+                (
+                    "d/d.bash",
+                    "  function git:sync() {\n    :\n  }\nrun () {\n}\n",
+                ),
+                ("e/tool", "#!/usr/bin/env bash\ndeploy-all() {\n  :\n}\n"),
+            ],
+        );
+        let index = word_index(&[
+            (
+                "noise",
+                "get status switch language buffer git sync deploy all run",
+                "",
+            ),
+            ("a", "data", "a/a.sh"),
+            ("b", "data", "b/b.sh"),
+            ("c", "data", "c/c.zsh"),
+            ("d", "data", "d/d.bash"),
+            ("e", "data", "e/tool"),
+        ]);
+        for (query, id, at) in [
+            ("get_status", "b", "b/b.sh:1"),
+            ("status_get", "a", "a/a.sh:2"),
+            ("switch-language-buffer", "c", "c/c.zsh:1"),
+            ("where is `switch-language-buffer()`?", "c", "c/c.zsh:1"),
+            ("git:sync", "d", "d/d.bash:1"),
+            ("run", "d", "d/d.bash:4"),
+            ("why does deploy-all fail", "e", "e/tool:2"),
+        ] {
+            let hits = declared(&root, &index, query, 3);
+            assert_eq!(hits[0].subsystem_id, id, "{query}: {hits:?}");
+            assert_eq!(hits[0].declared_in, [at], "{query}: {hits:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_hyphenated_word_is_matched_whole_and_only_against_shell() {
+        let root = declared_root(
+            "shell_whole",
+            &[
+                ("a/a.sh", "get-status-all() {\n  :\n}\n"),
+                ("r/r.rs", "// get-status\nfn get() {}\n"),
+            ],
+        );
+        let index = word_index(&[
+            ("noise", "get status", ""),
+            ("a", "data", "a/a.sh"),
+            ("r", "data", "r/r.rs"),
+        ]);
+        let bm25 = Bm25Retriever::build(&index, &root)
+            .unwrap()
+            .search("get-status", 3)
+            .unwrap();
+        assert_eq!(declared(&root, &index, "get-status", 3), bm25);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_shell_script_of_many_functions_is_searched_in_linear_time() {
+        let script: String = (0..20_000).map(|i| format!("f-{i}() {{\n}}\n")).collect();
+        let root = declared_root("shell_big", &[("a/a.sh", &script)]);
+        let index = one_subsystem(&["a/a.sh"]);
+        let query: String = (0..2_000).map(|i| format!("f-{i} ")).collect();
+        let started = std::time::Instant::now();
+        let hits = declared(&root, &index, &query, 3);
+        assert_eq!(hits[0].declared_in[0], "a/a.sh:1");
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
