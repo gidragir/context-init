@@ -2,7 +2,7 @@
 //! stemming. LLM reranking lives in `ci-mcp`; this module is deterministic.
 
 use crate::analysis::file_kind::lang_ext_of_content;
-use crate::analysis::lang::{adapter_for_ext, adapter_for_path, members, symbol_name};
+use crate::analysis::lang::{adapter_for_ext, may_have_adapter, members, symbol_name};
 use crate::analysis::pack::is_safe_source;
 use crate::openviking::{extract_l0_abstract, OkfCard};
 use crate::storage::{L0Index, SubsystemInfo};
@@ -227,11 +227,8 @@ fn declarations_of<'n>(
     path: &str,
     names: &[&'n str],
 ) -> Vec<(usize, Kind, &'n str)> {
-    // A name with an extension answers alone; a script is known only after reading it.
     let name = Path::new(path);
-    if name.extension().is_some() && adapter_for_path(name).is_none()
-        || !is_safe_source(root, canonical_root, path)
-    {
+    if !may_have_adapter(name) || !is_safe_source(root, canonical_root, path) {
         return Vec::new();
     }
     let Ok(content) = std::fs::read_to_string(root.join(path)) else {

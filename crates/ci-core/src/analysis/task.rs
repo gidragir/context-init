@@ -311,7 +311,7 @@ pub fn build_task_digest(
                     mdo_section.push_str(&format!("{l}\n"));
                 }
             }
-        } else if Path::new(path).extension().is_none() || lang::adapter_for_ext(&ext).is_some() {
+        } else if lang::may_have_adapter(Path::new(path)) {
             let (old, new) = (show(&base, path), show(&head, path));
             let ext = lang_of(path, old.as_deref(), new.as_deref());
             let names = changed_methods(&ext, old.as_deref(), new.as_deref());
