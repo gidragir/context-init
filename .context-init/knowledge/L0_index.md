@@ -72,7 +72,7 @@ rtk cargo run
 | **Ci Mcp Pipeline** | Модуль-файл `crates/ci-mcp/src/pipeline.rs` | `-` | [subsystems/crates_ci-mcp_pipeline.md](subsystems/crates_ci-mcp_pipeline.md) |
 | **Ci Mcp Server** | Модуль-файл `crates/ci-mcp/src/server.rs` | `-` | [subsystems/crates_ci-mcp_server.md](subsystems/crates_ci-mcp_server.md) |
 | **Ci Mcp Tools** | Модуль-файл `crates/ci-mcp/src/tools.rs` | `-` | [subsystems/crates_ci-mcp_tools.md](subsystems/crates_ci-mcp_tools.md) |
-| **Docs** | Документация и планы для проекта context-init, включая дизайн и стратегии внедрения. | `-` | [subsystems/docs.md](subsystems/docs.md) |
+| **Docs** | Архитектурные решения (ADR) проекта context-init. | `-` | [subsystems/docs.md](subsystems/docs.md) |
 | **Hooks** | Модуль и компоненты директории `hooks` (2 файлов) | `-` | [subsystems/hooks.md](subsystems/hooks.md) |
 | **References** | Модуль и компоненты директории `references` (1 файлов) | `-` | [subsystems/references.md](subsystems/references.md) |
 | **Reports** | Отчеты и документы для проекта context-init, включая результаты исследований и анализ. | `-` | [subsystems/reports.md](subsystems/reports.md) |

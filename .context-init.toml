@@ -1,3 +1,8 @@
 # AGENTS.md of this repository is generated together with the knowledge base, whatever the
 # global config says.
 touch_agents_md = true
+
+[scope]
+# Plans, specs and prompts are committed straight to main; indexing them would make every such
+# commit drift.
+exclude = ["docs/superpowers/**"]
