@@ -2132,3 +2132,42 @@ fn detector_follows_scope_for_hidden_and_service_dirs() {
         ]
     );
 }
+
+#[test]
+fn closed_workspace_member_still_keeps_its_parent_out() {
+    for (member, clone) in [
+        ("tools/.gen", false),
+        ("external/foo", true),
+        ("external/*", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let parent = member.split('/').next().unwrap();
+        let closed = member.replace('*', "foo");
+        for rel in [
+            "src/a.py".to_string(),
+            format!("{closed}/g.py"),
+            format!("{parent}/run.py"),
+        ] {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "def f():\n    return 1\n").unwrap();
+        }
+        if clone {
+            fs::create_dir_all(root.join(&closed).join(".git")).unwrap();
+        }
+        fs::write(
+            root.join("package.json"),
+            format!(r#"{{"name":"w","workspaces":["{member}"]}}"#),
+        )
+        .unwrap();
+
+        let analysis = analyze_project_with(root, &AnalyzeOptions::default()).unwrap();
+        let dirs: Vec<&str> = analysis
+            .detected_modules
+            .iter()
+            .map(|m| m.dir_path.as_str())
+            .collect();
+        assert_eq!(dirs, ["src"], "workspaces = {member}");
+    }
+}
