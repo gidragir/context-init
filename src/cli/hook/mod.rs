@@ -1,6 +1,9 @@
 //! `hook <event>`: low-latency lifecycle hooks for Claude Code and Antigravity.
 
 mod event;
+// Used by `guard`, which waits for the recorded hook payloads.
+#[allow(dead_code)]
+mod shell;
 mod target;
 
 use anyhow::Result;
