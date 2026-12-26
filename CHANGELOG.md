@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.11.0](https://github.com/gidragir/context-init/compare/v0.10.1...v0.11.0) - 2026-12-26
+
+### Fixed
+
+- *(search)* rank exact file names and report unindexed words ([#123](https://github.com/gidragir/context-init/pull/123))
+- *(detector)* index scripts without a file extension ([#120](https://github.com/gidragir/context-init/pull/120))
+- *(detector)* honor scope include for hidden directories ([#119](https://github.com/gidragir/context-init/pull/119))
+- *(hook)* hint on large files that have an outline ([#118](https://github.com/gidragir/context-init/pull/118))
+- *(cli)* make search honor --compact ([#117](https://github.com/gidragir/context-init/pull/117))
+- *(config)* skip sections of a newer version instead of failing ([#110](https://github.com/gidragir/context-init/pull/110))
+
+### Other
+
+- *(kb)* build the knowledge base locally ([#133](https://github.com/gidragir/context-init/pull/133))
+- *(agents)* add acceptance build and search order checks
+- *(kb)* keep plans and specs out of the knowledge base ([#131](https://github.com/gidragir/context-init/pull/131))
+- *(config)* collect unknown sections in a set ([#122](https://github.com/gidragir/context-init/pull/122))
+- *(context-init)* spec and plan for #114
+- *(context-init)* spec and plan for #112
+- *(context-init)* spec and plan for #111
+
 ## [0.10.1](https://github.com/gidragir/context-init/compare/v0.10.0...v0.10.1) - 2026-12-25
 
 ### Fixed
