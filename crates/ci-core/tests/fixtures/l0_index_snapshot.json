@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 4,
+  "project": "context-init",
+  "description": "CLI-утилита на Rust для автоматической инициализации и поддержания трехуровневой базы знаний (**OpenViking L0-L2**) для автономных ИИ-ассистентов (Antigravity, Hermes, Claude Code, Cursor, Aider).",
+  "updated_at": "2026-12-25",
+  "project_type": "Rust (Cargo)",
+  "entrypoints": [
+    "src/main.rs",
+    "Cargo.toml",
+    "mise.toml"
+  ],
+  "commands": {
+    "build": "rtk mise run build",
+    "test": "rtk mise run test",
+    "lint": "rtk mise run lint",
+    "fmt": "rtk mise run fmt",
+    "run": "rtk cargo run",
+    "custom": {
+      "audit": "rtk mise run audit",
+      "audit-sessions": "rtk mise run audit-sessions",
+      "check": "rtk mise run check",
+      "check:fast": "rtk mise run check:fast",
+      "context:update": "rtk mise run context:update",
+      "dist": "rtk mise run dist",
+      "install": "rtk mise run install",
+      "probe-adoption": "rtk mise run probe-adoption",
+      "ship": "rtk mise run ship"
+    }
+  },
+  "subsystems": [
+    {
+      "id": "crates_ci-core_analysis_graph",
+      "name": "Ci Core Analysis Graph",
+      "summary": "Граф вызовов Rust: модель, сборка по всем файлам, обход вызывающих и вызываемых, текст ответа команды `graph`.",
+      "l1_path": "subsystems/crates_ci-core_analysis_graph.md",
+      "tags": [
+        "Rust (Cargo)",
+        "crates_ci-core_analysis_graph"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/graph.rs",
+        "crates/ci-core/src/analysis/graph/render.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/graph.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/graph/render.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct RawImport",
+        "pub enum Step",
+        "pub enum Root",
+        "pub struct Receiver",
+        "pub enum RefTarget",
+        "pub struct UnresolvedRef",
+        "pub struct TypeFact",
+        "pub struct ExtractedReferences",
+        "pub struct SymbolNode",
+        "pub struct FileGraphData"
+      ],
+      "symbols_digest": "4fa3459fcc0be4e1",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis",
+      "summary_source": "manual"
+    },
+    {
+      "id": "crates_ci-core_analysis_lang",
+      "name": "Ci Core Analysis Lang",
+      "summary": "Языковые адаптеры ci-core: символы, публичные сигнатуры и сжатие кода для Rust, Python, BSL и языков со скобками; разбор метаданных `.mdo`.",
+      "l1_path": "subsystems/crates_ci-core_analysis_lang.md",
+      "tags": [
+        "analysis",
+        "language",
+        "rust"
+      ],
+      "entrypoints": [
+        "crates/ci-core/src/analysis/lang/mod.rs"
+      ],
+      "key_files": [
+        "crates/ci-core/src/analysis/lang/bsl.rs",
+        "crates/ci-core/src/analysis/lang/mdo.rs",
+        "crates/ci-core/src/analysis/lang/mod.rs",
+        "crates/ci-core/src/analysis/lang/python.rs"
+      ],
+      "files": [
+        {
+          "path": "crates/ci-core/src/analysis/lang/bsl.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/lang/mdo.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "crates/ci-core/src/analysis/lang/mod.rs",
+          "is_entrypoint": true
+        },
+        {
+          "path": "crates/ci-core/src/analysis/lang/python.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub const ELIDED_BODY: &str",
+        "pub const INLINE_ELIDED: &str",
+        "pub struct SymbolSpan",
+        "pub const WHOLE_LINES: (usize, usize)",
+        "pub trait LanguageAdapter",
+        "pub(crate) fn public_chains(spans: &[SymbolSpan]) -> Vec<String>",
+        "pub fn symbol_name(span: &SymbolSpan) -> String",
+        "pub fn adapter_for_ext(ext: &str) -> Option<&'static dyn LanguageAdapter>",
+        "pub fn adapter_for_path(path: &Path) -> Option<&'static dyn LanguageAdapter>",
+        "pub fn may_have_adapter(path: &Path) -> bool"
+      ],
+      "symbols_digest": "ae44a53d2f3d3d07",
+      "test_command": "rtk cargo test -p ci-core",
+      "parent": "crates_ci-core_analysis",
+      "summary_source": "llm",
+      "summary_model": "local",
+      "needs_review": true
+    },
+    {
+      "id": "src_cli_hook",
+      "name": "Cli Hook",
+      "summary": "Подсистема `src/cli/hook` с ключевыми точками входа: src/cli/hook/mod.rs",
+      "l1_path": "subsystems/src_cli_hook.md",
+      "tags": [
+        "Rust (Cargo)",
+        "src_cli_hook"
+      ],
+      "entrypoints": [
+        "src/cli/hook/mod.rs"
+      ],
+      "key_files": [
+        "src/cli/hook/event.rs",
+        "src/cli/hook/guard.rs",
+        "src/cli/hook/mod.rs",
+        "src/cli/hook/record.rs",
+        "src/cli/hook/target.rs"
+      ],
+      "files": [
+        {
+          "path": "src/cli/hook/event.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "src/cli/hook/guard.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "src/cli/hook/mod.rs",
+          "is_entrypoint": true
+        },
+        {
+          "path": "src/cli/hook/record.rs",
+          "is_entrypoint": false
+        },
+        {
+          "path": "src/cli/hook/target.rs",
+          "is_entrypoint": false
+        }
+      ],
+      "key_symbols": [
+        "pub struct HookArgs",
+        "pub enum HookEvent",
+        "pub struct EventArgs",
+        "pub struct PreToolUseArgs",
+        "pub enum HookHarness",
+        "pub fn run(args: &HookArgs) -> Result<ExitCode>",
+        "pub(super) enum Agent",
+        "pub(super) enum AgentRole",
+        "pub(super) enum ToolAction",
+        "pub(super) struct ToolEvent"
+      ],
+      "symbols_digest": "72fba283986396ee",
+      "parent": "src_cli",
+      "summary_source": "heuristic"
+    }
+  ],
+  "core_rules": [
+    "Все внешние крейты и зависимости строго объявляются в Cargo.toml.",
+    "Код должен проходить `rtk cargo clippy --all-targets` и `rtk cargo fmt --check` без ошибок.",
+    "Использование `unsafe` запрещено без исчерпывающего комментария безопасности `// SAFETY:`.",
+    "Публичные структуры и функции должны сопровождаться docstring (`///`)."
+  ],
+  "generator": {
+    "version": "0.10.1",
+    "build": "a44f7ad-dirty"
+  }
+}
