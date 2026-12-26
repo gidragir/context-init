@@ -84,17 +84,3 @@ CONTEXT_INIT_WRITE_BENCHMARK=1 rtk cargo test --release --test regression_benchm
 rtk cargo build --release
 install -m 755 target/release/context-init ~/.local/bin/context-init
 ```
-
----
-
-### Шаг 4. Синхронизация базы знаний проекта
-
-Перед коммитом убедиться в отсутствии архитектурного дрейфа самого проекта:
-
-```bash
-# Проверка
-rtk context-init check --compact --exit-code .
-
-# Синхронизация при появлении новых файлов/тестов
-rtk context-init update . --compact
-```

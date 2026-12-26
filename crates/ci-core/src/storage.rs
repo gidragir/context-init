@@ -757,13 +757,13 @@ mod schema_tests {
     }
 
     #[test]
-    fn v3_migration_of_repo_snapshot() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.context-init/knowledge/L0_index.json");
-        let raw = fs::read_to_string(path).unwrap();
-        let index = L0Index::from_json_str(&raw).unwrap();
+    fn saved_repo_index_reads_without_loss() {
+        let raw = include_str!("../tests/fixtures/l0_index_snapshot.json");
+        let index = L0Index::from_json_str(raw).unwrap();
         assert_eq!(index.schema_version, CURRENT_L0_SCHEMA_VERSION);
-        assert!(!index.subsystems.is_empty());
+        assert_eq!(index.subsystems.len(), 3);
+        let saved: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::to_value(&index).unwrap(), saved);
     }
 
     #[test]

@@ -8,3 +8,5 @@
 __pycache__/
 *.pyc
 
+# Local knowledge base, built by the session-start hook.
+/.context-init/
