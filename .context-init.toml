@@ -1,6 +1,6 @@
-# AGENTS.md of this repository is generated together with the knowledge base, whatever the
+# The knowledge base is built locally and not committed; AGENTS.md is edited by hand, whatever the
 # global config says.
-touch_agents_md = true
+touch_agents_md = false
 
 [scope]
 # Plans, specs and prompts are committed straight to main; indexing them would make every such
